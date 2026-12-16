@@ -4,13 +4,68 @@ param(
     [Parameter(Mandatory, Position=0)]
     [ValidateSet('test', 'release')]
     [string] $Mode,
-    [string] $Qmake = $env:QMAKE
+    [string] $Qmake = $env:QMAKE,
+    [switch] $SingleExe
 )
 
 $ErrorActionPreference = 'Stop'
 function Invoke-Checked([string] $Tool, [string[]] $Arguments) {
     & $Tool @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed ($LASTEXITCODE)" }
+}
+
+function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler) {
+    $work = Join-Path $Stage 'single-exe'
+    $manifest = Join-Path $work 'files.sha256'
+    $launcher = Join-Path $work 'launcher.exe'
+    $output = [IO.Path]::ChangeExtension($Package, '.exe')
+    $oldTestRoot = $env:RP_PACKAGE_TEST_ROOT
+    $beforePath = $env:PATH
+    $beforePlugins = $env:QT_PLUGIN_PATH
+    $beforePlatformPlugins = $env:QT_QPA_PLATFORM_PLUGIN_PATH
+    $entries = Get-ChildItem -LiteralPath $Stage -Recurse -File | Sort-Object FullName | ForEach-Object {
+        $relative = [IO.Path]::GetRelativePath($Stage, $_.FullName).Replace('\','/')
+        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash
+        "$digest $relative"
+    }
+    New-Item -ItemType Directory -Path $work | Out-Null
+    Set-Content -LiteralPath $manifest -Value $entries -Encoding utf8NoBOM
+    $key = (Get-FileHash -Algorithm SHA256 -LiteralPath $manifest).Hash
+    Copy-Item -LiteralPath $Package -Destination "$work/package.zip"
+    $compression = Get-Item -Path "$env:SystemRoot/Microsoft.NET/assembly/GAC_MSIL/System.IO.Compression/v4.0_*/System.IO.Compression.dll" -ErrorAction SilentlyContinue |
+        Select-Object -First 1 -ExpandProperty FullName
+    if (!$compression) { $compression = 'System.IO.Compression.dll' }
+    Push-Location -LiteralPath $work
+    try {
+        Invoke-Checked $Compiler @('/nologo','/target:winexe','/platform:x64','/optimize+',
+            '/codepage:65001',"/reference:$compression",'/out:launcher.exe',
+            '/resource:package.zip,package.zip','/resource:files.sha256,files.sha256',
+            "/win32icon:$root/assets/rusty-plumber.ico","$root/scripts/windows-launcher.cs")
+        $env:RP_PACKAGE_TEST_ROOT = Join-Path $work 'cache'
+        $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+        $env:QT_PLUGIN_PATH = $null
+        $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
+        $cached = Join-Path $env:RP_PACKAGE_TEST_ROOT "$key/rusty-plumber.exe"
+        foreach ($pass in 'extract','reuse') {
+            $run = Start-Process -FilePath $launcher -ArgumentList '--self-test' -WorkingDirectory $work -Wait -PassThru
+            if ($run.ExitCode -ne 0) { throw "Single EXE $pass failed ($($run.ExitCode))" }
+            if ($pass -eq 'extract') {
+                $stamp = [datetime]::UtcNow.Date.AddDays(-1)
+                [IO.File]::SetLastWriteTimeUtc($cached, $stamp)
+            } elseif ([IO.File]::GetLastWriteTimeUtc($cached) -ne $stamp) {
+                throw 'Single EXE cache was not reused.'
+            }
+            Write-Host "Single EXE $pass passed"
+        }
+        [IO.File]::Move($launcher, $output, $true)
+        Write-Host "Created $output"
+    } finally {
+        $env:RP_PACKAGE_TEST_ROOT = $oldTestRoot
+        $env:PATH = $beforePath
+        $env:QT_PLUGIN_PATH = $beforePlugins
+        $env:QT_QPA_PLATFORM_PLUGIN_PATH = $beforePlatformPlugins
+        Pop-Location
+    }
 }
 
 $root = Split-Path -Parent $PSScriptRoot
@@ -22,6 +77,12 @@ $stage = $null
 Push-Location -LiteralPath $root
 try {
     if (!$IsWindows) { throw 'Use the x64 Native Tools Command Prompt on Windows.' }
+    if ($SingleExe) {
+        $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
+        if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            throw 'Single EXE requires .NET Framework 4.8 x64 with csc.exe.'
+        }
+    }
     foreach ($tool in 'cl.exe','rc.exe','cargo.exe','rustc.exe') {
         Get-Command $tool -CommandType Application -ErrorAction Stop | Out-Null
     }
@@ -83,6 +144,7 @@ try {
     $zip = Join-Path $out "$name.zip"
     Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
     Write-Host "Created $zip"
+    if ($SingleExe) { New-SingleExe $zip $stage $compiler }
 } finally {
     $env:PATH = $oldPath
     $env:QMAKE = $oldQmake

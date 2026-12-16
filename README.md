@@ -41,9 +41,23 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release
 
 두 모드 모두 [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html)로 Qt 런타임을 수집한다. 패키지 사본에서 Qt 개발 폴더를 PATH에서 제외하고 offscreen 자체 검사가 성공해야 ZIP을 만든다. 수신 PC에는 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)이 필요하다. 압축을 풀고 `rusty-plumber.exe`를 실행한다. 설정은 사용자별로 저장된다. 설치판과 Portable 저장 모드는 후속 범위다.
 
+### 단일 EXE 추가 생성
+
+기본 명령은 ZIP만 만든다. 같은 개발자 셸에서 아래 명령 중 하나를 선택하면 ZIP과 같은 이름의 EXE도 만든다. Qt와 Rust 앱 컴파일은 기존 빌드를 공유한다.
+
+```bat
+pwsh -NoProfile -File scripts\build-windows.ps1 test -SingleExe
+pwsh -NoProfile -File scripts\build-windows.ps1 release -SingleExe
+```
+
+- 결과는 `target/rusty-plumber-windows-x64-test.exe` 또는 `target/rusty-plumber-windows-x64-release.exe`다. ZIP과 EXE를 각각 독립적으로 전달할 수 있다.
+- EXE 빌드에는 [.NET Framework 4.8 이상](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server)과 `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`가 필요하다. [실행기](scripts/windows-launcher.cs)에 패키지 ZIP과 파일별 SHA-256 목록을 리소스로 포함한다. 실행할 PC에는 .NET Framework와 기존 MSVC x64 런타임이 필요하다.
+- 빌드 시 사용자 캐시와 분리된 임시 폴더에서 EXE를 두 번 실행한다. 첫 압축 해제와 다음 실행의 캐시 재사용, 두 번의 Qt 자체 검사가 통과해야 EXE를 출력한다. 이전 EXE가 남아 있어도 이번 실행의 성공 여부와 `Created` 경로를 확인한다.
+- `pwsh -NoProfile -File scripts\test-windows-launcher.ps1`로 합성 패키지의 캐시 복구와 경로 이탈 차단을 별도 확인한다. Windows 실기에서는 Qt가 없는 일반 사용자 계정에서 새 EXE를 두 번 실행하고 `--cpu`, 한글 경로, 동시 실행, 설정 유지와 손상 복구를 확인한다. [저장 위치와 정리 방법](USAGE.md#직접-빌드한-앱-실행)을 참고한다.
+
 ### GitHub Actions에서 빌드
 
-[Windows x64 워크플로](.github/workflows/windows.yml)가 기본 브랜치에 있는 저장소에서 **Actions → Windows x64 → Run workflow**로 들어가 `test` 또는 `release`를 고른다. Windows 2022 환경과 [Qt 설치 액션](https://github.com/jurplel/install-qt-action)을 사용한다. 성공한 실행의 **Artifacts**에서 [ZIP 파일](https://github.com/actions/upload-artifact)을 받는다. 자동 푸시·릴리스 게시 작업은 없다.
+[Windows x64 워크플로](.github/workflows/windows.yml)가 기본 브랜치에 있는 저장소에서 **Actions → Windows x64 → Run workflow**로 들어가 `test` 또는 `release`를 고른다. Windows 2022 환경과 [Qt 설치 액션](https://github.com/jurplel/install-qt-action)을 사용한다. 단일 EXE도 필요하면 **Also build a self-extracting EXE**를 선택한다. 성공한 실행의 **Artifacts**에서 [ZIP 파일](https://github.com/actions/upload-artifact)과 선택한 경우 별도의 EXE를 받는다. 자동 푸시·릴리스 게시 작업은 없다.
 
 별도 루프백 검사는 위 개발자 명령 창에서 Qt bin 폴더를 PATH에 추가한 후 `cargo test --locked --target x86_64-pc-windows-msvc local_ssh -- --ignored`로 실행한다. 일회성 키와 임시 포트를 사용한다. 실제 Windows 드롭과 한글 IME는 기본 플랫폼에서 별도로 시험한다.
 

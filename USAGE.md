@@ -4,6 +4,13 @@
 
 Windows x64에서는 테스트 또는 릴리스 ZIP 전체를 하나의 폴더에 풀고 **rusty-plumber.exe**를 실행한다. DLL과 platforms 폴더를 실행 파일과 함께 둔다. MSVC 런타임 누락 메시지가 나오면 [Microsoft Visual C++ x64 재배포 패키지](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)를 설치한다.
 
+**Windows 단일 EXE**를 받은 경우 `rusty-plumber-windows-x64-release.exe` 또는 `rusty-plumber-windows-x64-test.exe` 하나를 실행한다. 별도 압축 프로그램은 필요 없다. [.NET Framework 4.8 이상](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server)과 위의 MSVC 런타임을 사용한다.
+
+- 처음 실행하면 `%LOCALAPPDATA%\RustyPlumber\packages\` 아래에 패키지별로 실행 파일과 DLL을 푼다. 이후에는 파일 해시를 확인하고 같은 내용을 재사용한다. 캐시 확인은 배포자 서명 확인을 대체하지 않는다.
+- 설정과 접속 기록은 기존 ZIP과 같은 사용자별 저장소를 사용한다. EXE만 다른 PC로 옮기면 설정과 기록은 따라가지 않는다.
+- 손상된 캐시는 별도 폴더로 옮기고 새 사본을 만든다. 공간 부족이나 파일 잠금 문제가 생기면 모든 창을 닫은 뒤 위의 `packages` 폴더만 정리하고 다시 실행한다. 상위 사용자 데이터 폴더는 유지한다.
+- 화면 문제로 GPU 없이 시작하려면 명령 프롬프트에서 `rusty-plumber-windows-x64-release.exe --cpu`를 실행한다. 테스트판은 파일 이름의 `release`를 `test`로 바꾼다.
+
 Linux에서 테스트용 앱은 `./target/debug/rusty-plumber`, 최적화된 릴리스 앱은 `./target/release/rusty-plumber`로 실행한다. 실행 파일이 없으면 프로젝트 루트에서 각각 `sh scripts/build.sh test` 또는 `sh scripts/build.sh release`를 실행한다. [빌드 환경과 검사 방법](README.md)을 참고한다.
 
 ## 언어와 글꼴, 파일 크기
