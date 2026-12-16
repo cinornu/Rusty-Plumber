@@ -1,3 +1,4 @@
+#requires -Version 7.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position=0)]
@@ -20,7 +21,7 @@ $oldPlugins = $env:QT_PLUGIN_PATH
 $stage = $null
 Push-Location -LiteralPath $root
 try {
-    if ($env:OS -ne 'Windows_NT') { throw 'Use the x64 Native Tools Command Prompt on Windows.' }
+    if (!$IsWindows) { throw 'Use the x64 Native Tools Command Prompt on Windows.' }
     foreach ($tool in 'cl.exe','rc.exe','cargo.exe','rustc.exe') {
         Get-Command $tool -CommandType Application -ErrorAction Stop | Out-Null
     }
@@ -28,6 +29,9 @@ try {
     $env:QMAKE = (Get-Command $Qmake -CommandType Application -ErrorAction Stop).Source
     $bin = Split-Path -Parent $env:QMAKE
     $env:PATH = "$bin;$oldPath"
+    $qtVersion = Invoke-Checked $env:QMAKE @('-query','QT_VERSION')
+    Write-Host "Qt version $qtVersion"
+    if ($qtVersion -ne '6.12.1') { throw "Expected Qt 6.12.1, but qmake reports $qtVersion." }
     $deploy = Join-Path $bin 'windeployqt.exe'
     $plugins = Invoke-Checked $env:QMAKE @('-query','QT_INSTALL_PLUGINS')
     if (!(Test-Path -LiteralPath $deploy) -or !(Test-Path -LiteralPath "$plugins/platforms/qwindows.dll")) {
@@ -56,6 +60,13 @@ try {
     }
     Copy-Item -LiteralPath "$plugins/platforms/qoffscreen.dll" -Destination "$stage/platforms" -Force
     Set-Content -LiteralPath "$stage/qt.conf" -Value "[Paths]`nPrefix=." -Encoding ascii
+    $translations = Invoke-Checked $env:QMAKE @('-query','QT_INSTALL_TRANSLATIONS')
+    if (Test-Path -LiteralPath "$translations/qtbase_ko.qm") {
+        New-Item -ItemType Directory -Path "$stage/translations" -Force | Out-Null
+        Copy-Item -LiteralPath "$translations/qtbase_ko.qm" -Destination "$stage/translations"
+    } else {
+        Write-Warning 'Missing qtbase_ko.qm. Install Qt Korean translations for fallback dialogs.'
+    }
     $env:QT_PLUGIN_PATH = $stage
     $env:QT_QPA_PLATFORM = 'offscreen'
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"

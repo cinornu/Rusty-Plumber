@@ -46,8 +46,11 @@ QTabWidget::pane { border: none; }
 QTabBar::tab {
     color: #9dafc2;
     background: #1b2634;
-    border: none;
-    border-bottom: 2px solid transparent;
+    border: 1px solid #0b1220;
+    border-top: 1px solid #33475f;
+    border-left: 1px solid #33475f;
+    border-right: 1px solid #0b1220;
+    border-bottom: 2px solid #0b1220;
     padding: 6px 13px;
     min-height: 19px;
 }
@@ -55,6 +58,10 @@ QTabBar::tab:hover { color: white; background: #26394d; }
 QTabBar::tab:selected {
     background: #121925;
     color: #edf6ff;
+    border: 1px solid #0b1220;
+    border-top: 1px solid #080d14;
+    border-left: 1px solid #080d14;
+    border-right: 1px solid #415368;
     border-bottom: 2px solid #69dfbf;
 }
 QTabBar::tab:focus { color: #69dfbf; }

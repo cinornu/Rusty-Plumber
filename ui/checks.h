@@ -3,6 +3,21 @@ inline bool uiCheckFailed(int line) {
     std::fprintf(stderr, "UI check failed at %d\n", line);
     return false;
 }
+inline bool wheelKeepsTab(QTabBar *bar) {
+    const int selected = bar->currentIndex();
+    if (bar->count() < 2 || selected < 0)
+        return false;
+    const auto point = bar->tabRect(selected).center();
+    for (auto delta : {QPoint(0, 120), QPoint(0, -120), QPoint(120, 0), QPoint(-120, 0)}) {
+        QWheelEvent wheel(point, bar->mapToGlobal(point), {}, delta, Qt::NoButton, Qt::NoModifier,
+                          Qt::NoScrollPhase, false);
+        wheel.ignore();
+        QApplication::sendEvent(bar, &wheel);
+        if (!wheel.isAccepted() || bar->currentIndex() != selected)
+            return false;
+    }
+    return true;
+}
 class DialogCheck final : public QObject {
     bool eventFilter(QObject *, QEvent *) override;
 
@@ -24,6 +39,46 @@ inline bool DialogCheck::eventFilter(QObject *obj, QEvent *event) {
     }
     return false;
 }
+inline bool Terminal::checkClipboard() {
+    const auto ctrlShift = Qt::ControlModifier | Qt::ShiftModifier;
+    auto accepts = [&](Qt::Key key, Qt::KeyboardModifiers mods, ClipboardAction action) {
+        QKeyEvent e(QEvent::ShortcutOverride, key, mods);
+        e.ignore();
+        QApplication::sendEvent(this, &e);
+        return clipboardAction(e) == action && e.isAccepted() == (action != ClipboardAction::None);
+    };
+    if (!accepts(Qt::Key_C, ctrlShift, ClipboardAction::Copy) ||
+        !accepts(Qt::Key_C, Qt::ControlModifier, ClipboardAction::None) ||
+        !accepts(Qt::Key_V, ctrlShift, ClipboardAction::Paste) ||
+        !accepts(Qt::Key_Insert, Qt::ShiftModifier, ClipboardAction::Paste) ||
+        !accepts(Qt::Key_Insert, Qt::ShiftModifier | Qt::KeypadModifier, ClipboardAction::Paste))
+        return false;
+    if (QGuiApplication::platformName() != "offscreen")
+        return true;
+    auto output = [&](const QString &text, int bytes) {
+        Frame next{};
+        next.rows = 1;
+        next.bytes = bytes;
+        Row row{};
+        Glyph glyph{};
+        glyph.text = rs(text);
+        glyph.wide = true;
+        row.cells.push_back(std::move(glyph));
+        next.changes.push_back(std::move(row));
+        updateRows(next);
+        frame = std::move(next);
+    };
+    output("한", 3);
+    anchor = 0;
+    tip = 1;
+    output("한", 6);
+    QKeyEvent copyEvent(QEvent::KeyPress, Qt::Key_C, ctrlShift);
+    QApplication::sendEvent(this, &copyEvent);
+    const bool copied = QApplication::clipboard()->text() == "한";
+    QApplication::clipboard()->clear();
+    output("글", 9);
+    return copied && anchor == -1;
+}
 inline bool Window::check() {
     DialogCheck dialogs;
     bool noticesChecked = false;
@@ -32,15 +87,17 @@ inline bool Window::check() {
         return uiCheckFailed(__LINE__);
     dialogs.inspect = [&](QDialog *d) {
         auto tabs = d->findChild<QTabWidget *>();
-        if (tabs && tabs->count() == 4) {
+        if (tabs && tabs->count() == 5) {
             const auto text = [tabs](int i) {
                 return static_cast<QPlainTextEdit *>(tabs->widget(i))->toPlainText();
             };
-            noticesChecked = tabs->tabText(0) == "GPL-3.0-only" &&
+            noticesChecked = wheelKeepsTab(tabs->tabBar()) && tabs->tabText(0) == "GPL-3.0-only" &&
                              text(0).contains("Version 3, 29 June 2007") &&
                              text(1).contains("russh-sftp ") && text(1).contains("LICENSE-BoringSSL") &&
                              text(2).contains("LESSER GENERAL PUBLIC LICENSE") &&
-                             text(3).contains("NAVER Corporation");
+                             text(3).contains("NAVER Corporation") &&
+                             text(4).contains("Kil Hyung-jin") &&
+                             text(4).contains("SIL OPEN FONT LICENSE");
         }
         d->accept();
     };
@@ -68,10 +125,41 @@ inline bool Window::check() {
         capacity(UINT64_MAX) != "16777216.0 TiB")
         return uiCheckFailed(__LINE__);
     auto &config = desk.config;
+    if (gpuWindowSurface || !wheelKeepsTab(ui.book->tabBar()))
+        return uiCheckFailed(__LINE__);
+    if (qEnvironmentVariableIntValue("RP_TEST_GL") == 1) {
+        QScopedValueRollback<QJsonObject> restore(config);
+        config["gpu"] = true;
+        Window probe(desk);
+        probe.show();
+        qApp->processEvents();
+        const auto nativeId = probe.winId();
+        auto page = new Page(desk.root, "test-gpu", 22, config);
+        probe.adopt(page);
+        qApp->processEvents();
+        SignIn login(page, page->address());
+        QTimer::singleShot(0, &login, &QDialog::reject);
+        login.exec();
+        qApp->processEvents();
+        if (!probe.isVisible() || !probe.isEnabled() || probe.winId() != nativeId ||
+            !probe.windowFlags().testFlag(Qt::WindowMinimizeButtonHint) ||
+            QApplication::activeModalWidget())
+            return uiCheckFailed(__LINE__);
+#ifdef Q_OS_WIN
+        if (QGuiApplication::platformName() == "windows") {
+            const auto hwnd = reinterpret_cast<HWND>(nativeId);
+            if (!IsWindowEnabled(hwnd) || !(GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_MINIMIZEBOX))
+                return uiCheckFailed(__LINE__);
+        }
+#endif
+        std::fprintf(stderr, "PASS first GPU tab, window identity and minimize controls\n");
+    }
     auto first = new Page(desk.root, "test-a", 22, config);
     auto second = new Page(desk.root, "192.0.2.1", 2222, config);
     adopt(first);
     adopt(second);
+    if (!wheelKeepsTab(ui.tabs) || current() != second || ui.files->currentWidget() != second->files)
+        return uiCheckFailed(__LINE__);
     if (!ui.tabs->tabText(0).startsWith("[test-a:22] · ") ||
         !ui.tabs->tabText(1).startsWith("[192.0.2.1:2222] · "))
         return uiCheckFailed(__LINE__);
@@ -139,6 +227,7 @@ inline bool Window::check() {
     if (!category.isValid() || tabsBefore == ui.tabs->grab().toImage())
         return uiCheckFailed(__LINE__);
     if (ui.book->count() != 2 || pages.size() != 2 || current() != second ||
+        ui.tabs->font().family() != "Pretendard Variable" || ui.tabs->font().pointSize() != 11 ||
         term->font().pointSize() != 10 || term->font().family() != "D2Coding" ||
         !QFontDatabase::families().contains("D2Coding")) {
         return uiCheckFailed(__LINE__);
@@ -174,8 +263,48 @@ inline bool Window::check() {
     };
     if (configure(this, desk.root, config, "OpenGL", "Test GPU") || !settingsShown)
         return uiCheckFailed(__LINE__);
-    if (!softwareGpu("Mesa llvmpipe") || softwareGpu("Example GPU"))
+    auto keyCore = new_core(rs(desk.root));
+    Terminal keyTest(*keyCore);
+    keyTest.apply(config);
+    if (!keyTest.checkClipboard())
         return uiCheckFailed(__LINE__);
+    if (QGuiApplication::platformName() == "offscreen") {
+        bool confirmed = false;
+        keyTest.inputTarget = true;
+        keyTest.phase = Phase::Online;
+        keyTest.show();
+        keyTest.activateWindow();
+        keyTest.setFocus();
+        qApp->processEvents();
+        dialogs.inspect = [&](QDialog *d) {
+            auto preview = d->findChild<QPlainTextEdit *>();
+            confirmed = preview && preview->isReadOnly() && preview->toPlainText() == "first\nsecond\n";
+            d->reject();
+        };
+        QApplication::clipboard()->setText("first\nsecond\n");
+        QKeyEvent pasteEvent(QEvent::KeyPress, Qt::Key_Insert, Qt::ShiftModifier);
+        QApplication::sendEvent(&keyTest, &pasteEvent);
+        QApplication::clipboard()->clear();
+        keyTest.hide();
+        activateWindow();
+        term->setFocus();
+        qApp->processEvents();
+        if (!confirmed || keyTest.previewDialog)
+            return uiCheckFailed(__LINE__);
+    }
+    if (!softwareGpu("Mesa llvmpipe") || !softwareGpu("Microsoft Basic Render Driver") ||
+        softwareGpu("Example GPU"))
+        return uiCheckFailed(__LINE__);
+    auto fallbackConfig = config;
+    fallbackConfig["fallback_font"] = "Pretendard Variable";
+    term->apply(fallbackConfig);
+    if (term->font().families() != QStringList{"D2Coding", "Pretendard Variable"})
+        return uiCheckFailed(__LINE__);
+    fallbackConfig["fallback_font"] = "Unavailable sample family xyz";
+    term->apply(fallbackConfig);
+    if (term->font().families() != QStringList{"D2Coding"})
+        return uiCheckFailed(__LINE__);
+    term->apply(config);
     auto gpuConfig = config;
     gpuConfig["gpu"] = true;
     bool noSession = false;
@@ -195,17 +324,21 @@ inline bool Window::check() {
             return uiCheckFailed(__LINE__);
         dialogs.inspect = [&](QDialog *d) {
             auto box = d->findChild<QComboBox *>("language");
-            if (!box || box->findData(code) < 0) {
+            auto fallback = d->findChild<QComboBox *>("fallbackFont");
+            if (!box || box->findData(code) < 0 || !fallback ||
+                fallback->findData("Pretendard Variable") < 0) {
                 d->reject();
                 return;
             }
+            fallback->setCurrentIndex(code == "en" ? fallback->findData("Pretendard Variable") : 0);
             box->setCurrentIndex(box->findData(code));
             d->accept();
         };
         prefs->trigger();
         sync();
         auto stored = QJsonDocument::fromJson(qs(load_settings(rs(desk.root))).toUtf8()).object();
-        return stored["language"].toString() == code;
+        return stored["language"].toString() == code &&
+               stored["fallback_font"].toString() == (code == "en" ? "Pretendard Variable" : "");
     };
     auto fileToolsMatch = [](FilePanel *files, const QStringList &tips) {
         auto bar = files->findChild<QToolBar *>("fileActions");
@@ -345,8 +478,8 @@ inline bool Window::check() {
         auto toggle = signIn.findChild<QPushButton *>("keyMode");
         auto submit = signIn.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
         if (!user || !secret || !body || !eye || !toggle || submit->isEnabled() ||
-            secret->echoMode() != QLineEdit::NoEcho || toggle->isChecked() ||
-            !body->isHidden() || secret->accessibleName() != "비밀번호")
+            secret->echoMode() != QLineEdit::NoEcho || toggle->isChecked() || !body->isHidden() ||
+            secret->accessibleName() != "비밀번호")
             return uiCheckFailed(__LINE__);
         user->setText("demo");
         secret->setText("sample password");
@@ -366,8 +499,8 @@ inline bool Window::check() {
             return uiCheckFailed(__LINE__);
         secret->setText("sample passphrase");
         signIn.chooseFile("/sample/한글 key");
-        if (!body->placeholderText().endsWith("한글 key") || !submit->isEnabled() ||
-            eye->isEnabled() || secret->text().isEmpty())
+        if (!body->placeholderText().endsWith("한글 key") || !submit->isEnabled() || eye->isEnabled() ||
+            secret->text().isEmpty())
             return uiCheckFailed(__LINE__);
         const QString sampleKey = "synthetic\nkey body";
         if (QGuiApplication::platformName() == "offscreen") {
@@ -380,9 +513,8 @@ inline bool Window::check() {
         } else {
             body->setPlainText(sampleKey);
         }
-        if (!secret->text().isEmpty() || body->toPlainText() != sampleKey ||
-            !submit->isEnabled() || eye->isChecked() || !eye->isEnabled() ||
-            body->placeholderText().contains("한글 key"))
+        if (!secret->text().isEmpty() || body->toPlainText() != sampleKey || !submit->isEnabled() ||
+            eye->isChecked() || !eye->isEnabled() || body->placeholderText().contains("한글 key"))
             return uiCheckFailed(__LINE__);
         const auto masked = body->grab().toImage();
         if (QGuiApplication::platformName() == "offscreen") {
@@ -557,8 +689,8 @@ inline bool Window::check() {
     if (!detached || detached == this || current() != first || detached->current() != second ||
         first->group() || second->group() || !first->heading->isHidden() ||
         !detached->ui.tabs->tabText(0).startsWith("[192.0.2.1:2222] · ") ||
-        detached->ui.tabs->tabData(0).value<QColor>() != category ||
-        !detached->floating || detached->ui.left->isVisible() || detached->ui.tools->isVisible() ||
+        detached->ui.tabs->tabData(0).value<QColor>() != category || !detached->floating ||
+        detached->ui.left->isVisible() || detached->ui.tools->isVisible() ||
         detached->statusBar()->isVisible() || !detached->ui.dock->isVisible() ||
         detached->current()->core.operator->() != address ||
         detached->ui.files->currentWidget() != second->files ||
@@ -579,6 +711,13 @@ inline bool Window::check() {
         detached->sync();
         if (detached->ui.dock->text() != "원래 창으로")
             return uiCheckFailed(__LINE__);
+        detached->previewTab(0, true);
+        if (detached->isVisible())
+            return uiCheckFailed(__LINE__);
+        detached->previewTab(0, false);
+        QCoreApplication::sendPostedEvents(detached, QEvent::MetaCall);
+        if (!detached->isVisible() || !second->isVisible())
+            return uiCheckFailed(__LINE__);
         auto bar = detached->ui.tabs;
         const auto from = bar->tabRect(0).center();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
@@ -592,7 +731,7 @@ inline bool Window::check() {
             show(index, active);
             if (!active)
                 return;
-            previewed = bar->dragging && !second->isVisible();
+            previewed = bar->dragging && !second->isVisible() && !detached->isVisible();
             auto drag = bar->findChild<QDrag *>();
             if (drag) {
                 auto data = drag->mimeData();
@@ -620,8 +759,8 @@ inline bool Window::check() {
         detached->ui.tabs->moveTabTo(0, ui.tabs, position);
     if (detached->isVisible() || current() != second || pages.size() != 2 ||
         !ui.tabs->tabText(1).startsWith("[192.0.2.1:2222] · ") ||
-        ui.tabs->tabData(1).value<QColor>() != category ||
-        current()->core.operator->() != address || !second->files->isVisible())
+        ui.tabs->tabData(1).value<QColor>() != category || current()->core.operator->() != address ||
+        !second->files->isVisible())
         return uiCheckFailed(__LINE__);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     if (detached)
@@ -701,6 +840,7 @@ inline bool Window::check() {
         pathEdit->placeholderText() != "원격 폴더" || !pathEdit->isEnabled() ||
         layout->indexOf(actions) >= layout->indexOf(pathEdit) ||
         layout->indexOf(pathEdit) >= layout->indexOf(tree) || tree->font().pointSize() != 9 ||
+        tree->font().family() != "Pretendard Variable" ||
         tree->iconSize().height() != tree->fontMetrics().height() || tree->topLevelItemCount() != 1)
         return uiCheckFailed(__LINE__);
     if (tree->topLevelItem(0)->icon(0).cacheKey() != fileIcon(FileKind::Script).cacheKey() ||
@@ -826,8 +966,13 @@ inline bool Window::check() {
     dialogs.inspect = [&](QDialog *d) {
         auto dialog = qobject_cast<QFileDialog *>(d);
         if (dialog) {
-            choseLog =
-                dialog->acceptMode() == QFileDialog::AcceptSave && dialog->defaultSuffix() == "log";
+            auto note = dialog->findChild<QLabel *>("logWarning");
+            auto type = dialog->findChild<QComboBox *>("fileTypeCombo");
+            choseLog = dialog->acceptMode() == QFileDialog::AcceptSave &&
+                       dialog->defaultSuffix() == "log" &&
+                       dialog->labelText(QFileDialog::FileName) == "파일명" && note &&
+                       note->isVisible() && type && note->y() > type->geometry().bottom() &&
+                       note->text() == "출력 로그에 민감 정보가 포함될 수도 있습니다.";
             dialog->reject();
         }
     };
@@ -877,10 +1022,15 @@ inline bool Window::check() {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     if (detach(0, position) != this || !floating || !closeWithEnter(Qt::Key_Enter))
         return uiCheckFailed(__LINE__);
-    std::puts("PASS sign-in modes, licenses, file drag, split panes, focus, merged frames, tab addresses, file toolbar, history icons, remote path, file icons, exit summary, icon, tab menu, ping, IEC units, languages, Rust action, layout, dividers, defaults, timer "
-              "(3600/60s), mask, "
-              "paste, fallback, D2Coding, "
-              "detach, dock, upload confirmation, progress, log, last tab, closed keys, session search, renderer "
-              "settings");
+    std::puts(
+        "PASS tab wheel, fallback font, clipboard, Pretendard, sign-in modes, licenses, file drag, "
+        "split panes, focus, merged "
+        "frames, tab addresses, file toolbar, history icons, remote path, file icons, exit summary, "
+        "icon, tab menu, ping, IEC units, languages, Rust action, layout, dividers, defaults, timer "
+        "(3600/60s), mask, "
+        "paste, fallback, D2Coding, "
+        "detach, dock, upload confirmation, progress, log, last tab, closed keys, session search, "
+        "renderer "
+        "settings");
     return true;
 }

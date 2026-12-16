@@ -92,6 +92,7 @@ class Window final : public QMainWindow {
     }
     QList<Page *> pages;
     Layout ui;
+    QOpenGLWidget *gpuWindowSurface = nullptr;
     Captions captions;
     QString language;
     bool floating = false;
@@ -225,6 +226,18 @@ class Window final : public QMainWindow {
         if (!p || p != current())
             return;
         QScopedValueRollback<bool> guardFocus(switching, true);
+        if (floating) {
+            if (active)
+                hide();
+            else
+                QTimer::singleShot(0, this, [this] {
+                    if (floating && !isVisible() && current() && !ui.tabs->dragging) {
+                        show();
+                        current()->term->setFocus();
+                    }
+                });
+            return;
+        }
         p->setVisible(!active);
         p->files->setVisible(!active);
         if (!active) {
@@ -562,6 +575,13 @@ class Window final : public QMainWindow {
         updateBook();
         if (settings != desk.settings) {
             settings = desk.settings;
+            const bool useGpu = desk.config["gpu"].toBool();
+            if (useGpu && !gpuWindowSurface) {
+                gpuWindowSurface = new QOpenGLWidget(this);
+                gpuWindowSurface->hide();
+            } else if (!useGpu && gpuWindowSurface) {
+                delete std::exchange(gpuWindowSurface, nullptr);
+            }
             frames.fps = desk.config["fps"].toInt(60);
             const auto selected = desk.config["language"].toString();
             if (language != selected) {
@@ -615,14 +635,6 @@ class Window final : public QMainWindow {
             }
         }
     }
-    void moveScreen() {
-        auto screens = QGuiApplication::screens();
-        if (screens.size() > 1)
-            windowHandle()->setScreen(screens[(screens.indexOf(screen()) + 1) % screens.size()]);
-        move(screen()->availableGeometry().topLeft() + QPoint(24, 24));
-        refreshVisible();
-    }
-
   public:
     explicit Window(Workspace &workspace) : desk(workspace) {
         setWindowTitle("Rusty Plumber");
@@ -672,10 +684,7 @@ class Window final : public QMainWindow {
             }
         });
         prefs->setObjectName("preferences");
-        auto move =
-            action(QT_TRANSLATE_NOOP("UiText", "Move window"), Tool::Move, [this] { moveScreen(); });
-        ui = buildLayout(*this, captions,
-                         {add, reconnect, stop, save, search, previous, favorite, prefs, move});
+        ui = buildLayout(*this, captions, {add, reconnect, stop, save, search, previous, favorite, prefs});
         auto welcome = new QWidget;
         auto intro = new QVBoxLayout(welcome);
         auto prompt = new QLabel(">_");
@@ -737,7 +746,7 @@ class Window final : public QMainWindow {
                                         "    ·    GPL-3.0-only    ·    Qt " + qVersion()));
             layout.addWidget(new QLabel(UiText::tr("You may modify and redistribute this program under "
                                                    "GNU GPL version 3. There is no warranty.")));
-            auto tabs = new QTabWidget;
+            auto tabs = new TabPanel;
             layout.addWidget(tabs);
             auto read = [](const QString &file) {
                 QFile source(":/licenses/" + file);
@@ -756,8 +765,8 @@ class Window final : public QMainWindow {
                             "The Qt Company Ltd. and contributors\n"
                             "https://doc.qt.io/qt-6/licensing.html\n\n" +
                                 read("LGPL-3.0-only.txt"));
-            const auto ofl = font_license();
-            addText("D2Coding 1.4.0 · OFL 1.1", QString::fromUtf8(ofl.data(), ofl.size()));
+            addText("D2Coding 1.4.0 · OFL 1.1", read("D2Coding-OFL.txt"));
+            addText("Pretendard 1.3.9 · OFL 1.1", read("Pretendard-OFL.txt"));
             auto find = new QLineEdit;
             find->setPlaceholderText(UiText::tr("Find in this tab · Enter for next match"));
             layout.addWidget(find);
@@ -850,6 +859,7 @@ int32_t run_ui(bool test, bool safe) {
     char name[] = "rusty-plumber";
     char *argv[] = {name, nullptr};
     QApplication app(argc, argv);
+    app.setProperty("selfTest", test);
     app.setApplicationName("RustyPlumber");
     const auto version = app_version();
     app.setApplicationVersion(QString::fromUtf8(version.data(), version.size()));
@@ -857,13 +867,15 @@ int32_t run_ui(bool test, bool safe) {
     app.setWindowIcon(QIcon(":/rusty-plumber.png"));
     Languages languages;
     languages.select("ko");
-    const auto bytes = font_data();
-    const int font = QFontDatabase::addApplicationFontFromData(
-        QByteArray::fromRawData(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
-    if (font < 0 && test)
+    const int font = QFontDatabase::addApplicationFont(":/D2Coding/D2Coding.ttc");
+    const int uiId = QFontDatabase::addApplicationFont(":/Pretendard/PretendardVariable.ttf");
+    const auto families = QFontDatabase::applicationFontFamilies(uiId);
+    if ((font < 0 || !families.contains("Pretendard Variable")) && test)
         return 3;
     auto uiFont = app.font();
-    uiFont.setPointSize(10);
+    if (families.contains("Pretendard Variable"))
+        uiFont.setFamily("Pretendard Variable");
+    uiFont.setPointSize(11);
     app.setFont(uiFont);
     applyWorkspaceTheme(app);
     QObject::connect(&app, &QGuiApplication::focusWindowChanged, &app, [] { wake(); });

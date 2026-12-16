@@ -110,11 +110,11 @@ class SignIn final : public QDialog {
         secret = new SecretEdit;
         secret->setObjectName("secret");
         secret->setMaxLength(4096);
-        auto label = new QLabel;
-        const auto metrics = label->fontMetrics();
-        label->setMinimumWidth(qMax(metrics.horizontalAdvance(UiText::tr("Password")),
-                                    metrics.horizontalAdvance(UiText::tr("Key passphrase"))));
+        auto label = new QLabel(UiText::tr("Password"), this);
         form->addRow(label, secret);
+        const int passwordWidth = label->sizeHint().width();
+        label->setText(UiText::tr("Key passphrase"));
+        label->setMinimumWidth(qMax(passwordWidth, label->sizeHint().width()));
 
         toggle = new QPushButton(UiText::tr("SSH key"));
         toggle->setObjectName("keyMode");
@@ -183,7 +183,7 @@ class SignIn final : public QDialog {
             validate();
         });
         connect(browse, &QPushButton::clicked, this, [this] {
-            const auto path = QFileDialog::getOpenFileName(this, UiText::tr("Choose a private key"));
+            const auto path = chooseLocalPath(this, UiText::tr("Choose a private key"));
             if (!path.isEmpty() && isVisible())
                 chooseFile(path);
         });

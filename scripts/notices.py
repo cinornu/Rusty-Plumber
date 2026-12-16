@@ -94,7 +94,7 @@ if options.archive:
 
             for name in ("Cargo.lock", "Cargo.toml", "build.rs", "LICENSE", "README.md", "USAGE.md",
                          "THIRD_PARTY.md", "assets/ICON.md", "scripts/build-windows.ps1",
-                         ".github/workflows/windows.yml"):
+                         ".github/workflows/windows.yml", "assets/Pretendard/PretendardVariable.ttf"):
                 add(name, name)
             for pattern in ("src/**/*.rs", "ui/*.h", "ui/*.cpp", "i18n/*.h", "i18n/*.qm", "i18n/*.ts",
                             "scripts/*.sh", "scripts/notices.py", "assets/app.*", "assets/rusty-plumber.*",

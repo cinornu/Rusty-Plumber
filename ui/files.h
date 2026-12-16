@@ -195,8 +195,7 @@ class FilePanel final : public QWidget {
             return;
         const auto target = id;
         const auto listing = revision;
-        auto folder =
-            QFileDialog::getExistingDirectory(this, UiText::tr("Choose a download folder · ") + name);
+        auto folder = chooseLocalPath(this, UiText::tr("Choose a download folder · ") + name, true);
         if (!folder.isEmpty() && sameListing(target, listing))
             request(FileOp::Download, name, folder);
     }
@@ -251,7 +250,7 @@ class FilePanel final : public QWidget {
         upload = button(Tool::Upload, QT_TRANSLATE_NOOP("UiText", "Upload file"), [this] {
             const auto target = id;
             const auto listing = revision;
-            auto local = QFileDialog::getOpenFileName(this, UiText::tr("Choose a file to upload"));
+            auto local = chooseLocalPath(this, UiText::tr("Choose a file to upload"));
             if (sameListing(target, listing))
                 put(local);
         });

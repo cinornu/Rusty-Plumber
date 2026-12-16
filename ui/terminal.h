@@ -24,7 +24,7 @@ class Surface final : public QOpenGLWidget {
     std::function<void()> failed;
     std::function<void(QPainter &)> draw;
     QString device;
-    bool ready = false;
+    bool ready = false, displayed = false;
     ~Surface() override {
         if (context())
             disconnect(context(), nullptr, this, nullptr);
@@ -145,6 +145,7 @@ class Terminal final : public QWidget {
             columns = cols;
             rows = heightInRows;
             core.resize(columns, rows);
+            dragging = false;
             anchor = tip = -1;
         }
         if (gl)
@@ -186,7 +187,8 @@ class Terminal final : public QWidget {
         gl->draw = [this](QPainter &p) { draw(p); };
         connect(gl, &QOpenGLWidget::frameSwapped, this, [this, current] {
             if (current && gl == current.data() && gl->ready) {
-                renderer = UiText::tr("OpenGL (acceleration unverified)");
+                gl->displayed = true;
+                renderer = UiText::tr("OpenGL (frame displayed)");
             }
         });
         gl->show();
@@ -213,19 +215,49 @@ class Terminal final : public QWidget {
             dirty();
         }
     }
+    enum class ClipboardAction { None, Copy, Paste };
+    ClipboardAction clipboardAction(const QKeyEvent &event) const {
+        const auto mods = event.modifiers() & ~(Qt::KeypadModifier | Qt::GroupSwitchModifier);
+        const auto sequence = QKeySequence(QKeyCombination(mods, Qt::Key(event.key())));
+        if (!copyKey.isEmpty() && sequence == copyKey)
+            return ClipboardAction::Copy;
+        if ((!pasteKey.isEmpty() && sequence == pasteKey) ||
+            (mods == Qt::ShiftModifier && event.key() == Qt::Key_Insert))
+            return ClipboardAction::Paste;
+        return ClipboardAction::None;
+    }
+    QString selectedRow(const rust::Vec<Glyph> &cells) const {
+        QString text;
+        for (const auto &g : cells)
+            if (selected(g))
+                text += qs(g.text);
+        return text;
+    }
+    QRegion updateRows(Frame &next) {
+        QRegion damage;
+        if (next.offset != frame.offset || next.rows != lines.size()) {
+            dragging = false;
+            anchor = tip = -1;
+        }
+        lines.resize(next.rows);
+        for (auto &row : next.changes) {
+            damage += QRect(0, 6 + row.y * ch, width(), ch);
+            auto &old = lines.at(row.y);
+            if (anchor >= 0 && !dragging && row.y >= qMin(anchor, tip) / columns &&
+                row.y <= qMax(anchor, tip) / columns && selectedRow(old) != selectedRow(row.cells))
+                anchor = tip = -1;
+            old = std::move(row.cells);
+        }
+        return damage;
+    }
     void copy() {
         if (anchor < 0)
             return;
-        QString text;
-        int line = -1;
-        for (auto &lineCells : lines)
-            for (auto &g : lineCells)
-                if (selected(g)) {
-                    if (line >= 0 && line != g.y)
-                        text += '\n';
-                    text += qs(g.text);
-                    line = g.y;
-                }
+        QStringList selectedLines;
+        for (int y = qMin(anchor, tip) / columns;
+             y <= qMax(anchor, tip) / columns && y < int(lines.size()); ++y)
+            selectedLines.append(selectedRow(lines[y]));
+        const auto text = selectedLines.join('\n');
         if (!text.isEmpty())
             QApplication::clipboard()->setText(text);
     }
@@ -304,23 +336,16 @@ class Terminal final : public QWidget {
   public:
     std::function<void()> scheduleFrame, activated;
     bool inputTarget = false;
+    bool checkClipboard();
     void flushFrame() {
         if (!pending || !isVisible() || window()->isMinimized())
             return;
         pending = false;
         ++requests;
         auto next = core.frame();
-        QRegion damage;
         bool all = localChange || next.offset != frame.offset || anchor >= 0 || !preedit.isEmpty();
         localChange = false;
-        if (next.bytes != frame.bytes || next.offset != frame.offset) {
-            anchor = tip = -1;
-        }
-        lines.resize(next.rows);
-        for (auto &row : next.changes) {
-            damage += QRect(0, 6 + row.y * ch, width(), ch);
-            lines.at(row.y) = std::move(row.cells);
-        }
+        const auto damage = updateRows(next);
         frame = std::move(next);
         if (gl) {
             if (gl->ready && (!gl->isValid() || !gl->context()->isValid()))
@@ -372,8 +397,13 @@ class Terminal final : public QWidget {
         copyKey = shortcut(cfg, "copy");
         pasteKey = shortcut(cfg, "paste");
         auto f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-        if (QFontDatabase::families().contains(cfg["font"].toString()))
-            f.setFamily(cfg["font"].toString());
+        const auto installed = QFontDatabase::families();
+        const auto primary = cfg["font"].toString();
+        const auto fallback = cfg["fallback_font"].toString();
+        QStringList families{installed.contains(primary) ? primary : f.family()};
+        if (!families.contains(fallback) && installed.contains(fallback))
+            families.append(fallback);
+        f.setFamilies(families);
         f.setPointSize(cfg["size"].toInt());
         setFont(f);
         if (!cfg["gpu"].toBool()) {
@@ -382,8 +412,8 @@ class Terminal final : public QWidget {
         } else if (!blocked && !gl)
             enableGpu();
         else if (gl)
-            renderer = gl->ready ? UiText::tr("OpenGL (acceleration unverified)")
-                                 : UiText::tr("Checking OpenGL");
+            renderer =
+                gl->displayed ? UiText::tr("OpenGL (frame displayed)") : UiText::tr("Checking OpenGL");
         else if (blocked)
             renderer = UiText::tr("CPU Raster · GPU retries disabled for this run");
         metricsChanged();
@@ -456,6 +486,11 @@ class Terminal final : public QWidget {
     bool event(QEvent *e) override {
         if (e->type() == QEvent::DevicePixelRatioChange)
             metricsChanged();
+        if (e->type() == QEvent::ShortcutOverride &&
+            clipboardAction(*static_cast<QKeyEvent *>(e)) != ClipboardAction::None) {
+            e->accept();
+            return true;
+        }
         if (e->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Tab) {
             keyPressEvent(static_cast<QKeyEvent *>(e));
             return true;
@@ -470,13 +505,15 @@ class Terminal final : public QWidget {
             closedAction(e->key());
             return;
         }
-        QKeySequence seq(e->keyCombination());
-        if (seq == copyKey) {
-            copy();
-            return;
-        }
-        if (seq == pasteKey) {
-            paste();
+        const auto action = clipboardAction(*e);
+        if (action != ClipboardAction::None) {
+            e->accept();
+            if (!e->isAutoRepeat()) {
+                if (action == ClipboardAction::Copy)
+                    copy();
+                else
+                    paste();
+            }
             return;
         }
         if (phase != Phase::Online || !preedit.isEmpty())
@@ -539,6 +576,7 @@ class Terminal final : public QWidget {
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
         if (dragging) {
+            tip = index(e->pos());
             dragging = false;
             if (anchor == tip)
                 anchor = tip = -1;

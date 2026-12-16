@@ -19,17 +19,17 @@ Windows x64용 다중 탭 SSH·SFTP 클라이언트 개발판이다. Rust와 Qt 
 
 ## Windows x64 빌드
 
-[Windows 빌드 스크립트](scripts/build-windows.ps1)는 `x86_64-pc-windows-msvc`를 대상으로 한다. Linux에서는 스크립트 분기와 ZIP 구성을 모의 검사했다. Windows 실기 검증은 남아 있다.
+[Windows 빌드 스크립트](scripts/build-windows.ps1)는 `x86_64-pc-windows-msvc`를 대상으로 한다. Windows 로컬 빌드와 GitHub Actions는 Linux 개발 환경과 같은 Qt 6.12.1을 사용한다. 빌드 스크립트가 qmake의 버전을 먼저 확인한다. 이전 Qt 6.10.3에서 Windows 테스트 빌드가 성공했으며 6.12.1의 Windows 실기 검증은 남아 있다.
 
 1. [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/)에서 C++ 데스크톱 개발, MSVC v143 x64와 Windows SDK를 설치한다. SDK의 rc.exe로 실행 파일에 아이콘을 삽입한다.
 2. [Rustup](https://rustup.rs/)과 [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)을 설치한다.
-3. [Qt 설치 관리자](https://www.qt.io/download-qt-installer-oss)에서 Qt 6.6 이상 MSVC 2022 64비트 키트를 설치한다. Core, Gui, Widgets, Concurrent, OpenGL, OpenGLWidgets와 qmake, moc, rcc, windeployqt, qwindows 및 qoffscreen 플러그인이 필요하다.
+3. [Qt 설치 관리자](https://www.qt.io/download-qt-installer-oss)에서 Qt 6.12.1 MSVC 2022 64비트 키트를 설치한다. Core, Gui, Widgets, Concurrent, OpenGL, OpenGLWidgets와 qmake, moc, rcc, windeployqt, qwindows 및 qoffscreen 플러그인이 필요하다. Qt 번역의 `qtbase_ko.qm`이 설치돼 있으면 스크립트가 `translations/`에 복사한다. 누락 시 Qt 대체 대화상자의 일부 문구가 영어로 나올 수 있어 경고한다.
 4. **x64 Native Tools Command Prompt for VS 2022**에서 프로젝트 루트로 이동한다. 아래 QMAKE 경로는 설치 위치에 맞추고 빌드 모드 하나를 선택한다.
 
 ```bat
 rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
 set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc"
-set "QMAKE=C:\Qt\6.10.2\msvc2022_64\bin\qmake.exe"
+set "QMAKE=C:\Qt\6.12.1\msvc2022_64\bin\qmake.exe"
 pwsh -NoProfile -File scripts\build-windows.ps1 test
 pwsh -NoProfile -File scripts\build-windows.ps1 release
 ```
@@ -107,13 +107,23 @@ sh scripts/check.sh run --cpu
 
 ## 전용 창과 파일 전송 확인
 
-기본 Qt 검사에는 전용 창 분리·복귀, 마지막 탭의 창 재사용, 종료 후 Enter로 탭을 닫을 때 기본 창 유지와 분리 창만 닫기, 업로드 확인과 취소, 세션이 없을 때 GPU 상태 표시가 포함된다. 실제 GPU와 창 관리자가 있는 Linux 데스크톱에서는 빌드 후 `RP_TEST_GL=1 target/debug/rusty-plumber --self-test`로 터미널의 첫 프레임과 창 이동 전후의 장치 이름을 확인한다. Windows에서는 명령 프롬프트에서 `set RP_TEST_GL=1`을 실행하고 `rusty-plumber.exe --self-test`로 확인한다. 이 추가 검사는 실제 GPU를 사용할 수 있어야 하며 offscreen 모드에서는 실행하지 않는다.
+기본 Qt 검사에는 세션·접속 기록·프로그램 정보 탭의 가로·세로 휠 전환 차단, 전용 창 분리·복귀, 마지막 탭의 창 재사용, 종료 후 Enter로 탭을 닫을 때 기본 창 유지와 분리 창만 닫기, 업로드 확인과 취소, 세션이 없을 때 GPU 상태 표시가 포함된다. 실제 GPU와 창 관리자가 있는 Linux 데스크톱에서는 빌드 후 `RP_TEST_GL=1 target/debug/rusty-plumber --self-test`로 터미널의 첫 프레임과 창 이동 전후의 장치 이름을 확인한다. Windows에서는 명령 프롬프트에서 `set RP_TEST_GL=1`을 실행하고 `rusty-plumber.exe --self-test`로 확인한다. 이 추가 검사는 실제 GPU를 사용할 수 있어야 하며 offscreen 모드에서는 실행하지 않는다.
+
+GPU 가속은 두 운영체제 모두 Qt의 `QOpenGLWidget`과 `QPainter`를 사용한다. GPU 검사에서는 첫 탭을 추가하고 모의 로그인 창을 닫은 뒤 메인 창 핸들과 최소화 가능 상태를 확인한다. Windows 기본 플랫폼에서는 네이티브 창의 활성 여부와 최소화 스타일도 확인한다. 실제 SSH 연결은 만들지 않는다.
+
+Windows의 열기·폴더 선택·로그 저장에는 Windows SDK의 공통 파일 대화상자를 사용한다. 탐색기 영역은 OS의 표시 언어를 따르고 앱이 지정한 제목과 로그 경고는 앱 언어를 따른다. 자동 검사에서는 Qt 대체 창으로 파일명, 파일 형식과 경고의 순서를 확인한다. Windows 수동 검사에서는 고정한 즐겨찾기와 드라이브, 한글 경로, 파일명과 경고 위치, 기존 로그 덮어쓰기 차단과 취소를 확인한다.
+
+터미널 입력 검사는 합성 한글 선택 복사, 다른 출력이 추가된 뒤 선택 유지, Ctrl+Shift+C/V 및 Shift+Insert 처리, 여러 줄 미리 보기 취소를 포함한다. 실제 Windows에서 일반 키보드와 숫자 키패드, 한영 IME, Ctrl+C, 사용자 변경 단축키를 각각 확인한다. 분리 창의 탭을 드래그해 취소하고 원래 창에 다시 붙이는 동안 내용 노출과 포커스를 확인한다.
+
+Windows 수동 검사에서는 GPU 가속을 켠 상태로 앱을 시작하고 첫 세션의 호스트를 입력한다. 접속 시도 중 메인 창이 사라지지 않고 인증 창을 닫은 뒤 최소화와 복원이 되는지 확인한다. 로그인 성공·취소·실패와 CPU 모드에서도 반복한다.
 
 수동 검사에서는 두 탭 중 하나를 바탕화면으로 분리하고, 원래 창으로 끌어 넣은 뒤 세션과 전송 상태를 비교한다. 마지막 탭을 뗐다가 **원래 창으로**를 눌러 빈 창이 남지 않는지 확인한다. 한글과 공백이 포함된 파일을 원격 루트와 일반 폴더로 각각 끌어 놓고 확인창의 경로와 취소 결과를 확인한다. 원격 일반 파일을 탐색기로 끌어 내릴 때는 임시 다운로드 완료 전과 후에 각각 마우스 버튼을 놓아 본다. 같은 파일을 다시 끌기, 취소, 탭 전환, 임시 사본 정리와 왕복 SHA-256 일치를 확인한다.
 
-## 터미널 글꼴
+## UI와 터미널 글꼴
 
-[네이버 D2Coding 1.4.0](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0) 일반판의 Regular와 Bold를 담은 TTC와 [OFL 원문](assets/D2Coding/OFL.txt)을 실행 파일에 포함한다. Rust의 include_bytes!와 Qt의 애플리케이션 글꼴 등록을 사용한다. 별도 설치가 필요 없다. 배포 파일, 검증 해시, 고지 사항은 [THIRD_PARTY.md](THIRD_PARTY.md)에 기록했다.
+UI에는 [Pretendard Variable 1.3.9](assets/Pretendard/PretendardVariable.ttf)를 Qt 리소스로 압축해 넣는다. 기본 크기는 11pt, 파일 목록은 9pt다. [OFL 원문](assets/licenses/Pretendard-OFL.txt)은 프로그램 정보와 Windows ZIP에도 포함한다. 터미널에는 기본 고정폭 글꼴 다음에 대체 글꼴을 지정할 수 있다. 설정의 `fallback_font`가 비어 있거나 설치되지 않았으면 Qt 자동 대체를 사용한다. 기존 설정 파일에서 이 항목은 생략할 수 있다.
+
+[네이버 D2Coding 1.4.0](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0) 일반판의 Regular와 Bold를 담은 TTC와 [OFL 원문](assets/D2Coding/OFL.txt)을 실행 파일에 포함한다. 두 글꼴을 Qt 리소스에 압축 저장하고 앱에서만 등록한다. 별도 설치가 필요 없다. 배포 파일, 검증 해시, 고지 사항은 [THIRD_PARTY.md](THIRD_PARTY.md)에 기록했다.
 
 ## 의존성 관리
 

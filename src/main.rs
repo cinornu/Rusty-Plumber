@@ -130,8 +130,6 @@ mod ffi {
     }
     extern "Rust" {
         fn app_version() -> &'static str;
-        fn font_data() -> &'static [u8];
-        fn font_license() -> &'static str;
         type Book;
         fn open_book(root: String) -> Box<Book>;
         fn sites(self: &Book, seen: u64) -> Sites;
@@ -191,12 +189,6 @@ fn main() {
     ));
 }
 
-fn font_data() -> &'static [u8] {
-    include_bytes!("../assets/D2Coding/D2Coding.ttc")
-}
 fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
-}
-fn font_license() -> &'static str {
-    include_str!("../assets/D2Coding/OFL.txt")
 }

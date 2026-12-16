@@ -19,6 +19,10 @@ SSH 개인 키 해석과 인증은 [russh 0.66.1](https://github.com/warp-tech/r
 - 일반판 `D2Coding/D2Coding-Ver1.4.0-20261003.ttc`의 파일명만 바꿔 [D2Coding.ttc](assets/D2Coding/D2Coding.ttc)에 두었다. Regular와 Bold가 들어 있다. 리거처 버전은 포함하지 않았다.
 - [SIL Open Font License 1.1과 저작권 고지 전문](assets/D2Coding/OFL.txt)을 앱의 도움말에서 열 수 있다. 소프트웨어와 함께 상업적으로 배포할 수 있으며, 글꼴 단독 판매는 허용되지 않는다. 배포본에도 원문과 저작권 고지를 유지한다.
 
-[공식 Pretendard](https://github.com/orioncactus/pretendard)는 [개발자 답변](https://github.com/orioncactus/pretendard/issues/74)과 배포 목록에서 터미널용 고정폭 판을 확인하지 못해 포함하지 않았다. [해당 라이선스](https://github.com/orioncactus/pretendard/blob/main/LICENSE)도 SIL OFL 1.1이다.
+## Pretendard Variable 1.3.9
+
+- 제작자 Kil Hyung-jin의 [공식 릴리스 v1.3.9](https://github.com/orioncactus/pretendard/releases/tag/v1.3.9)에서 [배포용 TTF 원본](https://github.com/orioncactus/pretendard/blob/v1.3.9/packages/pretendard/dist/public/variable/PretendardVariable.ttf)을 수정 없이 [프로젝트에 포함](assets/Pretendard/PretendardVariable.ttf)했다. SHA-256은 `3090ccde0442bb347aa7685d9ba8b17436a60682df6e8f92a9a670de14056e22`이다.
+- Copyright (c) 2021, Kil Hyung-jin. 예약 글꼴 이름은 Pretendard다. [v1.3.9의 SIL Open Font License 1.1](https://github.com/orioncactus/pretendard/blob/v1.3.9/LICENSE)에 따라 [저작권 고지와 라이선스 전문](assets/licenses/Pretendard-OFL.txt)을 프로그램 정보와 배포 파일에 포함한다. 글꼴에는 이 라이선스를 유지한다.
+- UI에 쓰는 가변 글꼴은 굵기를 조절할 수 있다. 숫자 고정폭 기능은 영문자와 기호의 폭까지 통일하지 않는다. [고정폭 관련 개발자 답변](https://github.com/orioncactus/pretendard/discussions/44)도 참고할 수 있다.
 
 라이브러리의 버전과 라이선스는 [README](README.md)의 의존성 관리 절을 참고한다. 배포 전 전이 의존성과 Qt 재배포 고지는 별도로 확인한다.

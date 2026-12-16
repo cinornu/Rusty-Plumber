@@ -137,23 +137,50 @@ class Page final : public QWidget {
         notice.clear();
         return true;
     }
-    void saveRecord() {
-        auto state = core->state();
-        if (saving || (state.phase != Phase::Online && state.phase != Phase::Closed))
-            return;
-        QFileDialog dialog(this, UiText::tr("Save session log · ") + address());
+    QString chooseLogFile() {
+        const auto title = UiText::tr("Save session log · ") + address();
+        const auto label = UiText::tr("File name");
+        const auto type = UiText::tr("UTF-8 log (*.log)");
+        const auto warning = UiText::tr("Output logs may contain sensitive information.");
+        const auto name = "session-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") + ".log";
+#ifdef Q_OS_WIN
+        if (!qApp->property("selfTest").toBool() && QGuiApplication::platformName() == "windows") {
+            std::wstring path;
+            if (windowsPath(reinterpret_cast<HWND>(window()->winId()), FileChoice::SaveLog,
+                            title.toStdWString(), path, name.toStdWString(), label.toStdWString(),
+                            type.toStdWString(), warning.toStdWString()))
+                return QString::fromStdWString(path);
+        }
+#endif
+        QFileDialog dialog(this, title);
         dialog.setOption(QFileDialog::DontUseNativeDialog);
         dialog.setOption(QFileDialog::DontConfirmOverwrite);
         dialog.setAcceptMode(QFileDialog::AcceptSave);
         dialog.setDefaultSuffix("log");
-        dialog.setNameFilter(UiText::tr("UTF-8 log (*.log)"));
-        dialog.setLabelText(
-            QFileDialog::FileName,
-            UiText::tr("New file name\nServer output may contain sensitive information."));
-        dialog.selectFile("session-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") +
-                          ".log");
-        while (dialog.exec() == QDialog::Accepted) {
-            auto path = logPath(dialog.selectedFiles().value(0));
+        dialog.setNameFilter(type);
+        dialog.setLabelText(QFileDialog::FileName, label);
+        dialog.setLabelText(QFileDialog::FileType, UiText::tr("File type"));
+        dialog.setLabelText(QFileDialog::LookIn, UiText::tr("Save in"));
+        dialog.setLabelText(QFileDialog::Accept, UiText::tr("Save"));
+        dialog.setLabelText(QFileDialog::Reject, UiText::tr("Cancel"));
+        addLocalPlaces(dialog);
+        auto note = new QLabel(warning, &dialog);
+        note->setObjectName("logWarning");
+        note->setWordWrap(true);
+        note->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        if (auto grid = qobject_cast<QGridLayout *>(dialog.layout()))
+            grid->addWidget(note, grid->rowCount(), 0, 1, grid->columnCount());
+        else
+            dialog.layout()->addWidget(note);
+        dialog.selectFile(name);
+        return dialog.exec() == QDialog::Accepted ? dialog.selectedFiles().value(0) : QString();
+    }
+    void saveRecord() {
+        auto state = core->state();
+        if (saving || (state.phase != Phase::Online && state.phase != Phase::Closed))
+            return;
+        for (;;) {
+            const auto path = logPath(chooseLogFile());
             if (path.isEmpty() || !sameTarget(state.id, core->state().id))
                 break;
             if (QFileInfo::exists(path)) {

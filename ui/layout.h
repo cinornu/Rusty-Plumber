@@ -1,7 +1,17 @@
 #pragma once
 #include "dialogs.h"
 
-class SessionTabs final : public QTabBar {
+class NoWheelTabBar : public QTabBar {
+  protected:
+    void wheelEvent(QWheelEvent *event) override { event->accept(); }
+};
+
+class TabPanel final : public QTabWidget {
+  public:
+    TabPanel() { setTabBar(new NoWheelTabBar); }
+};
+
+class SessionTabs final : public NoWheelTabBar {
     static constexpr auto mime = "application/x-rusty-plumber-tab";
     struct TabData final : QMimeData {
         QPointer<SessionTabs> owner;
@@ -145,7 +155,7 @@ inline Layout buildLayout(QMainWindow &w, Captions &captions, const QList<QActio
     left->setHandleWidth(1);
     w.setCentralWidget(outer);
     outer->addWidget(left);
-    auto book = new QTabWidget;
+    auto book = new TabPanel;
     book->setObjectName("sessions");
     book->tabBar()->setExpanding(false);
     book->tabBar()->setDrawBase(false);

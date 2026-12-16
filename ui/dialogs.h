@@ -3,6 +3,10 @@
 #include <QtWidgets>
 #include "gpu.h"
 #include "i18n.h"
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#include "windowsfile.h"
+#endif
 
 inline QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), s.size()); }
 inline rust::String rs(const QString &s) { return rust::String(s.toStdString()); }
@@ -16,6 +20,43 @@ inline QDialogButtonBox *buttons(QDialog &d, QFormLayout &form) {
     QObject::connect(box, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     form.addRow(box);
     return box;
+}
+
+inline void addLocalPlaces(QFileDialog &dialog) {
+    auto places = dialog.sidebarUrls();
+    for (auto location : {QStandardPaths::HomeLocation, QStandardPaths::DesktopLocation,
+                          QStandardPaths::DocumentsLocation, QStandardPaths::DownloadLocation}) {
+        const auto path = QStandardPaths::writableLocation(location);
+        if (!path.isEmpty() && QDir(path).exists() && !places.contains(QUrl::fromLocalFile(path)))
+            places.append(QUrl::fromLocalFile(path));
+    }
+    for (const auto &drive : QDir::drives()) {
+        const auto url = QUrl::fromLocalFile(drive.absoluteFilePath());
+        if (!places.contains(url))
+            places.append(url);
+    }
+    dialog.setSidebarUrls(places);
+}
+
+inline QString chooseLocalPath(QWidget *parent, const QString &title, bool folder = false) {
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == "windows" && !qApp->property("selfTest").toBool()) {
+        std::wstring path;
+        const auto kind = folder ? FileChoice::Folder : FileChoice::Open;
+        if (windowsPath(reinterpret_cast<HWND>(parent->window()->winId()), kind, title.toStdWString(),
+                        path))
+            return QString::fromStdWString(path);
+    }
+    QFileDialog dialog(parent, title);
+    dialog.setOption(QFileDialog::DontUseNativeDialog);
+    dialog.setFileMode(folder ? QFileDialog::Directory : QFileDialog::ExistingFile);
+    dialog.setOption(QFileDialog::ShowDirsOnly, folder);
+    addLocalPlaces(dialog);
+    return dialog.exec() == QDialog::Accepted ? dialog.selectedFiles().value(0) : QString();
+#else
+    return folder ? QFileDialog::getExistingDirectory(parent, title)
+                  : QFileDialog::getOpenFileName(parent, title);
+#endif
 }
 
 class SecretEdit final : public QLineEdit {
@@ -115,6 +156,17 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         family = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
     font.setCurrentText(family);
     form.addRow(UiText::tr("Monospace font"), &font);
+    QComboBox fallback;
+    fallback.setObjectName("fallbackFont");
+    fallback.addItem(UiText::tr("Automatic"), QString());
+    for (const auto &name : QFontDatabase::families())
+        if (name == "Pretendard Variable" || name == "D2Coding" || !QFontDatabase::isPrivateFamily(name))
+            fallback.addItem(name, name);
+    const auto savedFallback = cfg["fallback_font"].toString();
+    if (!savedFallback.isEmpty() && fallback.findData(savedFallback) < 0)
+        fallback.addItem(UiText::tr("%1 (unavailable)").arg(savedFallback), savedFallback);
+    fallback.setCurrentIndex(qMax(0, fallback.findData(savedFallback)));
+    form.addRow(UiText::tr("Fallback font"), &fallback);
     QSpinBox size;
     size.setRange(6, 48);
     size.setValue(cfg["size"].toInt());
@@ -169,6 +221,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["light"] = light.isChecked();
             next["fps"] = fps.currentText().toInt();
             next["font"] = font.currentText();
+            next["fallback_font"] = fallback.currentData().toString();
             next["size"] = size.value();
             next["right"] = right.currentIndex();
             next["copy"] = c.toString(QKeySequence::PortableText);

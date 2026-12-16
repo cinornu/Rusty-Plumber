@@ -13,6 +13,7 @@ struct Settings {
     gpu: bool,
     fps: u32,
     font: String,
+    fallback_font: String,
     size: i32,
     light: bool,
     right: i32,
@@ -28,6 +29,7 @@ impl Default for Settings {
             gpu: false,
             fps: crate::default_fps(),
             font: "D2Coding".into(),
+            fallback_font: String::new(),
             size: 10,
             light: false,
             right: 0,
@@ -76,6 +78,11 @@ fn defaults_and_roundtrip() {
     assert_eq!(s.size, 10);
     assert_eq!(s.font, "D2Coding");
     assert_eq!(s.language, "ko");
+    std::fs::write(dir.path().join("settings.toml"), "schema = 1\nsize = 12\n").unwrap();
+    let old: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
+    assert_eq!(old.size, 12);
+    assert!(old.fallback_font.is_empty());
+    s.fallback_font = "Test fallback".into();
     s.language = "en".into();
     s.size = 11;
     s.fps = 120;

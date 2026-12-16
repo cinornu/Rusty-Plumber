@@ -14,6 +14,9 @@ fn windows_icon() {
         .expect("Start an MSVC developer shell with Windows SDK rc.exe on PATH");
     assert!(status.success(), "Failed to compile Windows icon");
     println!("cargo:rustc-link-arg={}", output.display());
+    println!("cargo:rustc-link-lib=user32");
+    println!("cargo:rustc-link-lib=ole32");
+    println!("cargo:rustc-link-lib=uuid");
 }
 fn main() {
     println!("cargo:rerun-if-changed=LICENSE");

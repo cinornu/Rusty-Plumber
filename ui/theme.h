@@ -61,7 +61,6 @@ enum class Tool {
     History,
     Favorite,
     Settings,
-    Move,
     Session,
     Star,
     Home,
@@ -143,13 +142,6 @@ inline QIcon toolIcon(Tool tool) {
                 p.drawLine(10, 6, 10, 10);
                 p.drawLine(3, 12, 13, 12);
                 p.drawLine(7, 10, 7, 14);
-                break;
-            case Tool::Move:
-                p.drawRoundedRect(2, 3, 12, 9, 1, 1);
-                p.drawLine(6, 14, 10, 14);
-                p.drawLine(5, 7, 11, 7);
-                p.drawLine(9, 5, 11, 7);
-                p.drawLine(9, 9, 11, 7);
                 break;
             case Tool::Home: {
                 const bool muted = mode == QIcon::Disabled;

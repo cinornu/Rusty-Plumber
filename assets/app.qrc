@@ -2,6 +2,10 @@
   <qresource prefix="/">
     <file>rusty-plumber.png</file>
     <file>workspace.qss</file>
+    <file compression-algorithm="zlib" compress="8" threshold="1">Pretendard/PretendardVariable.ttf</file>
+    <file compression-algorithm="zlib" compress="8" threshold="1">D2Coding/D2Coding.ttc</file>
+    <file alias="licenses/D2Coding-OFL.txt">D2Coding/OFL.txt</file>
+    <file>licenses/Pretendard-OFL.txt</file>
     <file alias="licenses/GPL-3.0-only.txt">../LICENSE</file>
     <file>licenses/LGPL-3.0-only.txt</file>
     <file>licenses/rust-notices.txt</file>

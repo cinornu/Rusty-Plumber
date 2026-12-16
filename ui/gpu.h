@@ -28,5 +28,6 @@ inline bool softwareGpu(const QString &name) {
     const QString lower = name.toLower();
     return lower.contains(QStringLiteral("llvmpipe")) || lower.contains(QStringLiteral("softpipe")) ||
            lower.contains(QStringLiteral("swiftshader")) || lower.contains(QStringLiteral("software")) ||
+           lower.contains(QStringLiteral("microsoft basic render driver")) ||
            lower.contains(QStringLiteral("gdi generic"));
 }

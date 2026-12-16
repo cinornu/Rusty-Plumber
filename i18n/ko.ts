@@ -228,10 +228,6 @@
         <translation>설정</translation>
     </message>
     <message>
-        <source>Move window</source>
-        <translation>창 이동</translation>
-    </message>
-    <message>
         <source>Select Connect or double-click an item in connection history.</source>
         <translation>새 연결을 선택하거나 접속 기록을 더블클릭하세요.</translation>
     </message>
@@ -362,12 +358,6 @@
     <message>
         <source>UTF-8 log (*.log)</source>
         <translation>UTF-8 로그 (*.log)</translation>
-    </message>
-    <message>
-        <source>New file name
-Server output may contain sensitive information.</source>
-        <translation>새 파일 이름
-서버 출력에 민감 정보가 포함될 수 있습니다.</translation>
     </message>
     <message>
         <source>File already exists</source>
@@ -722,10 +712,6 @@ SFTP · 연결 실패</translation>
         <translation>OpenGL 확인 중</translation>
     </message>
     <message>
-        <source>OpenGL (acceleration unverified)</source>
-        <translation>OpenGL (가속 여부 미확인)</translation>
-    </message>
-    <message>
         <source>Input is limited to 64 KiB at a time.</source>
         <translation>한 번에 보낼 수 있는 입력은 64 KiB입니다.</translation>
     </message>
@@ -1048,6 +1034,38 @@ Received: %2</source>
     <message>
         <source>File: %1</source>
         <translation>선택한 파일 · %1</translation>
+    </message>
+    <message>
+        <source>Automatic</source>
+        <translation>자동</translation>
+    </message>
+    <message>
+        <source>%1 (unavailable)</source>
+        <translation>%1 (사용 불가)</translation>
+    </message>
+    <message>
+        <source>Fallback font</source>
+        <translation>대체 글꼴</translation>
+    </message>
+    <message>
+        <source>OpenGL (frame displayed)</source>
+        <translation>OpenGL (화면 출력 확인)</translation>
+    </message>
+    <message>
+        <source>Output logs may contain sensitive information.</source>
+        <translation>출력 로그에 민감 정보가 포함될 수도 있습니다.</translation>
+    </message>
+    <message>
+        <source>File type</source>
+        <translation>파일 형식</translation>
+    </message>
+    <message>
+        <source>Save in</source>
+        <translation>저장 위치</translation>
+    </message>
+    <message>
+        <source>Save</source>
+        <translation>저장</translation>
     </message>
 </context>
 </TS>
