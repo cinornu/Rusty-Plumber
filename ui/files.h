@@ -183,6 +183,57 @@ class FilePanel final : public QWidget {
                 offerExport();
         });
     }
+    void fileMenu(const QPoint &pos) {
+        auto item = tree->itemAt(pos);
+        if (!item || !ready() || item->isDisabled())
+            return;
+        tree->setCurrentItem(item);
+        const auto original = id;
+        const auto version = revision;
+        const auto name = item->text(0);
+        const auto directory = item->data(0, Qt::UserRole).toBool();
+        const auto destination = "[" + endpoint + "]" + "\n" + (path == "/" ? path : path + "/") + name;
+        QMenu menu(this);
+        auto remove = menu.addAction(UiText::tr("Delete"));
+        auto rename = menu.addAction(UiText::tr("Rename"));
+        auto receive = menu.addAction(UiText::tr("Download file"));
+        receive->setEnabled(!directory && item->data(0, Qt::UserRole + 1).toBool());
+        const auto action = menu.exec(tree->viewport()->mapToGlobal(pos));
+        if (!action || !sameListing(original, version))
+            return;
+        if (action == receive) {
+            get(item);
+        } else if (action == remove) {
+            QMessageBox confirm(QMessageBox::Warning, remove->text(),
+                                destination + "\n\n" +
+                                    (directory ? UiText::tr("Permanently delete this empty folder?")
+                                               : UiText::tr("Permanently delete this file?")),
+                                QMessageBox::Yes | QMessageBox::No, this);
+            confirm.setTextFormat(Qt::PlainText);
+            confirm.setDefaultButton(QMessageBox::No);
+            if (confirm.exec() == QMessageBox::Yes && sameListing(original, version))
+                request(FileOp::Remove, name);
+        } else if (action == rename) {
+            QDialog dialog(this);
+            dialog.setWindowTitle(rename->text());
+            QFormLayout layout(&dialog);
+            QLabel source(destination);
+            source.setTextFormat(Qt::PlainText);
+            source.setWordWrap(true);
+            layout.addRow(&source);
+            QLineEdit next(name);
+            next.selectAll();
+            layout.addRow(UiText::tr("New name"), &next);
+            auto submit = buttons(dialog, layout)->button(QDialogButtonBox::Ok);
+            submit->setEnabled(false);
+            connect(&next, &QLineEdit::textChanged, &dialog, [=](const QString &value) {
+                submit->setEnabled(!value.isEmpty() && name != value && value != "." && value != ".." &&
+                                   !value.contains('/') && !value.contains('\\'));
+            });
+            if (dialog.exec() == QDialog::Accepted && sameListing(original, version))
+                request(FileOp::Rename, name, next.text());
+        }
+    }
     void get(QTreeWidgetItem *item) {
         if (!item || !ready())
             return;
@@ -211,7 +262,7 @@ class FilePanel final : public QWidget {
         }
         const auto target = id;
         const auto listing = revision;
-        if (!confirmUpload(this, local, endpoint, path))
+        if (!confirmUpload(this, local, "[" + endpoint + "]", path))
             return false;
         if (!sameListing(target, listing)) {
             QMessageBox::warning(
@@ -231,7 +282,7 @@ class FilePanel final : public QWidget {
         where = new QLabel(UiText::tr("Remote files · Waiting for connection"));
         where->setObjectName("location");
         where->setTextFormat(Qt::PlainText);
-        where->setWordWrap(true);
+        where->setWordWrap(false);
         where->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         column->addWidget(where);
         actions = new QToolBar;
@@ -282,6 +333,8 @@ class FilePanel final : public QWidget {
             exportMessage(QT_TRANSLATE_NOOP("UiText", "Temporary copy expired. Drag again."));
         });
         tree->setObjectName("remote");
+        tree->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(tree, &QWidget::customContextMenuRequested, this, &FilePanel::fileMenu);
         auto listFont = tree->font();
         listFont.setPointSize(9);
         tree->setFont(listFont);
@@ -332,15 +385,18 @@ class FilePanel final : public QWidget {
         cancel->hide();
         message->clear();
     }
+    void setConnection(const QString &state) {
+        const auto full = endpoint.isEmpty() ? state : endpoint + " - " + state;
+        where->setToolTip(full);
+        where->setText(full);
+    }
     void bind(const State &s, QString address) {
         if (s.id.session != id.session || s.id.attempt != id.attempt || s.phase != Phase::Online)
             reset();
         id = s.id;
         endpoint = address;
-        where->setText(endpoint.isEmpty() ? UiText::tr("Remote files · Waiting for connection")
-                                          : endpoint + UiText::tr("\nSFTP · Waiting for connection"));
-        if (s.phase == Phase::Closed)
-            where->setText(endpoint + UiText::tr("\nSFTP · Disconnected"));
+        setConnection(s.phase == Phase::Closed ? UiText::tr("SFTP disconnected")
+                                               : UiText::tr("SFTP waiting"));
         if (s.phase == Phase::Online)
             refresh();
     }
@@ -368,7 +424,7 @@ class FilePanel final : public QWidget {
                 editor->setText(next);
             path = next;
             tree->clear();
-            where->setText(endpoint);
+
             tree->setUpdatesEnabled(false);
             for (const auto &entry : p.entries) {
                 auto item =
@@ -393,10 +449,9 @@ class FilePanel final : public QWidget {
         }
         editor->setEnabled(enabled);
         actions->setEnabled(!p.busy);
-        if (path.isEmpty()) {
-            where->setText(endpoint + (p.busy ? UiText::tr("\nSFTP · Connecting")
-                                              : UiText::tr("\nSFTP · Connection failed")));
-        }
+        setConnection(!path.isEmpty() ? UiText::tr("SFTP connected")
+                      : p.busy        ? UiText::tr("SFTP connecting")
+                                      : UiText::tr("SFTP connection failed"));
         const bool retry = path.isEmpty() && !p.busy;
         setRetryMode(retry);
         updateActions();
@@ -434,8 +489,8 @@ class FilePanel final : public QWidget {
         return QWidget::eventFilter(obj, event);
     }
     bool acceptsUpload(const QDropEvent *event) const {
-        if (event->source() || dynamic_cast<const FileExportMime *>(event->mimeData()) ||
-            !ready() || !isVisible() || !event->possibleActions().testFlag(Qt::CopyAction))
+        if (event->source() || dynamic_cast<const FileExportMime *>(event->mimeData()) || !ready() ||
+            !isVisible() || !event->possibleActions().testFlag(Qt::CopyAction))
             return false;
         const auto urls = event->mimeData()->urls();
         return urls.size() == 1 && urls.first().isLocalFile();

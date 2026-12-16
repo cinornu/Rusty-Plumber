@@ -5,8 +5,8 @@ use crate::{
 };
 use russh::{ChannelMsg, client::Handle};
 use russh_sftp::{
-    client::SftpSession,
-    protocol::{FileAttributes, OpenFlags},
+    client::{SftpSession, error::Error as SftpError},
+    protocol::{FileAttributes, OpenFlags, StatusCode},
 };
 use std::{
     path::{Path, PathBuf},
@@ -32,6 +32,7 @@ struct Request {
     path: String,
     name: String,
     local: PathBuf,
+    mutation: Option<(bool, String)>,
 }
 pub struct Remote {
     pub selected: watch::Sender<bool>,
@@ -141,6 +142,24 @@ impl Core {
         if op == FileOp::Navigate && !safe_path_text(&name) {
             return false;
         }
+        let mutation = if matches!(op, FileOp::Rename | FileOp::Remove) {
+            let Some(entry) = p
+                .entries
+                .iter()
+                .find(|e| e.name == name && (e.directory || e.regular))
+            else {
+                return false;
+            };
+            if !component(&name)
+                || (op == FileOp::Rename
+                    && (!component(&local) || p.entries.iter().any(|e| e.name == local)))
+            {
+                return false;
+            }
+            Some((entry.directory, local.clone()))
+        } else {
+            None
+        };
         let local = PathBuf::from(local);
         let transfer = matches!(op, FileOp::Download | FileOp::Upload);
         if transfer && (!local.is_absolute() || !portable(&name)) {
@@ -176,6 +195,8 @@ impl Core {
         p.message = match op {
             FileOp::Upload => "Uploading".into(),
             FileOp::Download => "Downloading".into(),
+            FileOp::Rename => "Renaming".into(),
+            FileOp::Remove => "Deleting".into(),
             _ if p.path.is_empty() => "Reconnecting to SFTP".into(),
             _ => "Loading folder".into(),
         };
@@ -186,6 +207,7 @@ impl Core {
                 path: p.path.clone(),
                 name,
                 local,
+                mutation,
             });
         }
         r.wake.notify_one();
@@ -309,9 +331,7 @@ async fn upload(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Res
     }
     let file = fs::File::open(&req.local).await.map_err(|_| FAILED)?;
     let size = file.metadata().await.map_err(|_| FAILED)?.len();
-    if s.try_exists(target).await.map_err(|_| FAILED)? {
-        return Err(COLLISION);
-    }
+    require_absent(s, target).await?;
     let tmp = child(
         &req.path,
         &format!(".rp-{:032x}.part", rand::random::<u128>()),
@@ -333,6 +353,7 @@ async fn upload(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Res
         if r.cancel.load(Ordering::Acquire) {
             return Err(CANCELLED);
         }
+        require_absent(s, target).await?;
         s.rename(tmp.as_str(), target).await.map_err(|_| COLLISION)
     }
     .await;
@@ -368,9 +389,57 @@ async fn navigate(s: &SftpSession, r: &Remote, base: &str, input: &str) -> Resul
     }
     listing(s, r, &path).await
 }
+async fn require_absent(s: &SftpSession, target: &str) -> Result<()> {
+    match s.symlink_metadata(target).await {
+        Err(SftpError::Status(e)) if e.status_code == StatusCode::NoSuchFile => Ok(()),
+        Ok(_) => Err(COLLISION),
+        Err(_) => Err(FAILED),
+    }
+}
+async fn mutate(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Result<()> {
+    let (directory, new_name) = req.mutation.as_ref().ok_or(FAILED)?;
+    if !component(&req.name)
+        || s.canonicalize(req.path.as_str())
+            .await
+            .map_err(|_| FAILED)?
+            != req.path
+    {
+        return Err(FAILED);
+    }
+    let kind = s
+        .symlink_metadata(target)
+        .await
+        .map_err(|_| FAILED)?
+        .file_type();
+    if (*directory && !kind.is_dir()) || (!*directory && !kind.is_file()) {
+        return Err(FAILED);
+    }
+    if req.op == FileOp::Rename {
+        if !component(new_name) {
+            return Err(FAILED);
+        }
+        let dest = child(&req.path, new_name);
+        require_absent(s, &dest).await?;
+        s.rename(target, dest.as_str()).await.map_err(|_| FAILED)?;
+    } else if *directory {
+        s.remove_dir(target)
+            .await
+            .map_err(|_| "Cannot delete folder. Check that it is empty and writable.")?;
+    } else {
+        s.remove_file(target).await.map_err(|_| FAILED)?;
+    }
+    if listing(s, r, &req.path).await.is_err() {
+        let mut p = r.panel.lock().unwrap();
+        p.entries.clear();
+        p.revision += 1;
+        return Err("Change applied. Refresh the folder to see it.");
+    }
+    Ok(())
+}
 async fn execute(s: &SftpSession, r: &Remote, req: Request) -> Result<()> {
     let target = child(&req.path, &req.name);
     match req.op {
+        FileOp::Remove | FileOp::Rename => mutate(s, r, &req, &target).await,
         FileOp::Download => download(s, r, &target, &req.local, &req.name).await,
         FileOp::Upload => {
             upload(s, r, &req, &target).await?;
@@ -462,6 +531,33 @@ mod tests {
             assert!(!safe_path_text(bad));
         }
         assert!(safe_path_text("../한글 폴더/"));
+    }
+    #[test]
+    fn mutation_requires_current_listing_and_one_component() {
+        let core = crate::session::new_core(String::new());
+        let id = core.state().id;
+        core.link.publish(Phase::Online, String::new(), None);
+        *core.link.remote.panel.lock().unwrap() = Panel {
+            path: "/example".into(),
+            revision: 42,
+            entries: vec![Entry {
+                name: "name".into(),
+                regular: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rename = |token, rev, dest: &str| {
+            core.file_action(token, rev, FileOp::Rename, "name".into(), dest.into())
+        };
+        assert!(!rename(Token { attempt: 9, ..id }, 42, "ok"));
+        assert!(!rename(id, 41, "ok"));
+        for invalid in ["", "name", "../bad", "/bad", ".", "..", "x\ny"] {
+            assert!(!rename(id, 42, invalid));
+        }
+        assert!(!core.file_action(id, 42, FileOp::Remove, "missing".into(), String::new()));
+        assert!(rename(id, 42, "new"));
+        assert!(!core.file_action(id, 42, FileOp::Remove, "name".into(), String::new()));
     }
     #[test]
     fn transfer_pins_path_and_attempt() {
@@ -560,6 +656,7 @@ async fn local_sftp() {
         path: base.into(),
         name: name.into(),
         local: PathBuf::new(),
+        mutation: None,
     };
     execute(&s, &r, go(&path, "./한글 폴더/")).await.unwrap();
     let nested = format!("{path}/한글 폴더");
@@ -595,12 +692,14 @@ async fn local_sftp() {
             op: FileOp::Upload,
             path: path.clone(),
             local: file.clone(),
+            mutation: None,
             name: name.into(),
         };
         let receive = || Request {
             op: FileOp::Download,
             path: path.clone(),
             local: output.path().into(),
+            mutation: None,
             name: name.into(),
         };
         execute(&s, &r, send()).await.unwrap();
@@ -618,6 +717,40 @@ async fn local_sftp() {
         let got = fs::read(output.path().join(name)).await.unwrap();
         assert_eq!(Sha256::digest(&bytes), Sha256::digest(&got));
     }
+    let change = |name: &str, dest: &str, directory| Request {
+        op: if dest.is_empty() {
+            FileOp::Remove
+        } else {
+            FileOp::Rename
+        },
+        path: path.clone(),
+        name: name.into(),
+        local: PathBuf::new(),
+        mutation: Some((directory, dest.into())),
+    };
+    for (name, dest, dir) in [
+        ("한글 파일.bin", "empty", false),
+        ("empty", "../bad", false),
+        ("link", "", false),
+        ("한글 폴더", "", true),
+        ("empty", "", true),
+        ("empty", "link", false),
+    ] {
+        assert!(execute(&s, &r, change(name, dest, dir)).await.is_err());
+    }
+    assert!(sub.join("run.sh").exists());
+    assert!(home.path().join("link").is_symlink());
+    execute(&s, &r, change("empty", "새 이름", false))
+        .await
+        .unwrap();
+    execute(&s, &r, change("새 이름", "", false)).await.unwrap();
+    assert!(!home.path().join("새 이름").exists());
+    fs::create_dir(home.path().join("blank")).await.unwrap();
+    execute(&s, &r, change("blank", "renamed", true))
+        .await
+        .unwrap();
+    execute(&s, &r, change("renamed", "", true)).await.unwrap();
+    assert!(!home.path().join("renamed").exists());
     drop(s);
     let _ = child.kill();
     child.wait().unwrap();

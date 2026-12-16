@@ -144,6 +144,7 @@ pub struct Core {
     runtime: Arc<Runtime>,
     saved: Arc<Mutex<String>>,
     endpoint: Option<(String, u16)>,
+    limits: (u32, u32),
 }
 fn shared_runtime() -> Arc<Runtime> {
     thread_local! {
@@ -175,6 +176,7 @@ pub fn new_core(root: String) -> Box<Core> {
         runtime: shared_runtime(),
         saved: Default::default(),
         endpoint: None,
+        limits: (2048, 4),
     })
 }
 impl Core {
@@ -241,6 +243,10 @@ impl Core {
         let (tx, input) = mpsc::channel(128);
         let size = self.size.subscribe();
         let link = Arc::new(Link::new(id, *size.borrow(), Some(tx.clone())));
+        link.screen
+            .lock()
+            .unwrap()
+            .set_limits(self.limits.0, self.limits.1);
         if let Ok(ip) = host.parse() {
             link.set_peer(ip);
         }
@@ -249,7 +255,12 @@ impl Core {
         link.publish(Phase::Connecting, String::new(), None);
         let keys = self.root.join("hosts");
         if again {
-            *link.prior.lock().unwrap() = Some((old, format!("{stamp} [{host}]:{port}")));
+            let label = if host.contains(':') {
+                format!("[{host}]")
+            } else {
+                host.clone()
+            };
+            *link.prior.lock().unwrap() = Some((old, format!("{stamp} [{label}:{port}]")));
         }
         self.task = Some(self.runtime.spawn(async move {
             link.preserve_prior();
@@ -324,6 +335,10 @@ impl Core {
             self.size.send_replace(size);
         }
     }
+    pub fn set_limits(&mut self, lines: u32, mib: u32) {
+        self.limits = (lines, mib);
+        self.link.screen.lock().unwrap().set_limits(lines, mib);
+    }
     pub fn scroll(&self, delta: i32) {
         self.link.screen.lock().unwrap().scroll(delta)
     }
@@ -354,24 +369,28 @@ impl Core {
         let saved = self.saved.clone();
         let link = self.link.clone();
         self.runtime.spawn_blocking(move || {
-            link.preserve_prior();
-            let text = link.screen.lock().unwrap().record();
-            let result = (|| -> std::io::Result<()> {
-                let path = PathBuf::from(path);
-                let dir = path
-                    .parent()
-                    .ok_or_else(|| std::io::Error::other("Invalid path"))?;
-                let mut f = tempfile::NamedTempFile::new_in(dir)?;
-                f.write_all(text.as_bytes())?;
-                f.as_file().sync_all()?;
-                f.persist_noclobber(path)?;
-                Ok(())
-            })();
-            *saved.lock().unwrap() = if result.is_ok() {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                || -> std::io::Result<()> {
+                    link.preserve_prior();
+                    let text = link.screen.lock().unwrap().record();
+                    let path = PathBuf::from(path);
+                    let dir = path
+                        .parent()
+                        .ok_or_else(|| std::io::Error::other("Invalid path"))?;
+                    let mut f = tempfile::NamedTempFile::new_in(dir)?;
+                    f.write_all(text.as_bytes())?;
+                    f.as_file().sync_all()?;
+                    f.persist_noclobber(path)?;
+                    Ok(())
+                },
+            ));
+            *saved.lock().unwrap() = if matches!(result, Ok(Ok(()))) {
                 "Saved UTF-8".into()
             } else {
                 "Save failed. Choose a new, writable filename.".into()
             };
+            #[cfg(test)]
+            link.changed.notify_one();
             ffi::wake()
         });
         true

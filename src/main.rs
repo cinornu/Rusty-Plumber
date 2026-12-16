@@ -63,6 +63,8 @@ mod ffi {
         Refresh,
         Upload,
         Download,
+        Rename,
+        Remove,
         Cancel,
     }
     #[derive(Clone, Default)]
@@ -96,7 +98,8 @@ mod ffi {
     struct Glyph {
         x: i32,
         y: i32,
-        text: String,
+        start: usize,
+        len: usize,
         fg: u32,
         bg: u32,
         wide: bool,
@@ -105,6 +108,7 @@ mod ffi {
     }
     struct Row {
         y: i32,
+        text: String,
         cells: Vec<Glyph>,
     }
     struct Frame {
@@ -165,6 +169,7 @@ mod ffi {
         fn stop(self: &mut Core, id: Token);
         fn input(self: &Core, id: Token, data: Vec<u8>) -> bool;
         fn resize(self: &mut Core, cols: u32, rows: u32);
+        fn set_limits(self: &mut Core, lines: u32, mib: u32);
         fn scroll(self: &Core, delta: i32);
         fn frame(self: &Core) -> Frame;
         fn modes(self: &Core) -> Modes;

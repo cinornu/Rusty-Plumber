@@ -34,12 +34,14 @@ impl EventListener for Replies {
     }
 }
 const HISTORY: usize = 2048;
-const ARCHIVE_BYTES: usize = 4 * 1024 * 1024;
+const MIB: usize = 1024 * 1024;
 
 pub struct Screen {
     term: Term<Replies>,
     parser: Processor,
     previous: String,
+    history: usize,
+    archive_bytes: usize,
     bytes: u64,
 }
 
@@ -77,8 +79,22 @@ impl Screen {
             term: Term::new(cfg, &size, Replies(replies)),
             parser: Processor::new(),
             previous: String::new(),
+            history: HISTORY,
+            archive_bytes: 4 * MIB,
             bytes: 0,
         }
+    }
+    pub fn set_limits(&mut self, lines: u32, mib: u32) {
+        let history = lines.clamp(2048, 8192) as usize;
+        if history != self.history {
+            self.history = history;
+            self.term.set_options(Config {
+                scrolling_history: history,
+                ..Default::default()
+            });
+        }
+        self.archive_bytes = mib.clamp(4, 16) as usize * MIB;
+        self.trim_previous();
     }
     pub fn feed(&mut self, data: &[u8]) {
         self.parser.advance(&mut self.term, data);
@@ -109,6 +125,7 @@ impl Screen {
         for y in lines {
             let row = &grid[Line(y as i32 - view.display_offset as i32)];
             let mut cells = Vec::with_capacity(grid.columns());
+            let mut text = String::with_capacity(grid.columns());
             for x in 0..grid.columns() {
                 let c = &row[Column(x)];
                 if c.flags
@@ -116,7 +133,7 @@ impl Screen {
                 {
                     continue;
                 }
-                let mut text = String::new();
+                let start = text.len();
                 if !c.flags.contains(Flags::HIDDEN) {
                     append(&mut text, c)
                 }
@@ -127,7 +144,8 @@ impl Screen {
                 cells.push(Glyph {
                     x: x as i32,
                     y: y as i32,
-                    text,
+                    start,
+                    len: text.len() - start,
                     fg,
                     bg,
                     wide: c.flags.contains(Flags::WIDE_CHAR),
@@ -135,7 +153,11 @@ impl Screen {
                     underline: c.flags.contains(Flags::UNDERLINE),
                 });
             }
-            changes.push(Row { y: y as i32, cells });
+            changes.push(Row {
+                y: y as i32,
+                text,
+                cells,
+            });
         }
         Frame {
             changes,
@@ -145,7 +167,7 @@ impl Screen {
             cursor: view.cursor.shape != CursorShape::Hidden,
             bytes: self.bytes,
             offset: view.display_offset as u32,
-            full: self.term.history_size() >= HISTORY,
+            full: self.term.history_size() >= self.history,
         }
     }
     pub fn record(&self) -> String {
@@ -168,21 +190,39 @@ impl Screen {
         s.push('\n');
         s
     }
-    pub fn remember(&mut self, mut text: String, marker: &str) {
-        if text.len() > ARCHIVE_BYTES {
-            let mut cut = text.len() - ARCHIVE_BYTES;
-            while !text.is_char_boundary(cut) {
+    pub fn remember(&mut self, text: String, marker: &str) {
+        self.previous = format!("{text}\n--- {marker} ---\n");
+        self.trim_previous();
+    }
+    fn trim_previous(&mut self) {
+        const NOTICE: &str = "[older output discarded]\n";
+        if self.previous.len() > self.archive_bytes {
+            let mut cut = self.previous.len() - self.archive_bytes + NOTICE.len();
+            while !self.previous.is_char_boundary(cut) {
                 cut += 1
             }
-            text = format!("[older output discarded]\n{}", &text[cut..]);
+            self.previous = format!("{NOTICE}{}", &self.previous[cut..]);
         }
-        self.previous = format!("{text}\n--- {marker} ---\n")
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn configurable_history_and_utf8_archive() {
+        let mut screen = Screen::new(Size(8, 3), None);
+        screen.set_limits(8192, 16);
+        screen.feed(&b"x\r\n".repeat(8300));
+        assert_eq!(screen.term.history_size(), 8192);
+        screen.remember("한".repeat(2 * MIB), "test");
+        assert!(screen.previous.len() > 4 * MIB);
+        screen.set_limits(2048, 4);
+        assert_eq!(screen.term.history_size(), 2048);
+        assert!(screen.previous.len() <= 4 * MIB);
+        assert!(screen.previous.starts_with("[older output discarded]"));
+        assert!(screen.previous.ends_with("--- test ---\n"));
+    }
     #[test]
     fn fragmented_utf8_and_escape() {
         let mut screen = Screen::new(Size(40, 4), None);
@@ -193,6 +233,14 @@ mod tests {
         let frame = screen.snapshot();
         assert_eq!(frame.changes[0].cells[0].fg, 1);
         assert!(frame.changes[0].cells[0].wide);
+        let row = &frame.changes[0];
+        let slices: Vec<_> = row
+            .cells
+            .iter()
+            .take(4)
+            .map(|g| &row.text[g.start..g.start + g.len])
+            .collect();
+        assert_eq!(slices, ["한", "글", "中", "e\u{301}"]);
         assert!(screen.snapshot().changes.len() < 4);
         screen.feed(b"\x1b[?1049hALT\x1b[?1049l");
         assert!(screen.record().contains("한글"));

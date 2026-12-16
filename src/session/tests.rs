@@ -130,6 +130,23 @@ fn reach(core: &Core, want: Phase) {
     })
 }
 
+fn save_and_wait(core: &Core, path: &std::path::Path) -> String {
+    assert!(core.save(path.to_string_lossy().into_owned()));
+    core.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let result = core.save_result();
+                if !result.is_empty() {
+                    return result;
+                }
+                core.link.changed.notified().await;
+            }
+        })
+        .await
+        .expect("Expected log save result")
+    })
+}
+
 #[test]
 #[ignore = "binds a temporary IPv4 loopback port"]
 fn local_ssh() {
@@ -242,7 +259,7 @@ fn local_ssh() {
     assert!(core.state().detail.contains("HOST KEY CHANGED"));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let file = root.path().join("test.log");
-    assert!(core.save(file.to_str().unwrap().into()));
+    assert_eq!(save_and_wait(&core, &file), "Saved UTF-8");
     drop(core);
     let text = std::fs::read_to_string(file).unwrap();
     assert_eq!(text.matches("한글 확인").count(), 3);
@@ -266,11 +283,11 @@ fn immediate_cancel_keeps_earlier_output() {
     assert!(core.launch(Pending, "demo".into(), 22, true, "t2".into()));
     core.stop(core.state().id);
     let path = root.path().join("log.txt");
-    assert!(core.save(path.to_string_lossy().into_owned()));
+    assert_eq!(save_and_wait(&core, &path), "Saved UTF-8");
     drop(core);
     let saved = std::fs::read_to_string(path).unwrap();
     assert!(saved.contains("원본"));
-    assert!(saved.contains("t2 [demo]:22"));
+    assert!(saved.contains("t2 [demo:22]"));
 }
 
 #[test]
@@ -280,7 +297,11 @@ fn saving_never_replaces_existing_file() {
     std::fs::write(&file, "existing").unwrap();
     let core = new_core(dir.path().to_string_lossy().into_owned());
     core.link.feed(b"new");
-    assert!(core.save(file.to_string_lossy().into_owned()));
+    assert!(save_and_wait(&core, &file).starts_with("Save failed"));
+    assert_eq!(
+        save_and_wait(&core, &dir.path().join("retry.log")),
+        "Saved UTF-8"
+    );
     drop(core);
     assert_eq!(std::fs::read_to_string(file).unwrap(), "existing");
 }

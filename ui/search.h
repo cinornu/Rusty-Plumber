@@ -82,6 +82,7 @@ class SearchDialog final : public QDialog {
         setWindowTitle(UiText::tr("Search session · ") + address);
         resize(820, 500);
         auto layout = new QVBoxLayout(this);
+        layout->addWidget(new QLabel(address));
         auto bar = new QHBoxLayout;
         query.setPlaceholderText(UiText::tr("Text to find"));
         query.setClearButtonEnabled(true);
@@ -98,6 +99,7 @@ class SearchDialog final : public QDialog {
         bottom->addWidget(&back);
         bottom->addWidget(&next);
         layout->addLayout(bottom);
+        addCloseButton(*this, *layout);
         go.setDefault(true);
         back.setAutoDefault(false);
         next.setAutoDefault(false);

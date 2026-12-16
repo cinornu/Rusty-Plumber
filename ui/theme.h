@@ -12,6 +12,15 @@ inline const QColor paper("#f6f8fc"), ink("#121925"), selection("#285699"), care
 class WorkspaceStyle final : public QProxyStyle {
   public:
     WorkspaceStyle() : QProxyStyle("Fusion") {}
+    void polish(QWidget *widget) override {
+        if (auto dialog = qobject_cast<QDialog *>(widget);
+            dialog && !qobject_cast<QFileDialog *>(dialog)) {
+            if (auto message = qobject_cast<QMessageBox *>(dialog))
+                message->setOption(QMessageBox::Option::DontUseNativeDialog);
+            dialog->setWindowFlag(Qt::FramelessWindowHint);
+        }
+        QProxyStyle::polish(widget);
+    }
     void drawPrimitive(PrimitiveElement element, const QStyleOption *option, QPainter *painter,
                        const QWidget *widget = nullptr) const override {
         if (element != PE_IndicatorTabClose)

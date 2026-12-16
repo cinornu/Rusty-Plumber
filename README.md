@@ -41,6 +41,8 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release
 
 두 모드 모두 [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html)로 Qt 런타임을 수집한다. 패키지 사본에서 Qt 개발 폴더를 PATH에서 제외하고 offscreen 자체 검사가 성공해야 ZIP을 만든다. 수신 PC에는 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)이 필요하다. 압축을 풀고 `rusty-plumber.exe`를 실행한다. 설정은 사용자별로 저장된다. 설치판과 Portable 저장 모드는 후속 범위다.
 
+실행용 ZIP과 EXE에 포함하는 Markdown은 사용자 안내서 `USAGE.md`와 제3자 고지 `THIRD_PARTY.md` 두 개다. 라이선스 원문도 함께 배포한다. 빌드 설명과 아이콘 출처는 공개 소스 묶음에서 확인할 수 있다.
+
 ### 단일 EXE 추가 생성
 
 기본 명령은 ZIP만 만든다. 같은 개발자 셸에서 아래 명령 중 하나를 선택하면 ZIP과 같은 이름의 EXE도 만든다. Qt와 Rust 앱 컴파일은 기존 빌드를 공유한다.
@@ -97,6 +99,7 @@ sh scripts/check.sh run --cpu
 - 같은 Qt 검사에서 세션 탭의 `[입력한 호스트:포트]` 표시가 분리·복귀 후 유지되는지 확인한다. 파일 도구 모음은 아이콘 5개의 순서, 아이콘 전용 표시, 한영 도움말과 SFTP 실패 시 다시 연결 전환을 검사한다. 아이콘은 [기존 Qt 그리기 코드](ui/theme.h)로 만들며 추가 패키지가 필요 없다.
 - `sh scripts/check.sh sftp`는 임시 홈에서 한글·공백 상대 경로와 절대 경로, 실행 권한 비트, 일반 파일·없는 폴더·링크 진입 거부, 경로 실패 후 목록 버전 보존과 파일 왕복을 검사한다. 접근 금지 폴더 검사는 로컬 계정에서 실제로 폴더 열기가 거부될 때 실행한다.
 - 수동으로는 서로 다른 두 서버에서 경로 편집 후 탭을 바꿨다 돌아오고, 전송 중 다른 탭에서 탐색해 원래 전송의 서버와 경로가 유지되는지 확인한다. 좁은 창에서 도구 모음 끝의 펼침 메뉴와 진행 표시도 확인한다.
+- 원격 파일 메뉴는 일반 파일과 빈 폴더 삭제, 파일·폴더 이름 변경, 파일 다운로드를 지원한다. `sh scripts/check.sh sftp`는 삭제와 이름 변경, 비어 있지 않은 폴더·심볼릭 링크·이름 충돌 거부를 검사한다. Qt 검사에서 세션 닫기 문구와 창 테두리 예외, ASCII 아트와 기록 설정도 확인한다.
 
 ## 번역과 아이콘
 
@@ -104,7 +107,7 @@ sh scripts/check.sh run --cpu
 
 1. 새 UI 문구는 `UiText::tr`로 표시하고 기존 창에서 유지할 항목은 `QT_TRANSLATE_NOOP`와 `Captions`로 등록한다. Rust가 반환하는 고정 메시지는 [core.h](i18n/core.h)에 같은 영어 원문을 추가한다. 호스트명, 경로, 사용자 데이터는 번역 키에서 분리한다.
 2. 카탈로그 갱신에는 Qt 6.12.1의 Linguist, lupdate, lcheck, lrelease를 사용했다. Arch 계열은 `sudo pacman -S --needed qt6-tools qt6-translations`로 설치한다. 저장소에 .qm이 포함되므로 일반 빌드에는 번역 도구가 필요 없다.
-3. 새 언어를 추가할 때는 `ko.ts`를 Qt Linguist에서 해당 언어 코드의 TS 파일로 저장하고 대상 언어와 번역을 바꾼다. [scripts/translations.sh](scripts/translations.sh)를 `sh scripts/translations.sh`로 실행해 추출·검사·컴파일한다. 미완료 문구가 나오면 번역 후 다시 실행한다. 새 .qm을 app.qrc의 `i18n/<언어 코드>.qm`으로 등록하면 언어 목록에 자동으로 포함된다.
+3. 새 언어를 추가할 때는 `ko.ts`를 Qt Linguist에서 해당 언어 코드의 TS 파일로 저장하고 대상 언어와 번역을 바꾼다. [scripts/translations.sh](scripts/translations.sh)를 `sh scripts/translations.sh`로 실행해 추출·검사·컴파일한다. 내용이 같은 .ts와 .qm은 수정 시각을 유지해 불필요한 재빌드를 피한다. 미완료 문구가 나오면 번역 후 다시 실행한다. 새 .qm을 app.qrc의 `i18n/<언어 코드>.qm`으로 등록하면 언어 목록에 자동으로 포함된다.
 4. [아이콘 원본과 생성 기록](assets/ICON.md)을 참고한다. Windows MSVC 빌드는 [app.rc](assets/app.rc)의 ICO를 실행 파일에 넣는다. Linux 데스크톱 메뉴에 설치할 때는 실행 파일을 PATH에 두고 [desktop 항목](assets/rusty-plumber.desktop)을 applications 폴더에, [PNG](assets/rusty-plumber.png)를 icons/hicolor/256x256/apps 폴더에 256픽셀로 변환해 배치한다. 개발 빌드 자체는 사용자 데스크톱 설정을 바꾸지 않는다.
 
 ## 세션 검색과 렌더링 확인
@@ -132,6 +135,11 @@ Windows의 열기·폴더 선택·로그 저장에는 Windows SDK의 공통 파�
 Windows 수동 검사에서는 GPU 가속을 켠 상태로 앱을 시작하고 첫 세션의 호스트를 입력한다. 접속 시도 중 메인 창이 사라지지 않고 인증 창을 닫은 뒤 최소화와 복원이 되는지 확인한다. 로그인 성공·취소·실패와 CPU 모드에서도 반복한다.
 
 수동 검사에서는 두 탭 중 하나를 바탕화면으로 분리하고, 원래 창으로 끌어 넣은 뒤 세션과 전송 상태를 비교한다. 마지막 탭을 뗐다가 **원래 창으로**를 눌러 빈 창이 남지 않는지 확인한다. 한글과 공백이 포함된 파일을 원격 루트와 일반 폴더로 각각 끌어 놓고 확인창의 경로와 취소 결과를 확인한다. 원격 일반 파일을 탐색기로 끌어 내릴 때는 임시 다운로드 완료 전과 후에 각각 마우스 버튼을 놓아 본다. 같은 파일을 다시 끌기, 취소, 탭 전환, 임시 사본 정리와 왕복 SHA-256 일치를 확인한다.
+
+### Windows 입력과 4K 화면 검사
+
+- test와 release에서 **설정**의 복사 키를 지우고 Ctrl+Shift+C를 다시 입력한다. 적용 후 터미널에서 합성 문자열을 선택하고 복사한 뒤 외부 편집기에서 결과를 확인한다. Ctrl+Insert, Ctrl+C의 원격 전달, 복사 키 변경, 다른 앱의 전역 단축키 충돌 경고도 확인한다. Qt 합성 키 검사는 물리 키의 Windows 메시지 도착 여부를 판정할 수 없다.
+- [DPI 매니페스트](assets/app.manifest)는 MSVC 링크 단계에서 실행 파일에 포함한다. Windows 4K 화면의 100%·150%·200%에서 메뉴, 탭, 파일 목록, 설정, 터미널 글자의 번짐과 잘림을 확인한다. 서로 다른 배율의 모니터 사이로 창을 옮기고 GPU 설정을 바꿔 반복한다. 화면 해상도, 배율, 렌더러와 앱 모드를 함께 기록한다.
 
 ## UI와 터미널 글꼴
 

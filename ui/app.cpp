@@ -99,7 +99,8 @@ class Window final : public QMainWindow {
     QPointer<Window> origin;
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
-    QLabel *stats, *status;
+    QLabel *stats, *status, *prompt;
+    QScrollArea *artView;
     Page *current() const { return pages.value(ui.tabs->currentIndex()); }
     QAction *action(const char *text, Tool icon, std::function<void()> handler) {
         auto a = captions.bind(new QAction(toolIcon(icon), {}, this), text);
@@ -156,8 +157,7 @@ class Window final : public QMainWindow {
             restoreGeometry(mainGeometry);
         }
         auto page = current();
-        setWindowTitle(value && page ? siteAddress(page->host, page->port) + " · Rusty Plumber"
-                                     : "Rusty Plumber");
+        setWindowTitle(value && page ? page->address() + " · Rusty Plumber" : "Rusty Plumber");
     }
     void adopt(Page *p) {
         QScopedValueRollback<bool> guardFocus(switching, true);
@@ -189,7 +189,7 @@ class Window final : public QMainWindow {
         p->term->notice = [this, p](QString msg) { output(p, msg); };
         {
             QSignalBlocker guard(ui.tabs);
-            ui.tabs->setCurrentIndex(ui.tabs->addTab(siteAddress(p->host, p->port)));
+            ui.tabs->setCurrentIndex(ui.tabs->addTab(p->address()));
             ui.tabs->setTabData(ui.tabs->currentIndex(), p->tabColor);
         }
         selectPage();
@@ -288,6 +288,9 @@ class Window final : public QMainWindow {
         other->selectPage();
         return other;
     }
+    static QString closeQuestion(const Page *page) {
+        return page->address() + "\n" + UiText::tr("Close the session without saving its log?");
+    }
     void closeTab(int index, bool shortcut = false) {
         auto p = pages.value(index);
         if (!p)
@@ -296,14 +299,15 @@ class Window final : public QMainWindow {
             output(p, UiText::tr("Wait for the log to finish saving before closing."));
             return;
         }
-        if (!shortcut &&
-            QMessageBox::question(
-                this, UiText::tr("Close session"),
-                p->address() + "\n" +
-                    (p->files->transferring ? UiText::tr("Stop the transfer and discard unsaved output?")
-                                            : UiText::tr("Discard unsaved output?")),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-            return;
+        if (!shortcut) {
+            QMessageBox question(QMessageBox::Question, UiText::tr("Close session"), closeQuestion(p),
+                                 QMessageBox::Yes | QMessageBox::No, this);
+            question.setDefaultButton(QMessageBox::No);
+            if (p->files->transferring)
+                question.setInformativeText(UiText::tr("File transfers that will stop: %1").arg(1));
+            if (question.exec() != QMessageBox::Yes || pages.value(index) != p || p->saving)
+                return;
+        }
         delete take(index);
         if (pages.isEmpty() && floating) {
             if (shortcut && (!origin || !origin->isVisible()))
@@ -382,7 +386,7 @@ class Window final : public QMainWindow {
                 auto other = pages.at(i);
                 if (other == page || other->group())
                     continue;
-                const auto label = QString("#%1  ").arg(i + 1) + siteAddress(other->host, other->port);
+                const auto label = QString("#%1  ").arg(i + 1) + other->address();
                 choices->addAction(
                     label, this, [this, a = QPointer<Page>(page), b = QPointer<Page>(other), direction] {
                         if (a && b)
@@ -487,10 +491,10 @@ class Window final : public QMainWindow {
         bool online = phase == Phase::Online, closed = phase == Phase::Closed;
         for (auto other : pages)
             other->core->set_active(other == p && online && isActiveWindow() && !isMinimized());
-        reconnect->setEnabled(closed && !p->saving);
-        save->setEnabled((online || closed) && !p->saving);
+        reconnect->setEnabled(p && closed && !p->saving);
+        save->setEnabled(p && (online || closed) && !p->saving);
         search->setEnabled(online || closed);
-        previous->setEnabled((online || closed) && p->term->id.attempt > 1);
+        previous->setEnabled(p && (online || closed) && p->term->id.attempt > 1);
         stop->setEnabled(phase != Phase::Idle && !closed);
         favorite->setEnabled(online || closed);
         status->setText(p ? status->fontMetrics().elidedText(p->address(), Qt::ElideMiddle, 175) +
@@ -575,6 +579,13 @@ class Window final : public QMainWindow {
         updateBook();
         if (settings != desk.settings) {
             settings = desk.settings;
+            const auto art = desk.config["welcome_art"].toString();
+            prompt->setFont(
+                QFont("D2Coding", art.isEmpty() ? 25 : 10, art.isEmpty() ? QFont::Bold : QFont::Normal));
+            prompt->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+            prompt->setText(art.isEmpty() ? ">_" : art);
+            prompt->resize(prompt->sizeHint());
+            artView->setMaximumHeight(prompt->height() + 16);
             const bool useGpu = desk.config["gpu"].toBool();
             if (useGpu && !gpuWindowSurface) {
                 gpuWindowSurface = new QOpenGLWidget(this);
@@ -609,8 +620,7 @@ class Window final : public QMainWindow {
                     (p->term->phase == Phase::Online || p->term->phase == Phase::Closed))
                     p->term->setFocus();
             }
-            QString title = siteAddress(p->host, p->port) + " · " + p->label +
-                            (p->files->transferring ? " ↕" : "");
+            QString title = p->address() + " · " + p->label + (p->files->transferring ? " ↕" : "");
             if (p->group())
                 p->showHeading(QString("#%1  ").arg(i + 1) + title, p == current());
             if (title != ui.tabs->tabText(i))
@@ -635,6 +645,7 @@ class Window final : public QMainWindow {
             }
         }
     }
+
   public:
     explicit Window(Workspace &workspace) : desk(workspace) {
         setWindowTitle("Rusty Plumber");
@@ -644,11 +655,14 @@ class Window final : public QMainWindow {
         connect(&frameTimer, &QTimer::timeout, this, &Window::dispatchFrames);
         auto add = action(QT_TRANSLATE_NOOP("UiText", "Connect"), Tool::Connect, [this] { begin(); });
         reconnect = action(QT_TRANSLATE_NOOP("UiText", "Reconnect"), Tool::Reconnect, [this] {
-            current()->start(true);
+            if (auto page = current())
+                page->start(true);
             sync();
         });
         stop = action(QT_TRANSLATE_NOOP("UiText", "Disconnect"), Tool::Disconnect, [this] {
             auto p = current();
+            if (!p)
+                return;
             if (p->files->transferring &&
                 QMessageBox::question(this, UiText::tr("Transfer in progress"),
                                       UiText::tr("Stop the transfer and disconnect?"),
@@ -657,8 +671,10 @@ class Window final : public QMainWindow {
                 return;
             p->core->stop(p->term->id);
         });
-        save = action(QT_TRANSLATE_NOOP("UiText", "Save log"), Tool::Save,
-                      [this] { current()->saveRecord(); });
+        save = action(QT_TRANSLATE_NOOP("UiText", "Save log"), Tool::Save, [this] {
+            if (auto page = current())
+                page->saveRecord();
+        });
         search = action(QT_TRANSLATE_NOOP("UiText", "Search session"), Tool::Search, [this] {
             auto page = current();
             if (!page)
@@ -667,11 +683,13 @@ class Window final : public QMainWindow {
             dialog.exec();
             wake();
         });
-        previous = action(QT_TRANSLATE_NOOP("UiText", "Previous output"), Tool::History,
-                          [this] { current()->showPrevious(); });
+        previous = action(QT_TRANSLATE_NOOP("UiText", "Previous output"), Tool::History, [this] {
+            if (auto page = current())
+                page->showPrevious();
+        });
         favorite = action(QT_TRANSLATE_NOOP("UiText", "Add to favorites"), Tool::Favorite, [this] {
             auto p = current();
-            if (desk.book->change(BookOp::Favorite, rs(p->host), p->port))
+            if (p && desk.book->change(BookOp::Favorite, rs(p->host), p->port))
                 ui.book->setCurrentIndex(1);
         });
         auto prefs = action(QT_TRANSLATE_NOOP("UiText", "Settings"), Tool::Settings, [this] {
@@ -684,10 +702,13 @@ class Window final : public QMainWindow {
             }
         });
         prefs->setObjectName("preferences");
-        ui = buildLayout(*this, captions, {add, reconnect, stop, save, search, previous, favorite, prefs});
+        ui = buildLayout(*this, captions,
+                         {add, reconnect, stop, save, search, previous, favorite, prefs});
         auto welcome = new QWidget;
         auto intro = new QVBoxLayout(welcome);
-        auto prompt = new QLabel(">_");
+        prompt = new QLabel;
+        prompt->setTextFormat(Qt::PlainText);
+        prompt->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         prompt->setObjectName("prompt");
         prompt->setFont(QFont("D2Coding", 25, QFont::Bold));
         prompt->setAlignment(Qt::AlignCenter);
@@ -702,7 +723,13 @@ class Window final : public QMainWindow {
             label->setAlignment(Qt::AlignCenter);
         }
         intro->addStretch();
-        intro->addWidget(prompt);
+        artView = new QScrollArea;
+        artView->setFrameShape(QFrame::NoFrame);
+        artView->setAlignment(Qt::AlignCenter);
+        artView->setWidget(prompt);
+        artView->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
+        artView->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        intro->addWidget(artView);
         intro->addWidget(hint);
         intro->addStretch();
         ui.pages->addWidget(welcome);
@@ -777,6 +804,7 @@ class Window final : public QMainWindow {
                     text->find(find->text());
                 }
             });
+            addCloseButton(d, layout);
             d.resize(820, 560);
             d.exec();
         });
@@ -838,7 +866,8 @@ class Window final : public QMainWindow {
             summary.count(p->core->state().phase, p->files->transferring);
         }
         if (!pages.isEmpty()) {
-            QMessageBox dialog(QMessageBox::Question, UiText::tr("Close window"), summary.question(),
+            QMessageBox dialog(QMessageBox::Question, UiText::tr("Close window"),
+                               pages.size() == 1 ? closeQuestion(pages.first()) : summary.question(),
                                QMessageBox::Yes | QMessageBox::No, this);
             dialog.setDefaultButton(QMessageBox::No);
             if (summary.transfers)
@@ -853,12 +882,52 @@ class Window final : public QMainWindow {
     }
     bool check();
 };
+inline bool dispatchCopyChord(QWidget *focus, bool repeat) {
+    if (auto term = dynamic_cast<Terminal *>(focus))
+        return term->handleCopyChord(repeat);
+    auto editor = qobject_cast<QKeySequenceEdit *>(focus);
+    if (!editor)
+        editor = qobject_cast<QKeySequenceEdit *>(focus->parentWidget());
+    if (!editor)
+        return false;
+    if (!repeat)
+        editor->setKeySequence(QKeySequence("Ctrl+Shift+C"));
+    return true;
+}
 #include "checks.h"
+#ifdef Q_OS_WIN
+class WindowsCopyInput final : public QAbstractNativeEventFilter {
+    bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override {
+        if (type != "windows_generic_MSG")
+            return false;
+        auto msg = static_cast<MSG *>(message);
+        if (msg->message != WM_KEYDOWN || msg->wParam != 'C' || !(GetKeyState(VK_CONTROL) & 0x8000) ||
+            !(GetKeyState(VK_SHIFT) & 0x8000) || (GetKeyState(VK_MENU) & 0x8000) ||
+            (GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000) ||
+            QApplication::activePopupWidget())
+            return false;
+        auto focus = QApplication::focusWidget();
+        if (!focus || !focus->isActiveWindow() || !focus->isEnabled())
+            return false;
+        if (!dispatchCopyChord(focus, msg->lParam & (1L << 30)))
+            return false;
+        if (result)
+            *result = 0;
+        return true;
+    }
+};
+#endif
 int32_t run_ui(bool test, bool safe) {
     int argc = 1;
     char name[] = "rusty-plumber";
     char *argv[] = {name, nullptr};
+    QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
+        Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication app(argc, argv);
+#ifdef Q_OS_WIN
+    WindowsCopyInput copyInput;
+    app.installNativeEventFilter(&copyInput);
+#endif
     app.setProperty("selfTest", test);
     app.setApplicationName("RustyPlumber");
     const auto version = app_version();
@@ -876,6 +945,8 @@ int32_t run_ui(bool test, bool safe) {
     if (families.contains("Pretendard Variable"))
         uiFont.setFamily("Pretendard Variable");
     uiFont.setPointSize(11);
+    uiFont.setStyleStrategy(QFont::PreferAntialias);
+    uiFont.setHintingPreference(QFont::PreferVerticalHinting);
     app.setFont(uiFont);
     applyWorkspaceTheme(app);
     QObject::connect(&app, &QGuiApplication::focusWindowChanged, &app, [] { wake(); });

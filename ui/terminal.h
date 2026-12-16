@@ -1,6 +1,7 @@
 #pragma once
 #include "dialogs.h"
 #include "frame.h"
+#include "keymap.h"
 #include "theme.h"
 #include <QOpenGLWidget>
 #include <QOpenGLFunctions>
@@ -58,17 +59,20 @@ class Terminal final : public QWidget {
     bool pending = false;
     bool inputFocused() const { return inputTarget && hasFocus() && isActiveWindow(); }
     Frame frame{};
-    std::vector<rust::Vec<Glyph>> lines;
+    std::vector<Row> lines;
     Surface *gl = nullptr;
     bool localChange = true, movingGpu = false;
     bool blocked = false, light = false, dragging = false;
-    int cw = 9, ch = 18, baseline = 14, columns = 80, rows = 24;
+    qreal cw = 9, ch = 18, baseline = 14;
+    int columns = 80, rows = 24;
+    int angleRemainder = 0, pixelRemainder = 0, remoteRemainder = 0;
     int anchor = -1, tip = -1, right = 0;
     QKeySequence copyKey, pasteKey;
     QString preedit;
-    QRect cell(int x, int y, int width = 1) const { return {6 + x * cw, 6 + y * ch, width * cw, ch}; }
+    QRectF cell(int x, int y, int width = 1) const { return {6 + x * cw, 6 + y * ch, width * cw, ch}; }
     QPoint position(QPoint p) const {
-        return {qBound(0, (p.x() - 6) / cw, columns - 1), qBound(0, (p.y() - 6) / ch, rows - 1)};
+        return {qBound(0, int((p.x() - 6) / cw), columns - 1),
+                qBound(0, int((p.y() - 6) / ch), rows - 1)};
     }
     int index(QPoint p) const {
         auto at = position(p);
@@ -96,6 +100,7 @@ class Terminal final : public QWidget {
     }
     void draw(QPainter &p, const QRegion &region = {}) {
         ++paints;
+        p.setRenderHint(QPainter::TextAntialiasing);
         p.fillRect(rect(), color(257));
         p.setPen(color(256));
         if (phase == Phase::Idle) {
@@ -104,21 +109,21 @@ class Terminal final : public QWidget {
         }
         QFont regular = font(), bold = regular;
         bold.setBold(true);
-        for (auto &lineCells : lines)
-            for (auto &g : lineCells) {
+        for (const auto &row : lines)
+            for (const auto &g : row.cells) {
                 auto r = cell(g.x, g.y, g.wide ? 2 : 1);
-                if (!region.isEmpty() && !region.intersects(r))
+                if (!region.isEmpty() && !region.intersects(r.toAlignedRect()))
                     continue;
                 bool marked = selected(g);
                 if (marked || g.bg != 257)
                     p.fillRect(r, marked ? Theme::selection : color(g.bg));
-                if (!g.underline && g.text.size() == 1 && g.text.data()[0] == ' ')
+                if (!g.underline && (!g.len || (g.len == 1 && row.text.data()[g.start] == ' ')))
                     continue;
                 p.setPen(marked ? Qt::white : color(g.fg));
                 p.setFont(g.bold ? bold : regular);
-                p.drawText(r.x(), r.y() + baseline, qs(g.text));
+                p.drawText(QPointF(r.x(), r.y() + baseline), glyphText(row, g));
                 if (g.underline)
-                    p.drawLine(r.bottomLeft(), r.bottomRight());
+                    p.drawLine(r.bottomLeft() - QPointF(0, 1), r.bottomRight() - QPointF(0, 1));
             }
         auto caret = cell(frame.x, frame.y);
         if (phase == Phase::Online && frame.cursor && hasFocus()) {
@@ -135,12 +140,14 @@ class Terminal final : public QWidget {
         }
     }
     void metricsChanged() {
-        QFontMetrics fm(font());
-        cw = qMax(1, fm.horizontalAdvance('M'));
-        ch = fm.height() + 2;
-        baseline = fm.ascent() + 1;
-        const int cols = qBound(2, (width() - 12) / cw, 500);
-        const int heightInRows = qBound(1, (height() - 12) / ch, 250);
+        QFontMetricsF fm(font(), this);
+        const auto scale = devicePixelRatioF();
+        auto snap = [scale](qreal value) { return qCeil(value * scale) / scale; };
+        cw = snap(fm.horizontalAdvance('M'));
+        ch = snap(fm.height() + 2);
+        baseline = snap(fm.ascent() + 1);
+        const int cols = qBound(2, int((width() - 12) / cw), 500);
+        const int heightInRows = qBound(1, int((height() - 12) / ch), 250);
         if (cols != columns || heightInRows != rows) {
             columns = cols;
             rows = heightInRows;
@@ -224,13 +231,19 @@ class Terminal final : public QWidget {
         if ((!pasteKey.isEmpty() && sequence == pasteKey) ||
             (mods == Qt::ShiftModifier && event.key() == Qt::Key_Insert))
             return ClipboardAction::Paste;
+        if (copyKey == QKeySequence("Ctrl+Shift+C") && mods == Qt::ControlModifier &&
+            event.key() == Qt::Key_Insert)
+            return ClipboardAction::Copy;
         return ClipboardAction::None;
     }
-    QString selectedRow(const rust::Vec<Glyph> &cells) const {
+    static QString glyphText(const Row &row, const Glyph &g) {
+        return g.len ? QString::fromUtf8(row.text.data() + g.start, g.len) : QString();
+    }
+    QString selectedRow(const Row &row) const {
         QString text;
-        for (const auto &g : cells)
+        for (const auto &g : row.cells)
             if (selected(g))
-                text += qs(g.text);
+                text += glyphText(row, g);
         return text;
     }
     QRegion updateRows(Frame &next) {
@@ -241,12 +254,12 @@ class Terminal final : public QWidget {
         }
         lines.resize(next.rows);
         for (auto &row : next.changes) {
-            damage += QRect(0, 6 + row.y * ch, width(), ch);
+            damage += QRectF(0, 6 + row.y * ch, width(), ch).toAlignedRect();
             auto &old = lines.at(row.y);
             if (anchor >= 0 && !dragging && row.y >= qMin(anchor, tip) / columns &&
-                row.y <= qMax(anchor, tip) / columns && selectedRow(old) != selectedRow(row.cells))
+                row.y <= qMax(anchor, tip) / columns && selectedRow(old) != selectedRow(row))
                 anchor = tip = -1;
-            old = std::move(row.cells);
+            old = std::move(row);
         }
         return damage;
     }
@@ -266,7 +279,7 @@ class Terminal final : public QWidget {
             return;
         const auto target = id;
         const auto text = QApplication::clipboard()->text();
-        if (text.size() > 65536) {
+        if (text.size() > 65536 || text.toUtf8().size() + (core.modes().paste ? 12 : 0) > 65536) {
             notice(UiText::tr("The pasted text exceeds the input limit."));
             return;
         }
@@ -337,6 +350,13 @@ class Terminal final : public QWidget {
     std::function<void()> scheduleFrame, activated;
     bool inputTarget = false;
     bool checkClipboard();
+    bool handleCopyChord(bool repeat) {
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier, {}, repeat);
+        if (clipboardAction(key) == ClipboardAction::None)
+            return false;
+        keyPressEvent(&key);
+        return true;
+    }
     void flushFrame() {
         if (!pending || !isVisible() || window()->isMinimized())
             return;
@@ -392,6 +412,7 @@ class Terminal final : public QWidget {
             scheduleFrame();
     }
     void apply(const QJsonObject &cfg) {
+        core.set_limits(cfg["history_lines"].toInt(2048), cfg["archive_mib"].toInt(4));
         light = cfg["light"].toBool();
         right = cfg["right"].toInt();
         copyKey = shortcut(cfg, "copy");
@@ -404,6 +425,8 @@ class Terminal final : public QWidget {
         if (!families.contains(fallback) && installed.contains(fallback))
             families.append(fallback);
         f.setFamilies(families);
+        f.setStyleStrategy(QFont::PreferAntialias);
+        f.setHintingPreference(QFont::PreferVerticalHinting);
         f.setPointSize(cfg["size"].toInt());
         setFont(f);
         if (!cfg["gpu"].toBool()) {
@@ -429,6 +452,7 @@ class Terminal final : public QWidget {
         }
         if (!sameTarget(id, s.id)) {
             anchor = tip = -1;
+            angleRemainder = pixelRemainder = remoteRemainder = 0;
             frame = Frame{};
             lines.clear();
         }
@@ -491,7 +515,8 @@ class Terminal final : public QWidget {
             e->accept();
             return true;
         }
-        if (e->type() == QEvent::KeyPress && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Tab) {
+        if (e->type() == QEvent::KeyPress && (static_cast<QKeyEvent *>(e)->key() == Qt::Key_Tab ||
+                                              static_cast<QKeyEvent *>(e)->key() == Qt::Key_Backtab)) {
             keyPressEvent(static_cast<QKeyEvent *>(e));
             return true;
         }
@@ -519,6 +544,18 @@ class Terminal final : public QWidget {
         if (phase != Phase::Online || !preedit.isEmpty())
             return;
         const int k = e->key();
+        if ((k == Qt::Key_PageUp || k == Qt::Key_PageDown) && e->modifiers() == Qt::ShiftModifier) {
+            core.scroll(k == Qt::Key_PageUp ? rows : -rows);
+            dirty();
+            return;
+        }
+        if (k >= Qt::Key_Escape) {
+            const auto special = terminalKey(k, e->modifiers(), core.modes().app_cursor);
+            if (!special.isEmpty()) {
+                send(special);
+                return;
+            }
+        }
         QByteArray bytes;
         if (k == Qt::Key_Return || k == Qt::Key_Enter)
             bytes = "\r";
@@ -528,14 +565,6 @@ class Terminal final : public QWidget {
             bytes = "\x1b";
         else if (k == Qt::Key_Tab)
             bytes = "\t";
-        else if (k == Qt::Key_Delete)
-            bytes = "\x1b[3~";
-        else if (k == Qt::Key_PageUp || k == Qt::Key_PageDown)
-            bytes = k == Qt::Key_PageUp ? "\x1b[5~" : "\x1b[6~";
-        else if (k >= Qt::Key_Left && k <= Qt::Key_Down)
-            bytes = QByteArray(core.modes().app_cursor ? "\x1bO" : "\x1b[") + "DACB"[k - Qt::Key_Left];
-        else if (k == Qt::Key_Home || k == Qt::Key_End)
-            bytes = k == Qt::Key_Home ? "\x1b[H" : "\x1b[F";
         else if (e->modifiers() & Qt::ControlModifier && k >= Qt::Key_A && k <= Qt::Key_Z)
             bytes.append(char(k - Qt::Key_A + 1));
         else
@@ -589,11 +618,22 @@ class Terminal final : public QWidget {
                         true);
     }
     void wheelEvent(QWheelEvent *e) override {
-        if (phase == Phase::Online && core.modes().mouse && !(e->modifiers() & Qt::ShiftModifier))
-            mouseReport(e->position().toPoint(), e->angleDelta().y() > 0 ? 64 : 65, false);
-        else {
-            core.scroll(e->angleDelta().y() / 120 * 3);
-            dirty();
+        const int pixel = e->pixelDelta().y(), angle = e->angleDelta().y();
+        const bool remote =
+            phase == Phase::Online && core.modes().mouse && !e->modifiers().testFlag(Qt::ShiftModifier);
+        if (remote) {
+            int steps = angle ? scrollSteps(remoteRemainder, angle, 120)
+                              : scrollSteps(pixelRemainder, pixel, qMax(1, qRound(ch)));
+            for (int i = 0; i < qAbs(steps); ++i)
+                mouseReport(e->position().toPoint(), steps > 0 ? 64 : 65, false);
+        } else {
+            int lines = pixel ? scrollSteps(pixelRemainder, pixel, qMax(1, qRound(ch)))
+                              : scrollSteps(angleRemainder, angle * 3, 120);
+            if (lines) {
+                core.scroll(lines);
+                dirty();
+            }
         }
+        e->accept();
     }
 };

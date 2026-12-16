@@ -44,6 +44,7 @@ inline QString pingProgram() {
 
 class SessionInspection final : public QDialog {
     const bool details;
+    const int port;
     Captions captions;
     QString target;
     QLabel ip, user, phase, light, latency, samples;
@@ -82,7 +83,7 @@ class SessionInspection final : public QDialog {
 
   public:
     SessionInspection(QWidget *parent, const QString &host, int port, bool info)
-        : QDialog(parent), details(info) {
+        : QDialog(parent), details(info), port(port) {
         setAttribute(Qt::WA_DeleteOnClose);
         setMinimumWidth(330);
         captions.bind(this,
@@ -98,9 +99,8 @@ class SessionInspection final : public QDialog {
             value->setWordWrap(true);
             form->addRow(captions.bind(new QLabel, title), value);
         };
-        row(QT_TRANSLATE_NOOP("UiText", "Host"), new QLabel(host));
+        row(QT_TRANSLATE_NOOP("UiText", "Host"), new QLabel(siteAddress(host, port)));
         row(QT_TRANSLATE_NOOP("UiText", "IP address"), &ip);
-        row(QT_TRANSLATE_NOOP("UiText", "Port"), new QLabel(QString::number(port)));
         if (details) {
             user.setText("—");
             row(QT_TRANSLATE_NOOP("UiText", "Username"), &user);
@@ -172,7 +172,7 @@ class SessionInspection final : public QDialog {
             display();
         } else if (target != address) {
             target = address;
-            ip.setText(address);
+            ip.setText(siteAddress(address, port));
             sent = received = 0;
             reply.reset();
             next.stop();

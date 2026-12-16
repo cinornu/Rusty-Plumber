@@ -61,7 +61,8 @@ inline bool Terminal::checkClipboard() {
         next.bytes = bytes;
         Row row{};
         Glyph glyph{};
-        glyph.text = rs(text);
+        row.text = rs(text);
+        glyph.len = row.text.size();
         glyph.wide = true;
         row.cells.push_back(std::move(glyph));
         next.changes.push_back(std::move(row));
@@ -74,13 +75,30 @@ inline bool Terminal::checkClipboard() {
     output("한", 6);
     QKeyEvent copyEvent(QEvent::KeyPress, Qt::Key_C, ctrlShift);
     QApplication::sendEvent(this, &copyEvent);
-    const bool copied = QApplication::clipboard()->text() == "한";
+    bool copied = QApplication::clipboard()->text() == "한";
+    QApplication::clipboard()->clear();
+    copied &= dispatchCopyChord(this, false) && QApplication::clipboard()->text() == "한";
+    QApplication::clipboard()->clear();
+    QKeyEvent alternate(QEvent::KeyPress, Qt::Key_Insert, Qt::ControlModifier);
+    QApplication::sendEvent(this, &alternate);
+    copied &= QApplication::clipboard()->text() == "한";
     QApplication::clipboard()->clear();
     output("글", 9);
     return copied && anchor == -1;
 }
 inline bool Window::check() {
     DialogCheck dialogs;
+    int wheel = 0;
+    if (scrollSteps(wheel, 60, 120) || scrollSteps(wheel, 60, 120) != 1 ||
+        scrollSteps(wheel, -240, 120) != -2 || terminalKey(Qt::Key_F1, {}, false) != "\x1bOP" ||
+        terminalKey(Qt::Key_F12, Qt::ShiftModifier, false) != "\x1b[24;2~" ||
+        terminalKey(Qt::Key_Insert, {}, false) != "\x1b[2~" ||
+        terminalKey(Qt::Key_Left, Qt::ControlModifier, true) != "\x1b[1;5D" ||
+        terminalKey(Qt::Key_Home, {}, true) != "\x1bOH" ||
+        terminalKey(Qt::Key_Backtab, {}, false) != "\x1b[Z" || !validArt("  /\\\n  <한>") ||
+        validArt(QString(65537, 'a')) || validArt("\x1b[31m") ||
+        windowFlags().testFlag(Qt::FramelessWindowHint))
+        return uiCheckFailed(__LINE__);
     bool noticesChecked = false;
     auto about = findChild<QAction *>("about");
     if (!about)
@@ -160,8 +178,22 @@ inline bool Window::check() {
     adopt(second);
     if (!wheelKeepsTab(ui.tabs) || current() != second || ui.files->currentWidget() != second->files)
         return uiCheckFailed(__LINE__);
-    if (!ui.tabs->tabText(0).startsWith("[test-a:22] · ") ||
+    if (siteAddress("2001:db8::1", 2200) != "[[2001:db8::1]:2200]" ||
+        endpointText("192.0.2.1", 22) != "192.0.2.1:22" ||
+        closeQuestion(second) != "[192.0.2.1:2222]\n세션 로그를 저장하지 않고 종료할까요?" ||
+        first->address() != "[test-a:22]" || second->fileAddress() != "192.0.2.1:2222" ||
+        !ui.tabs->tabText(0).startsWith("[test-a:22] · ") ||
         !ui.tabs->tabText(1).startsWith("[192.0.2.1:2222] · "))
+        return uiCheckFailed(__LINE__);
+    bool asked = false;
+    dialogs.inspect = [&](QDialog *dialog) {
+        auto question = qobject_cast<QMessageBox *>(dialog);
+        asked = question && question->text() == closeQuestion(second) &&
+                question->windowFlags().testFlag(Qt::FramelessWindowHint);
+        dialog->reject();
+    };
+    closeTab(1);
+    if (!asked || pages.size() != 2)
         return uiCheckFailed(__LINE__);
     auto term = second->term;
     if (qEnvironmentVariableIntValue("RP_TEST_PING") == 1) {
@@ -257,7 +289,17 @@ inline bool Window::check() {
         QStringList fields;
         for (auto label : d->findChildren<QLabel *>())
             fields.append(label->text());
-        settingsShown = fields.contains("OpenGL") && fields.contains("적용 GPU") &&
+        auto editor = d->findChild<QKeySequenceEdit *>("copyShortcut");
+        auto lines = d->findChild<QSpinBox *>("historyLines");
+        auto archive = d->findChild<QSpinBox *>("archiveMiB");
+        if (editor)
+            editor->clear();
+        settingsShown = editor && dispatchCopyChord(editor, false) &&
+                        editor->keySequence() == QKeySequence("Ctrl+Shift+C") && lines &&
+                        lines->value() == 2048 && lines->maximum() == 8192 && archive &&
+                        archive->value() == 4 && archive->maximum() == 16 &&
+                        d->windowFlags().testFlag(Qt::FramelessWindowHint) &&
+                        fields.contains("OpenGL") && fields.contains("적용 GPU") &&
                         fields.contains("Test GPU") && fields.contains("내부 상한 (FPS)");
         d->reject();
     };
@@ -330,6 +372,17 @@ inline bool Window::check() {
                 d->reject();
                 return;
             }
+            auto editArt = d->findChild<QPushButton *>("editArt");
+            if (!editArt) {
+                d->reject();
+                return;
+            }
+            dialogs.inspect = [&](QDialog *editor) {
+                if (auto text = editor->findChild<QPlainTextEdit *>("artText"))
+                    text->setPlainText(code == "en" ? "   <test>\n  /--/" : "");
+                editor->accept();
+            };
+            editArt->click();
             fallback->setCurrentIndex(code == "en" ? fallback->findData("Pretendard Variable") : 0);
             box->setCurrentIndex(box->findData(code));
             d->accept();
@@ -337,7 +390,9 @@ inline bool Window::check() {
         prefs->trigger();
         sync();
         auto stored = QJsonDocument::fromJson(qs(load_settings(rs(desk.root))).toUtf8()).object();
-        return stored["language"].toString() == code &&
+        return prompt->textFormat() == Qt::PlainText &&
+               prompt->text() == (code == "en" ? "   <test>\n  /--/" : ">_") &&
+               stored["language"].toString() == code &&
                stored["fallback_font"].toString() == (code == "en" ? "Pretendard Variable" : "");
     };
     auto fileToolsMatch = [](FilePanel *files, const QStringList &tips) {
@@ -453,6 +508,8 @@ inline bool Window::check() {
         return uiCheckFailed(__LINE__);
     }
     SecretEdit edit;
+    if (!edit.inputMethodHints().testFlag(Qt::ImhSensitiveData))
+        return uiCheckFailed(__LINE__);
     edit.insert("fake");
     int firstMask = edit.maskCount();
     edit.insert("2");
@@ -791,7 +848,7 @@ inline bool Window::check() {
                     if (auto b = qobject_cast<QPushButton *>(button); b && b->isDefault())
                         uploadChecked =
                             box->buttonRole(b) == QDialogButtonBox::RejectRole &&
-                            fields.contains("[test-a]:22") && fields.contains("report 1.txt") &&
+                            fields.contains("[test-a:22]") && fields.contains("report 1.txt") &&
                             fields.contains(folder + "report 1.txt") &&
                             fields.contains("내 PC · " +
                                             QDir::toNativeSeparators(
@@ -799,7 +856,7 @@ inline bool Window::check() {
             }
             d->reject();
         };
-        if (confirmUpload(this, "/local/report 1.txt", "[test-a]:22", folder) || !uploadChecked)
+        if (confirmUpload(this, "/local/report 1.txt", "[test-a:22]", folder) || !uploadChecked)
             return uiCheckFailed(__LINE__);
     }
     if (logPath("sample") != "sample.log" || logPath("demo.LOG") != "demo.LOG" ||
@@ -834,7 +891,9 @@ inline bool Window::check() {
     auto layout = first->files->layout();
     layout->activate();
     auto title = first->files->findChild<QLabel *>("location");
-    if (!title || !actions || title->y() != 0 || title->height() != actions->y())
+    if (!title || title->wordWrap() || title->text().contains('\n') ||
+        !title->text().endsWith("SFTP 연결됨") || !actions || title->y() != 0 ||
+        title->height() != actions->y())
         return uiCheckFailed(__LINE__);
     if (!pathEdit || !tree || !actions || pathEdit->text() != "/home/demo" ||
         pathEdit->placeholderText() != "원격 폴더" || !pathEdit->isEnabled() ||
@@ -842,6 +901,23 @@ inline bool Window::check() {
         layout->indexOf(pathEdit) >= layout->indexOf(tree) || tree->font().pointSize() != 9 ||
         tree->font().family() != "Pretendard Variable" ||
         tree->iconSize().height() != tree->fontMetrics().height() || tree->topLevelItemCount() != 1)
+        return uiCheckFailed(__LINE__);
+    if (QGuiApplication::platformName() == "offscreen") {
+        bool shown = false;
+        QTimer::singleShot(0, tree, [&] {
+            if (auto menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                const auto choices = menu->actions();
+                shown = choices.size() == 3 && choices.at(0)->text() == "삭제" &&
+                        choices.at(1)->text() == "이름 변경" && choices.at(2)->text() == "다운로드" &&
+                        choices.at(2)->isEnabled();
+                menu->close();
+            }
+        });
+        tree->customContextMenuRequested(tree->visualItemRect(tree->topLevelItem(0)).center());
+        if (!shown)
+            return uiCheckFailed(__LINE__);
+    }
+    if (tree->contextMenuPolicy() != Qt::CustomContextMenu)
         return uiCheckFailed(__LINE__);
     if (tree->topLevelItem(0)->icon(0).cacheKey() != fileIcon(FileKind::Script).cacheKey() ||
         fileKind("a.SH", false, true, true) != FileKind::Script ||
@@ -968,7 +1044,8 @@ inline bool Window::check() {
         if (dialog) {
             auto note = dialog->findChild<QLabel *>("logWarning");
             auto type = dialog->findChild<QComboBox *>("fileTypeCombo");
-            choseLog = dialog->acceptMode() == QFileDialog::AcceptSave &&
+            choseLog = !dialog->windowFlags().testFlag(Qt::FramelessWindowHint) &&
+                       dialog->acceptMode() == QFileDialog::AcceptSave &&
                        dialog->defaultSuffix() == "log" &&
                        dialog->labelText(QFileDialog::FileName) == "파일명" && note &&
                        note->isVisible() && type && note->y() > type->geometry().bottom() &&

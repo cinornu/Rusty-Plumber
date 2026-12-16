@@ -4,10 +4,6 @@
 #include "inspection.h"
 #include "signin.h"
 
-inline QString siteAddress(const QString &host, int port) {
-    return "[" + host + ":" + QString::number(port) + "]";
-}
-
 inline QString logPath(QString path) {
     if (!path.isEmpty() && !path.endsWith(".log", Qt::CaseInsensitive))
         path += ".log";
@@ -45,7 +41,7 @@ class Page final : public QWidget {
     Captions captions;
     QString closedTime;
     std::function<void(int)> command;
-    QString address() const { return QString("[%1]:%2").arg(host).arg(port); }
+    QString address() const { return siteAddress(host, port); }
     QSplitter *group() const { return qobject_cast<QSplitter *>(parentWidget()); }
     void showHeading(const QString &title, bool active) {
         if (!group()) {
@@ -72,10 +68,8 @@ class Page final : public QWidget {
     QString fileAddress() const {
         auto ip = qs(core->peer_ip());
         if (ip.isEmpty())
-            return address();
-        if (ip.contains(':'))
-            ip = "[" + ip + "]";
-        return ip + ":" + QString::number(port);
+            ip = host;
+        return endpointText(ip, port);
     }
     Page(const QString &root, QString h, int p, const QJsonObject &cfg)
         : core(new_core(rs(root))), host(h), port(p) {
@@ -204,7 +198,9 @@ class Page final : public QWidget {
         auto text = qs(core->previous());
         view.setPlainText(
             text.isEmpty() ? UiText::tr("Preparing the previous output. Try again shortly.") : text);
+        layout.addWidget(new QLabel(address()));
         layout.addWidget(&view);
+        addCloseButton(dialog, layout);
         dialog.resize(800, 540);
         dialog.exec();
     }

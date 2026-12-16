@@ -14,6 +14,9 @@ struct Settings {
     fps: u32,
     font: String,
     fallback_font: String,
+    history_lines: u32,
+    archive_mib: u32,
+    welcome_art: String,
     size: i32,
     light: bool,
     right: i32,
@@ -30,6 +33,9 @@ impl Default for Settings {
             fps: crate::default_fps(),
             font: "D2Coding".into(),
             fallback_font: String::new(),
+            history_lines: 2048,
+            archive_mib: 4,
+            welcome_art: String::new(),
             size: 10,
             light: false,
             right: 0,
@@ -41,6 +47,13 @@ impl Default for Settings {
 impl Settings {
     fn validate(&self) -> io::Result<()> {
         if self.schema != 1
+            || !(2048..=8192).contains(&self.history_lines)
+            || !(4..=16).contains(&self.archive_mib)
+            || self.welcome_art.len() > 65536
+            || self
+                .welcome_art
+                .chars()
+                .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
             || !matches!(self.fps, 30 | 60 | 120)
             || !(6..=48).contains(&self.size)
             || !(0..=3).contains(&self.right)
@@ -82,6 +95,14 @@ fn defaults_and_roundtrip() {
     let old: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
     assert_eq!(old.size, 12);
     assert!(old.fallback_font.is_empty());
+    assert_eq!((old.history_lines, old.archive_mib), (2048, 4));
+    s.history_lines = 8193;
+    assert!(s.validate().is_err());
+    s.history_lines = 8192;
+    s.archive_mib = 17;
+    assert!(s.validate().is_err());
+    s.archive_mib = 16;
+    s.welcome_art = "  /\\  한글\n  ~~".into();
     s.fallback_font = "Test fallback".into();
     s.language = "en".into();
     s.size = 11;

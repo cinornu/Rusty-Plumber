@@ -14,6 +14,9 @@ fn windows_icon() {
         .expect("Start an MSVC developer shell with Windows SDK rc.exe on PATH");
     assert!(status.success(), "Failed to compile Windows icon");
     println!("cargo:rustc-link-arg={}", output.display());
+    let manifest = std::path::absolute("assets/app.manifest").unwrap();
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
     println!("cargo:rustc-link-lib=user32");
     println!("cargo:rustc-link-lib=ole32");
     println!("cargo:rustc-link-lib=uuid");

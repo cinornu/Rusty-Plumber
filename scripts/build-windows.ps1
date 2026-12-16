@@ -135,7 +135,7 @@ try {
     if ($check.ExitCode -ne 0) { throw "Packaged Qt self-test failed ($($check.ExitCode))" }
     $env:PATH = $oldPath
 
-    foreach ($file in 'LICENSE','README.md','USAGE.md','THIRD_PARTY.md','assets/ICON.md',
+    foreach ($file in 'LICENSE','USAGE.md','THIRD_PARTY.md',
                        'assets/D2Coding/OFL.txt','assets/licenses/*.txt') {
         $folder = Split-Path -Parent $file
         if ($folder) { New-Item -ItemType Directory -Path "$stage/$folder" -Force | Out-Null }

@@ -136,14 +136,6 @@
         <translation>세션 닫기</translation>
     </message>
     <message>
-        <source>Stop the transfer and discard unsaved output?</source>
-        <translation>파일 전송을 중단하고 저장하지 않은 기록을 닫을까요?</translation>
-    </message>
-    <message>
-        <source>Discard unsaved output?</source>
-        <translation>저장하지 않은 기록을 닫을까요?</translation>
-    </message>
-    <message>
         <source>Stop the file transfer and reconnect?</source>
         <translation>파일 전송을 중단하고 재접속하시겠습니까?</translation>
     </message>
@@ -198,6 +190,10 @@
     <message>
         <source>Reconnect</source>
         <translation>재접속</translation>
+    </message>
+    <message>
+        <source>Close the session without saving its log?</source>
+        <translation>세션 로그를 저장하지 않고 종료할까요?</translation>
     </message>
     <message>
         <source>Disconnect</source>
@@ -496,6 +492,30 @@
         <translation>대상, 파일 이름 또는 전송 상태를 확인하세요.</translation>
     </message>
     <message>
+        <source>Delete</source>
+        <translation>삭제</translation>
+    </message>
+    <message>
+        <source>Rename</source>
+        <translation>이름 변경</translation>
+    </message>
+    <message>
+        <source>Download file</source>
+        <translation>다운로드</translation>
+    </message>
+    <message>
+        <source>Permanently delete this empty folder?</source>
+        <translation>이 빈 폴더를 영구 삭제할까요?</translation>
+    </message>
+    <message>
+        <source>Permanently delete this file?</source>
+        <translation>이 파일을 영구 삭제할까요?</translation>
+    </message>
+    <message>
+        <source>New name</source>
+        <translation>새 이름</translation>
+    </message>
+    <message>
         <source>Choose a download folder · </source>
         <translation>받을 폴더 선택 · </translation>
     </message>
@@ -532,6 +552,26 @@
         <translation>보낼 파일 선택</translation>
     </message>
     <message>
+        <source>SFTP disconnected</source>
+        <translation>SFTP 연결 종료</translation>
+    </message>
+    <message>
+        <source>SFTP waiting</source>
+        <translation>SFTP 접속 대기</translation>
+    </message>
+    <message>
+        <source>SFTP connected</source>
+        <translation>SFTP 연결됨</translation>
+    </message>
+    <message>
+        <source>SFTP connecting</source>
+        <translation>SFTP 접속 중</translation>
+    </message>
+    <message>
+        <source>SFTP connection failed</source>
+        <translation>SFTP 접속 실패</translation>
+    </message>
+    <message>
         <source>Download</source>
         <translation>받기</translation>
     </message>
@@ -552,32 +592,28 @@
         <translation>크기</translation>
     </message>
     <message>
-        <source>
-SFTP · Waiting for connection</source>
-        <translation>
-SFTP · 연결 대기</translation>
-    </message>
-    <message>
-        <source>
-SFTP · Disconnected</source>
-        <translation>
-SFTP · 연결 종료</translation>
-    </message>
-    <message>
         <source>Folder</source>
         <translation>폴더</translation>
     </message>
     <message>
-        <source>
-SFTP · Connecting</source>
-        <translation>
-SFTP · 연결 중</translation>
+        <source>ASCII art</source>
+        <translation>ASCII 아트</translation>
     </message>
     <message>
-        <source>
-SFTP · Connection failed</source>
-        <translation>
-SFTP · 연결 실패</translation>
+        <source>Welcome screen art · Plain UTF-8 text up to 64 KiB</source>
+        <translation>빈 세션 화면에 표시할 그림 · UTF-8 일반 텍스트 최대 64 KiB</translation>
+    </message>
+    <message>
+        <source>Load text file</source>
+        <translation>텍스트 파일 불러오기</translation>
+    </message>
+    <message>
+        <source>Reset</source>
+        <translation>초기화</translation>
+    </message>
+    <message>
+        <source>Choose plain UTF-8 text up to 64 KiB.</source>
+        <translation>64 KiB 이하의 UTF-8 일반 텍스트를 사용하세요.</translation>
     </message>
     <message>
         <source>Rusty Plumber · First run</source>
@@ -644,6 +680,18 @@ SFTP · 연결 실패</translation>
         <translation>크기 (pt)</translation>
     </message>
     <message>
+        <source>Scrollback (lines)</source>
+        <translation>스크롤 기록 (행)</translation>
+    </message>
+    <message>
+        <source>Previous sessions (MiB)</source>
+        <translation>재접속 이전 기록 (MiB)</translation>
+    </message>
+    <message>
+        <source>Welcome screen</source>
+        <translation>빈 세션 화면</translation>
+    </message>
+    <message>
         <source>Menu</source>
         <translation>메뉴</translation>
     </message>
@@ -668,6 +716,10 @@ SFTP · 연결 실패</translation>
         <translation>복사</translation>
     </message>
     <message>
+        <source>Ctrl+Shift+C is registered by another application. Try Ctrl+Insert or change the shortcut.</source>
+        <translation>다른 프로그램이 Ctrl+Shift+C를 사용 중입니다. Ctrl+Insert로 복사하거나 단축키를 변경하세요.</translation>
+    </message>
+    <message>
         <source>Restore default shortcuts</source>
         <translation>단축키 기본값 복원</translation>
     </message>
@@ -690,6 +742,14 @@ SFTP · 연결 실패</translation>
     <message>
         <source>This shortcut will override shell input. Apply it?</source>
         <translation>이 키를 누르면 원격 셸 입력 대신 단축키가 실행됩니다. 변경할까요?</translation>
+    </message>
+    <message>
+        <source>Shorter history</source>
+        <translation>기록 한도 줄이기</translation>
+    </message>
+    <message>
+        <source>Older output may be discarded in open sessions. Continue?</source>
+        <translation>열려 있는 세션의 오래된 출력이 지워질 수 있습니다. 계속할까요?</translation>
     </message>
     <message>
         <source>Cannot save settings</source>
@@ -814,6 +874,22 @@ SFTP · 연결 실패</translation>
     <message>
         <source>Downloading</source>
         <translation>받기</translation>
+    </message>
+    <message>
+        <source>Renaming</source>
+        <translation>이름 변경 중</translation>
+    </message>
+    <message>
+        <source>Deleting</source>
+        <translation>삭제 중</translation>
+    </message>
+    <message>
+        <source>Cannot delete folder. Check that it is empty and writable.</source>
+        <translation>폴더를 삭제할 수 없습니다. 폴더가 비어 있는지, 쓰기 권한이 있는지 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Change applied. Refresh the folder to see it.</source>
+        <translation>변경을 적용했습니다. 폴더를 새로고침해 확인하세요.</translation>
     </message>
     <message>
         <source>Reconnecting to SFTP</source>

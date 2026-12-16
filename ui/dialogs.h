@@ -10,6 +10,12 @@
 
 inline QString qs(const rust::String &s) { return QString::fromUtf8(s.data(), s.size()); }
 inline rust::String rs(const QString &s) { return rust::String(s.toStdString()); }
+inline QString endpointText(const QString &host, int port) {
+    return (host.contains(':') ? "[" + host + "]" : host) + ":" + QString::number(port);
+}
+inline QString siteAddress(const QString &host, int port) {
+    return "[" + endpointText(host, port) + "]";
+}
 inline QString stamp() { return QDateTime::currentDateTime().toString(Qt::ISODate); }
 inline QKeySequence shortcut(const QJsonObject &cfg, const char *name) {
     return QKeySequence::fromString(cfg.value(name).toString(), QKeySequence::PortableText);
@@ -65,6 +71,7 @@ class SecretEdit final : public QLineEdit {
   public:
     SecretEdit() {
         setEchoMode(NoEcho);
+        setInputMethodHints(Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
         setDragEnabled(false);
         setAcceptDrops(false);
         setContextMenuPolicy(Qt::NoContextMenu);
@@ -91,6 +98,69 @@ class SecretEdit final : public QLineEdit {
                          count ? QString(count, QChar(0x2022)) : placeholderText());
     }
 };
+
+inline void addCloseButton(QDialog &dialog, QVBoxLayout &layout) {
+    auto close = new QDialogButtonBox(QDialogButtonBox::Close);
+    QObject::connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    layout.addWidget(close);
+}
+
+inline bool validArt(const QString &text) {
+    if (text.toUtf8().size() > 65536)
+        return false;
+    for (auto ch : text)
+        if (ch.category() == QChar::Other_Control && ch != '\n' && ch != '\t')
+            return false;
+    return true;
+}
+
+inline void editWelcomeArt(QWidget *parent, QString &art) {
+    QDialog editor(parent);
+    editor.setWindowTitle(UiText::tr("ASCII art"));
+    QVBoxLayout layout(&editor);
+    layout.addWidget(new QLabel(UiText::tr("Welcome screen art · Plain UTF-8 text up to 64 KiB")));
+    QPlainTextEdit text;
+    text.setObjectName("artText");
+    text.setFont(QFont("D2Coding", 10));
+    text.setLineWrapMode(QPlainTextEdit::NoWrap);
+    text.setPlainText(art);
+    layout.addWidget(&text);
+    QDialogButtonBox actions(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+    auto load = actions.addButton(UiText::tr("Load text file"), QDialogButtonBox::ActionRole);
+    auto clear = actions.addButton(UiText::tr("Reset"), QDialogButtonBox::ResetRole);
+    QObject::connect(clear, &QPushButton::clicked, &text, &QPlainTextEdit::clear);
+    QObject::connect(load, &QPushButton::clicked, &editor, [&] {
+        auto path = chooseLocalPath(&editor, UiText::tr("Load text file"));
+        if (path.isEmpty())
+            return;
+        QFile file(path);
+        if (QFileInfo(path).isFile() && file.open(QIODevice::ReadOnly)) {
+            const auto data = file.read(65537);
+            QStringDecoder decode(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+            const QString decoded = decode(data);
+            const auto cleaned = QString(decoded).replace("\r\n", "\n");
+            if (file.error() == QFile::NoError && data.size() <= 65536 && !decode.hasError() &&
+                validArt(cleaned)) {
+                text.setPlainText(cleaned);
+                return;
+            }
+        }
+        QMessageBox::warning(&editor, editor.windowTitle(),
+                             UiText::tr("Choose plain UTF-8 text up to 64 KiB."));
+    });
+    QObject::connect(&actions, &QDialogButtonBox::accepted, &editor, [&] {
+        if (validArt(text.toPlainText()))
+            editor.accept();
+        else
+            QMessageBox::warning(&editor, editor.windowTitle(),
+                                 UiText::tr("Choose plain UTF-8 text up to 64 KiB."));
+    });
+    QObject::connect(&actions, &QDialogButtonBox::rejected, &editor, &QDialog::reject);
+    layout.addWidget(&actions);
+    editor.resize(580, 420);
+    if (editor.exec() == QDialog::Accepted)
+        art = text.toPlainText();
+}
 
 inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, const QString &actual,
                       const QString &device = {}) {
@@ -171,6 +241,21 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     size.setRange(6, 48);
     size.setValue(cfg["size"].toInt());
     form.addRow(UiText::tr("Size (pt)"), &size);
+    QSpinBox history, archive;
+    history.setObjectName("historyLines");
+    history.setRange(2048, 8192);
+    history.setSingleStep(256);
+    history.setValue(cfg["history_lines"].toInt(2048));
+    archive.setObjectName("archiveMiB");
+    archive.setRange(4, 16);
+    archive.setValue(cfg["archive_mib"].toInt(4));
+    form.addRow(UiText::tr("Scrollback (lines)"), &history);
+    form.addRow(UiText::tr("Previous sessions (MiB)"), &archive);
+    QString art = cfg["welcome_art"].toString();
+    QPushButton editArt(UiText::tr("ASCII art"));
+    editArt.setObjectName("editArt");
+    QObject::connect(&editArt, &QPushButton::clicked, &d, [&] { editWelcomeArt(&d, art); });
+    form.addRow(UiText::tr("Welcome screen"), &editArt);
     QComboBox right;
     right.addItems({UiText::tr("Menu"), UiText::tr("Paste"), UiText::tr("Copy selection or paste"),
                     UiText::tr("Do nothing")});
@@ -181,7 +266,21 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         edit->setMaximumSequenceLength(1);
         edit->setClearButtonEnabled(true);
     }
+    copy.setObjectName("copyShortcut");
     form.addRow(UiText::tr("Copy"), &copy);
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == "windows") {
+        constexpr int probe = 0x5250;
+        if (RegisterHotKey(nullptr, probe, MOD_CONTROL | MOD_SHIFT, 'C')) {
+            UnregisterHotKey(nullptr, probe);
+        } else if (GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED) {
+            auto conflict = new QLabel(UiText::tr("Ctrl+Shift+C is registered by another application. "
+                                                  "Try Ctrl+Insert or change the shortcut."));
+            conflict->setWordWrap(true);
+            form.addRow(conflict);
+        }
+    }
+#endif
     form.addRow(UiText::tr("Paste"), &paste);
     QPushButton reset(UiText::tr("Restore default shortcuts"));
     QObject::connect(&reset, &QPushButton::clicked, &d, [&] {
@@ -222,6 +321,16 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["fps"] = fps.currentText().toInt();
             next["font"] = font.currentText();
             next["fallback_font"] = fallback.currentData().toString();
+            if ((history.value() < cfg["history_lines"].toInt(2048) ||
+                 archive.value() < cfg["archive_mib"].toInt(4)) &&
+                QMessageBox::question(
+                    &d, UiText::tr("Shorter history"),
+                    UiText::tr("Older output may be discarded in open sessions. Continue?"),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                continue;
+            next["history_lines"] = history.value();
+            next["archive_mib"] = archive.value();
+            next["welcome_art"] = art;
             next["size"] = size.value();
             next["right"] = right.currentIndex();
             next["copy"] = c.toString(QKeySequence::PortableText);

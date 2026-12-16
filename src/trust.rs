@@ -52,8 +52,16 @@ impl Trust {
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         tmp.write_all(fingerprint.as_bytes())?;
         tmp.as_file().sync_all()?;
-        tmp.persist_noclobber(self.path.clone())?;
-        Ok(())
+        match tmp.persist_noclobber(&self.path) {
+            Ok(_) => Ok(()),
+            Err(err)
+                if err.error.kind() == io::ErrorKind::AlreadyExists
+                    && matches!(self.inspect(fingerprint)?, Decision::Match) =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(err.error),
+        }
     }
 }
 
@@ -91,8 +99,19 @@ mod tests {
     fn refuse_overwrite() {
         let dir = tempfile::tempdir().unwrap();
         let t = Trust::new(dir.path().to_path_buf(), "example.com", 443);
+        let concurrent = Trust::new(dir.path().to_path_buf(), "EXAMPLE.COM", 443);
+        assert!(matches!(
+            concurrent.inspect("first").unwrap(),
+            Decision::Unknown
+        ));
         t.approve("first").unwrap();
+        assert!(matches!(
+            concurrent.inspect("first").unwrap(),
+            Decision::Match
+        ));
+        concurrent.approve("first").unwrap();
         assert!(t.approve("second").is_err());
+        assert!(matches!(t.inspect("first").unwrap(), Decision::Match));
     }
 
     #[test]
