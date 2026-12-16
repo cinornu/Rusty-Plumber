@@ -164,6 +164,78 @@ inline bool Window::check() {
         if (access.unlock(this) || !checked || access.vault->initialized())
             return uiCheckFailed(__LINE__);
     }
+    {
+        const auto hosts = desk.root + "/hosts";
+        if (!QDir().mkpath(hosts))
+            return uiCheckFailed(__LINE__);
+        const auto digest =
+            QCryptographicHash::hash("key.example:2222", QCryptographicHash::Sha256).toHex();
+        const auto path = hosts + "/" + QString::fromLatin1(digest);
+        const auto fp =
+            QByteArray("SHA256:") + QByteArray(32, 'q').toBase64(QByteArray::OmitTrailingEquals);
+        QFile key(path), metadata(path + ".json");
+        if (!key.open(QIODevice::WriteOnly | QIODevice::NewOnly) || key.write(fp) != fp.size() ||
+            !metadata.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+            metadata.write(R"({"host":"key.example","port":2222})") < 0)
+            return uiCheckFailed(__LINE__);
+        key.close();
+        metadata.close();
+        auto action = findChild<QAction *>("hostKeys");
+        if (!action)
+            return uiCheckFailed(__LINE__);
+        bool checked = false;
+        dialogs.inspect = [&](QDialog *d) {
+            auto list = d->findChild<QTreeWidget *>("trustedHosts");
+            auto value = d->findChild<QLineEdit *>("hostFingerprint");
+            auto lookup = d->findChild<QPushButton *>("lookupHostKey");
+            auto remove = d->findChild<QPushButton *>("forgetHostKey");
+            auto port = d->findChild<QSpinBox *>("keyPort");
+            auto worker = d->findChild<QFutureWatcherBase *>();
+            if (!list || !lookup || !remove || !value || !port || !worker) {
+                d->reject();
+                return;
+            }
+            if (!lookup->isEnabled()) {
+                QEventLoop loop;
+                connect(worker, &QFutureWatcherBase::finished, &loop, &QEventLoop::quit);
+                QTimer::singleShot(1200, &loop, &QEventLoop::quit);
+                loop.exec();
+            }
+            if (list->topLevelItemCount() != 1) {
+                d->reject();
+                return;
+            }
+            list->setCurrentItem(list->topLevelItem(0));
+            checked = value->text().toLatin1() == fp && value->isReadOnly() && port->value() == 2222 &&
+                      remove->isEnabled();
+            port->setValue(22);
+            checked &= !remove->isEnabled() && value->text().isEmpty();
+            port->setValue(2222);
+            lookup->click();
+            checked &= value->text().toLatin1() == fp;
+            for (auto button : {QMessageBox::No, QMessageBox::Yes}) {
+                dialogs.inspect = [&, button](QDialog *dialog) {
+                    auto confirm = qobject_cast<QMessageBox *>(dialog);
+                    if (!confirm) {
+                        checked = false;
+                        dialog->reject();
+                        return;
+                    }
+                    checked &= confirm->text().contains("[key.example:2222]") &&
+                               confirm->text().contains(QString::fromLatin1(fp)) &&
+                               confirm->defaultButton() == confirm->button(QMessageBox::No);
+                    confirm->button(button)->click();
+                };
+                remove->click();
+                checked &= key.exists() == (button == QMessageBox::No) &&
+                           metadata.exists() == (button == QMessageBox::No);
+            }
+            d->reject();
+        };
+        action->trigger();
+        if (!checked || key.exists())
+            return uiCheckFailed(__LINE__);
+    }
     bool noticesChecked = false;
     auto about = findChild<QAction *>("about");
     if (!about)

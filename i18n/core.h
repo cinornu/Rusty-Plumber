@@ -28,6 +28,7 @@ inline constexpr const char *coreMessages[] = {
     QT_TRANSLATE_NOOP("UiText", "Host certificates are unsupported"),
     QT_TRANSLATE_NOOP("UiText", "Could not save host trust. Connection stopped."),
     QT_TRANSLATE_NOOP("UiText", "Could not read trusted key"),
+    QT_TRANSLATE_NOOP("UiText", "Host trust changed before sign-in. Reconnect and verify the host key."),
     QT_TRANSLATE_NOOP("UiText", "PTY or shell request rejected"),
     QT_TRANSLATE_NOOP("UiText", "Connection or host confirmation timed out"),
     QT_TRANSLATE_NOOP("UiText", "SSH connection or negotiation failed"),

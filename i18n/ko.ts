@@ -180,6 +180,10 @@
         <translation>접속 기록 삭제</translation>
     </message>
     <message>
+        <source>Host keys</source>
+        <translation>호스트 키 관리</translation>
+    </message>
+    <message>
         <source>Could not update the list</source>
         <translation>목록 변경 실패</translation>
     </message>
@@ -394,6 +398,14 @@
     <message>
         <source>Verify host key</source>
         <translation>서버 키 확인</translation>
+    </message>
+    <message>
+        <source>The host and port are stored with this key, separately from history.</source>
+        <translation>서버 관리자에게 키 변경 여부를 확인하세요. 정상적인 교체가 확인되면 보안 → 호스트 키 관리에서 이전 지문을 삭제하고 다시 연결하세요.</translation>
+    </message>
+    <message>
+        <source>Verify the change with the server administrator. For a confirmed replacement, delete the old fingerprint under Security → Host keys and reconnect.</source>
+        <translation>로그인 전에 서버 키 신뢰 정보가 변경되었습니다. 다시 연결해 지문을 확인하세요.</translation>
     </message>
     <message>
         <source>Signed in, but the account could not be saved.</source>
@@ -1104,6 +1116,10 @@ Received: %2</source>
         <translation>저장된 호스트 키를 읽지 못했습니다</translation>
     </message>
     <message>
+        <source>Host trust changed before sign-in. Reconnect and verify the host key.</source>
+        <translation>조회</translation>
+    </message>
+    <message>
         <source>PTY or shell request rejected</source>
         <translation>서버가 PTY 또는 셸 요청을 거절했습니다</translation>
     </message>
@@ -1282,6 +1298,58 @@ Received: %2</source>
     <message>
         <source>Save</source>
         <translation>저장</translation>
+    </message>
+    <message>
+        <source>Look up</source>
+        <translation>호스트 키 삭제</translation>
+    </message>
+    <message>
+        <source>Delete host key</source>
+        <translation>호스트 키 불러오는 중…</translation>
+    </message>
+    <message>
+        <source>Loading host keys…</source>
+        <translation>호스트 키 폴더를 읽을 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Cannot read the host key folder.</source>
+        <translation>주소를 확인할 수 없거나 읽지 못한 키가 %1개 있습니다. 이전 키는 호스트와 포트로 조회하세요.</translation>
+    </message>
+    <message>
+        <source>%1 unidentified or unreadable keys. Look up older entries by host and port.</source>
+        <translation>목록에서 서버를 선택하거나 호스트와 포트를 입력하세요.</translation>
+    </message>
+    <message>
+        <source>Select a server or enter a host and port.</source>
+        <translation>저장된 호스트 키가 없습니다.</translation>
+    </message>
+    <message>
+        <source>No saved host keys.</source>
+        <translation>이 대상에 저장된 호스트 키가 없습니다.</translation>
+    </message>
+    <message>
+        <source>No host key saved for this destination.</source>
+        <translation>호스트, 포트와 호스트 키 파일을 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Check the host, port and host key file.</source>
+        <translation>이 호스트 키를 삭제할까요?</translation>
+    </message>
+    <message>
+        <source>Delete this host key?</source>
+        <translation>기존 세션과 저장 계정은 유지됩니다. 다음 연결에서 새 지문을 별도 경로로 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Existing sessions and saved accounts will remain. Verify the new fingerprint independently on the next connection.</source>
+        <translation>호스트 키를 삭제할 수 없습니다. 지문이 변경되었거나 파일에 접근할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Cannot delete the host key. Check for a changed fingerprint or a file access error.</source>
+        <translation>SHA-256 지문</translation>
+    </message>
+    <message>
+        <source>SHA-256 fingerprint</source>
+        <translation>호스트와 포트는 접속 기록과 별도로 이 키와 함께 저장됩니다.</translation>
     </message>
 </context>
 </TS>

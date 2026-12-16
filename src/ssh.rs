@@ -160,8 +160,9 @@ impl Engine for Russh {
             keepalive_max: 3,
             ..Default::default()
         };
+        let trust = Trust::new(keys, &host, port);
         let handler = Verifier {
-            trust: Trust::new(keys, &host, port),
+            trust: trust.clone(),
             link: link.clone(),
         };
         let mut session = timeout(Duration::from_secs(90), async {
@@ -191,6 +192,11 @@ impl Engine for Russh {
             creds=rx=>creds.map_err(|_|"Login cancelled")?,
             _=&mut session=>return Err("Disconnected before authentication".into())
         };
+        if !matches!(trust.inspect(&link.fingerprint()), Ok(Decision::Match)) {
+            return Err(
+                "Host trust changed before sign-in. Reconnect and verify the host key.".into(),
+            );
+        }
         timeout(
             Duration::from_secs(30),
             authenticate(&mut session, &user, method),

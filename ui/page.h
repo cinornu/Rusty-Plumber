@@ -222,6 +222,8 @@ class Page final : public QWidget {
             form.addRow(fingerprint);
             form.addRow(new QLabel(
                 UiText::tr("Verify the fingerprint through a separate channel before accepting.")));
+            form.addRow(new QLabel(
+                UiText::tr("The host and port are stored with this key, separately from history.")));
             auto box = buttons(d, form);
             box->button(QDialogButtonBox::Ok)->setText(UiText::tr("Save key and connect"));
             box->button(QDialogButtonBox::Cancel)->setDefault(true);
@@ -307,6 +309,9 @@ class Page final : public QWidget {
                 if (qs(s.detail).startsWith("HOST KEY CHANGED")) {
                     auto box = new QMessageBox(QMessageBox::Critical, UiText::tr("Host key mismatch"),
                                                address() + "\n" + notice, QMessageBox::Ok, this);
+                    box->setInformativeText(UiText::tr(
+                        "Verify the change with the server administrator. For a confirmed replacement, "
+                        "delete the old fingerprint under Security → Host keys and reconnect."));
                     box->setAttribute(Qt::WA_DeleteOnClose);
                     box->setTextFormat(Qt::PlainText);
                     box->open();

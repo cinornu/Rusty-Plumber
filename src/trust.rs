@@ -1,7 +1,11 @@
+use crate::ffi::{HostKey, HostKeys, Sites};
+use russh::keys::ssh_key::Fingerprint;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub enum Decision {
     Unknown,
@@ -9,7 +13,32 @@ pub enum Decision {
     Mismatch(String),
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct Address {
+    host: String,
+    port: u16,
+}
+
+pub(crate) fn valid_target(host: &str, port: u16) -> bool {
+    port != 0
+        && !host.is_empty()
+        && host.len() <= 253
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
+}
+
+fn small_file(path: &Path) -> io::Result<String> {
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > 1024 {
+        return Err(io::Error::other("Invalid host record"));
+    }
+    fs::read_to_string(path)
+}
+
+#[derive(Clone)]
 pub struct Trust {
+    address: Address,
     dir: PathBuf,
     path: PathBuf,
 }
@@ -30,44 +59,166 @@ impl Trust {
         hasher.update(port.to_string().as_bytes());
         let hash = format!("{:x}", hasher.finalize());
         let path = dir.join(hash);
-        Self { dir, path }
+        Self {
+            dir,
+            path,
+            address: Address {
+                host: host.to_owned(),
+                port,
+            },
+        }
     }
 
-    pub fn inspect(&self, fingerprint: &str) -> io::Result<Decision> {
-        match fs::read_to_string(&self.path) {
-            Ok(stored) => {
-                if stored == fingerprint {
-                    Ok(Decision::Match)
-                } else {
-                    Ok(Decision::Mismatch(stored))
-                }
+    fn stored(&self) -> io::Result<Option<String>> {
+        match small_file(&self.path) {
+            Ok(value) if matches!(value.parse::<Fingerprint>(), Ok(Fingerprint::Sha256(_))) => {
+                Ok(Some(value))
             }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Decision::Unknown),
+            Ok(_) => Err(io::Error::other("Invalid host fingerprint")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
     }
-
-    pub fn approve(&self, fingerprint: &str) -> io::Result<()> {
+    pub fn inspect(&self, fingerprint: &str) -> io::Result<Decision> {
+        Ok(match self.stored()? {
+            None => Decision::Unknown,
+            Some(old) if old == fingerprint => Decision::Match,
+            Some(old) => Decision::Mismatch(old),
+        })
+    }
+    fn writer(&self) -> io::Result<fs::File> {
         fs::create_dir_all(&self.dir)?;
+        let file = fs::File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.dir.join(".lock"))?;
+        file.try_lock()?;
+        Ok(file)
+    }
+    pub fn approve(&self, fingerprint: &str) -> io::Result<()> {
+        if !matches!(
+            fingerprint.parse::<Fingerprint>(),
+            Ok(Fingerprint::Sha256(_))
+        ) {
+            return Err(io::Error::other("Invalid host fingerprint"));
+        }
+        let _guard = self.writer()?;
+        match self.inspect(fingerprint)? {
+            Decision::Match => return Ok(()),
+            Decision::Mismatch(_) => return Err(io::Error::other("Host key changed")),
+            Decision::Unknown => {}
+        }
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         tmp.write_all(fingerprint.as_bytes())?;
         tmp.as_file().sync_all()?;
-        match tmp.persist_noclobber(&self.path) {
-            Ok(_) => Ok(()),
-            Err(err)
-                if err.error.kind() == io::ErrorKind::AlreadyExists
-                    && matches!(self.inspect(fingerprint)?, Decision::Match) =>
+        let metadata = self.path.with_extension("json");
+        let mut address = tempfile::NamedTempFile::new_in(&self.dir)?;
+        serde_json::to_writer(&mut address, &self.address)?;
+        address.as_file().sync_all()?;
+        address.persist(&metadata)?;
+        if let Err(err) = tmp.persist_noclobber(&self.path) {
+            let _ = fs::remove_file(metadata);
+            if err.error.kind() != io::ErrorKind::AlreadyExists
+                || !matches!(self.inspect(fingerprint)?, Decision::Match)
             {
-                Ok(())
+                return Err(err.error);
             }
-            Err(err) => Err(err.error),
+        }
+        Ok(())
+    }
+    fn forget(&self, expected: &str) -> io::Result<()> {
+        let _guard = self.writer()?;
+        if !matches!(self.inspect(expected)?, Decision::Match) {
+            return Err(io::Error::other("Host key changed"));
+        }
+        match fs::remove_file(self.path.with_extension("json")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        fs::remove_file(&self.path)
+    }
+}
+
+pub fn host_keys(root: String, known: Sites) -> io::Result<HostKeys> {
+    let dir = Path::new(&root).join("hosts");
+    let mut result = HostKeys::default();
+    let files = match fs::read_dir(&dir) {
+        Ok(files) => files,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
+        Err(e) => return Err(e),
+    };
+    let mut legacy = HashMap::new();
+    for site in known.entries {
+        if valid_target(&site.host, site.port) {
+            let trust = Trust::new(dir.clone(), &site.host, site.port);
+            legacy.insert(trust.path, trust.address);
         }
     }
+    for file in files {
+        let file = file?;
+        let name = file.file_name();
+        let name = name.as_encoded_bytes();
+        if name.len() != 64 || !name.iter().all(u8::is_ascii_hexdigit) {
+            continue;
+        }
+        let path = file.path();
+        let address = small_file(&path.with_extension("json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Address>(&s).ok())
+            .filter(|a| {
+                valid_target(&a.host, a.port)
+                    && Trust::new(dir.clone(), &a.host, a.port).path == path
+            })
+            .or_else(|| legacy.remove(&path));
+        let Some(address) = address else {
+            result.unresolved += 1;
+            continue;
+        };
+        let trust = Trust {
+            address,
+            path,
+            dir: dir.clone(),
+        };
+        match trust.stored() {
+            Ok(Some(fingerprint)) => result.entries.push(HostKey {
+                host: trust.address.host,
+                port: trust.address.port,
+                fingerprint,
+            }),
+            Ok(None) => {}
+            Err(_) => result.unresolved += 1,
+        }
+    }
+    result
+        .entries
+        .sort_by(|a, b| (&a.host, a.port).cmp(&(&b.host, b.port)));
+    Ok(result)
+}
+
+pub fn host_fingerprint(root: String, host: String, port: u16) -> io::Result<String> {
+    if !valid_target(&host, port) {
+        return Err(io::Error::other("Invalid destination"));
+    }
+    Ok(Trust::new(Path::new(&root).join("hosts"), &host, port)
+        .stored()?
+        .unwrap_or_default())
+}
+
+pub fn forget_host_key(root: String, host: String, port: u16, expected: String) -> bool {
+    valid_target(&host, port)
+        && Trust::new(Path::new(&root).join("hosts"), &host, port)
+            .forget(&expected)
+            .is_ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn fp(value: u8) -> String {
+        Fingerprint::Sha256([value; 32]).to_string()
+    }
 
     #[test]
     fn unknown_when_no_file() {
@@ -80,17 +231,17 @@ mod tests {
     fn match_after_approve() {
         let dir = tempfile::tempdir().unwrap();
         let t = Trust::new(dir.path().to_path_buf(), "example.com", 443);
-        t.approve("abc123").unwrap();
-        assert!(matches!(t.inspect("abc123").unwrap(), Decision::Match));
+        t.approve(&fp(1)).unwrap();
+        assert!(matches!(t.inspect(&fp(1)).unwrap(), Decision::Match));
     }
 
     #[test]
     fn mismatch_on_different_key() {
         let dir = tempfile::tempdir().unwrap();
         let t = Trust::new(dir.path().to_path_buf(), "example.com", 443);
-        t.approve("abc123").unwrap();
+        t.approve(&fp(1)).unwrap();
         match t.inspect("wrong").unwrap() {
-            Decision::Mismatch(s) => assert_eq!(s, "abc123"),
+            Decision::Mismatch(s) => assert_eq!(s, fp(1)),
             _ => panic!("expected mismatch"),
         }
     }
@@ -101,17 +252,73 @@ mod tests {
         let t = Trust::new(dir.path().to_path_buf(), "example.com", 443);
         let concurrent = Trust::new(dir.path().to_path_buf(), "EXAMPLE.COM", 443);
         assert!(matches!(
-            concurrent.inspect("first").unwrap(),
+            concurrent.inspect(&fp(2)).unwrap(),
             Decision::Unknown
         ));
-        t.approve("first").unwrap();
+        t.approve(&fp(2)).unwrap();
         assert!(matches!(
-            concurrent.inspect("first").unwrap(),
+            concurrent.inspect(&fp(2)).unwrap(),
             Decision::Match
         ));
-        concurrent.approve("first").unwrap();
-        assert!(t.approve("second").is_err());
-        assert!(matches!(t.inspect("first").unwrap(), Decision::Match));
+        concurrent.approve(&fp(2)).unwrap();
+        assert!(t.approve(&fp(3)).is_err());
+        assert!(matches!(t.inspect(&fp(2)).unwrap(), Decision::Match));
+    }
+
+    #[test]
+    fn addresses_survive_history_removal_and_stale_deletes_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let host = "Test.example".to_owned();
+        let key = Trust::new(dir.path().join("hosts"), &host, 22);
+        let second = Trust::new(dir.path().join("hosts"), &host, 2222);
+        key.approve(&fp(1)).unwrap();
+        second.approve(&fp(2)).unwrap();
+        let data = host_keys(root.clone(), Sites::default()).unwrap();
+        assert_eq!(data.entries.len(), 2);
+        assert_eq!(data.entries[0].host, host);
+        assert_eq!(data.entries[1].port, 2222);
+        assert!(!forget_host_key(root.clone(), host.clone(), 22, fp(2)));
+        assert!(forget_host_key(root.clone(), host.clone(), 22, fp(1)));
+        assert!(!key.path.exists() && !key.path.with_extension("json").exists());
+        assert!(matches!(second.inspect(&fp(2)).unwrap(), Decision::Match));
+        assert_eq!(host_keys(root, Sites::default()).unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn old_keys_use_known_targets_or_explicit_lookup() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let host = "legacy.example".to_owned();
+        let key = Trust::new(dir.path().join("hosts"), &host, 22);
+        fs::create_dir_all(&key.dir).unwrap();
+        fs::write(&key.path, fp(1)).unwrap();
+        let known = Sites {
+            entries: vec![crate::ffi::Site {
+                host: host.clone(),
+                port: 22,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert_eq!(
+            host_keys(root.clone(), known).unwrap().entries[0].fingerprint,
+            fp(1)
+        );
+        assert!(!key.path.with_extension("json").exists());
+        fs::write(
+            key.path.with_extension("json"),
+            r#"{"host":"wrong.example","port":22}"#,
+        )
+        .unwrap();
+        let list = host_keys(root.clone(), Sites::default()).unwrap();
+        assert!(list.entries.is_empty() && list.unresolved == 1);
+        assert_eq!(
+            host_fingerprint(root.clone(), host.clone(), 22).unwrap(),
+            fp(1)
+        );
+        assert!(host_fingerprint(root.clone(), "../bad".into(), 22).is_err());
+        assert!(forget_host_key(root, host, 22, fp(1)));
     }
 
     #[test]
@@ -119,8 +326,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let t1 = Trust::new(dir.path().to_path_buf(), "host", 80);
         let t2 = Trust::new(dir.path().to_path_buf(), "host", 443);
-        t1.approve("key80").unwrap();
-        assert!(matches!(t2.inspect("key80").unwrap(), Decision::Unknown));
+        t1.approve(&fp(4)).unwrap();
+        assert!(matches!(t2.inspect(&fp(4)).unwrap(), Decision::Unknown));
     }
 
     #[test]
@@ -128,7 +335,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let t1 = Trust::new(dir.path().to_path_buf(), "::1", 443);
         let t2 = Trust::new(dir.path().to_path_buf(), "[::1]", 443);
-        t1.approve("key").unwrap();
-        assert!(matches!(t2.inspect("key").unwrap(), Decision::Match));
+        t1.approve(&fp(5)).unwrap();
+        assert!(matches!(t2.inspect(&fp(5)).unwrap(), Decision::Match));
     }
 }

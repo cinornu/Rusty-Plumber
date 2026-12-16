@@ -173,10 +173,15 @@ fn local_ssh() {
             })
         };
         let first = config();
-        for i in 0..7 {
+        let replacement = config();
+        for i in 0..9 {
             let (stream, _) = sock.accept().await.unwrap();
             let server = Echo(server_calls.clone(), public.clone());
-            let cfg = if i == 6 { config() } else { first.clone() };
+            let cfg = if i >= 6 {
+                replacement.clone()
+            } else {
+                first.clone()
+            };
             tokio::spawn(async move {
                 if let Ok(session) = server::run_stream(cfg, stream, server).await {
                     let _ = session.await;
@@ -270,6 +275,52 @@ fn local_ssh() {
     assert!(core.state().detail.contains("HOST KEY CHANGED"));
     assert!(!vault.use_account(&core, core.state().id, 0));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let path = root.path().to_string_lossy().into_owned();
+    let host = "127.0.0.1".to_string();
+    let old = crate::host_fingerprint(path.clone(), host.clone(), port).unwrap();
+    let mismatch = core.state().detail;
+    assert!(mismatch.contains(&old));
+    let received = mismatch.split_once("Received: ").unwrap().1;
+    assert_ne!(received, old);
+    assert!(crate::forget_host_key(
+        path.clone(),
+        host.clone(),
+        port,
+        old.clone()
+    ));
+    let new_id = begin(&mut core, true);
+    reach(&core, Phase::HostKey);
+    assert!(core.state().detail.ends_with(received));
+    assert!(core.approve(new_id));
+    reach(&core, Phase::Login);
+    assert_eq!(
+        crate::host_fingerprint(path.clone(), host.clone(), port).unwrap(),
+        received
+    );
+    assert!(!crate::forget_host_key(
+        path.clone(),
+        host.clone(),
+        port,
+        old
+    ));
+    assert!(vault.choices(&core, new_id).is_empty());
+    assert!(!vault.use_account(&core, new_id, 0));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(core.login(new_id, "demo".into(), "synthetic".into()));
+    reach(&core, Phase::Online);
+    core.stop(new_id);
+    let pending = begin(&mut core, true);
+    reach(&core, Phase::Login);
+    assert!(crate::forget_host_key(
+        path,
+        host,
+        port,
+        received.to_owned()
+    ));
+    assert!(core.login(pending, "demo".into(), "synthetic".into()));
+    reach(&core, Phase::Closed);
+    assert!(core.state().detail.contains("Host trust changed"));
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     let file = root.path().join("test.log");
     assert_eq!(save_and_wait(&core, &file), "Saved UTF-8");
     drop(core);

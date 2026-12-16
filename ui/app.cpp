@@ -2,6 +2,7 @@
 #include "layout.h"
 #include "theme.h"
 #include "search.h"
+#include "hostkeys.h"
 #include <mutex>
 #include <cstdio>
 
@@ -551,6 +552,11 @@ class Window final : public QMainWindow {
         }
         showSites(data);
     }
+    void hostKeys(const QString &host = {}, int port = 22) {
+        HostKeyDialog dialog(this, desk.root, *desk.book, host, port);
+        dialog.exec();
+        wake();
+    }
     void setupList(QListWidget *list) {
         connect(list, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
             begin(item->data(Qt::UserRole).toString(), item->data(Qt::UserRole + 1).toInt());
@@ -567,7 +573,12 @@ class Window final : public QMainWindow {
                                              : UiText::tr("Add to favorites"));
             auto remove =
                 list == ui.history ? menu.addAction(UiText::tr("Remove from history")) : nullptr;
+            auto keys = menu.addAction(UiText::tr("Host keys"));
             auto result = menu.exec(list->viewport()->mapToGlobal(pos));
+            if (result == keys) {
+                hostKeys(h, port);
+                return;
+            }
             if (!result)
                 return;
             auto op = result == remove ? BookOp::Forget : fav ? BookOp::Unfavorite : BookOp::Favorite;
@@ -708,13 +719,20 @@ class Window final : public QMainWindow {
                          {add, reconnect, stop, save, search, previous, favorite, prefs});
         auto security = captions.bind(menuBar()->addMenu(QString()),
                                       QT_TRANSLATE_NOOP("UiText", "Security"), "title");
+        auto keys =
+            captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Host keys"));
+        keys->setObjectName("hostKeys");
+        connect(keys, &QAction::triggered, this, [this] {
+            auto page = current();
+            hostKeys(page ? page->host : QString(), page ? page->port : 22);
+        });
+        security->addSeparator();
         auto manage =
             captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Saved accounts"));
         auto lock =
             captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Lock now"));
-        connect(security, &QMenu::aboutToShow, this, [this, lock] {
-            lock->setEnabled(desk.accounts.vault->unlocked());
-        });
+        connect(security, &QMenu::aboutToShow, this,
+                [this, lock] { lock->setEnabled(desk.accounts.vault->unlocked()); });
         connect(manage, &QAction::triggered, this, [this] {
             desk.accounts.manage(this);
             wake();

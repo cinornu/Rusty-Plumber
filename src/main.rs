@@ -8,6 +8,7 @@ mod settings;
 mod ssh;
 mod terminal;
 mod trust;
+use trust::{forget_host_key, host_fingerprint, host_keys};
 mod vault;
 use session::{Core, SearchSource, new_core};
 use settings::{load_settings, store_settings};
@@ -134,6 +135,16 @@ mod ffi {
         fn run_ui(test: bool, safe: bool) -> i32;
         fn wake();
     }
+    struct HostKey {
+        host: String,
+        port: u16,
+        fingerprint: String,
+    }
+    #[derive(Default)]
+    struct HostKeys {
+        entries: Vec<HostKey>,
+        unresolved: u32,
+    }
     struct Profile {
         id: u64,
         host: String,
@@ -142,6 +153,9 @@ mod ffi {
         automatic: bool,
     }
     extern "Rust" {
+        fn host_keys(root: String, known: Sites) -> Result<HostKeys>;
+        fn host_fingerprint(root: String, host: String, port: u16) -> Result<String>;
+        fn forget_host_key(root: String, host: String, port: u16, expected: String) -> bool;
         type Vault;
         type MasterJob;
         fn new_vault(root: String) -> Box<Vault>;

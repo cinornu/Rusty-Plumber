@@ -89,6 +89,9 @@ impl Link {
     pub fn verified_key(&self, fingerprint: String) {
         self.status.lock().unwrap().fingerprint = fingerprint;
     }
+    pub fn fingerprint(&self) -> String {
+        self.status.lock().unwrap().fingerprint.clone()
+    }
     pub fn authenticated(&self, account: Zeroizing<String>) {
         self.status.lock().unwrap().account = account;
     }
@@ -224,12 +227,7 @@ impl Core {
     ) -> bool {
         let state = self.state();
         if !matches!(state.phase, Phase::Idle | Phase::Closed)
-            || host.is_empty()
-            || port == 0
-            || host.len() > 253
-            || !host
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
+            || !crate::trust::valid_target(&host, port)
         {
             return false;
         }
