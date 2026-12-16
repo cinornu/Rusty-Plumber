@@ -11,7 +11,7 @@ update_catalog() {
 }
 for catalog in i18n/*.ts; do
     cp "$catalog" "$work/catalog.ts"
-    "$bin/lupdate" ui/app.cpp ui/dialogs.h ui/signin.h ui/layout.h ui/page.h ui/files.h ui/terminal.h \
+    "$bin/lupdate" ui/app.cpp ui/dialogs.h ui/accounts.h ui/signin.h ui/layout.h ui/page.h ui/files.h ui/terminal.h \
         ui/inspection.h ui/search.h ui/i18n.h i18n/core.h -no-obsolete -locations none -ts "$work/catalog.ts"
     update_catalog "$work/catalog.ts" "$catalog"
     "$bin/lcheck" "$catalog"

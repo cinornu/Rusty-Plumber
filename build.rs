@@ -18,6 +18,7 @@ fn windows_icon() {
     println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
     println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
     println!("cargo:rustc-link-lib=user32");
+    println!("cargo:rustc-link-lib=wtsapi32");
     println!("cargo:rustc-link-lib=ole32");
     println!("cargo:rustc-link-lib=uuid");
 }

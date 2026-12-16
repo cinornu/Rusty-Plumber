@@ -113,3 +113,15 @@ QToolBar#fileActions { border-bottom: none; }
 QLabel#emptyHint { color: #9dafc2; padding: 14px; }
 QStackedWidget#terminal { background: #121925; }
 QLabel#prompt { color: #69dfbf; }
+
+QPushButton#resetMaster, QPushButton#resetYes {
+    background: #b83140;
+    color: white;
+    border: 1px solid #e45760;
+    border-radius: 4px;
+    padding: 4px 14px;
+}
+QPushButton#resetMaster:hover, QPushButton#resetYes:hover { background: #ce3746; }
+QPushButton#resetMaster:focus, QPushButton#resetYes:focus { border-color: white; }
+QPushButton#resetMaster:disabled { background: #643942; color: #bdaeb0; }
+QLabel#resetQuestion { font-weight: bold; }

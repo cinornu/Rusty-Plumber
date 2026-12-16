@@ -122,6 +122,14 @@ sh scripts/check.sh run --cpu
 - `loopback`은 합성 서버에서 비밀번호와 개인 키 본문을 시험한다. `openssh`는 현재 로컬 계정명과 임시로 만든 암호화된 Ed25519 키 및 임시 `authorized_keys`로 잘못된 키 암호와 정상 로그인, SFTP를 검사한다.
 - Windows에서는 키 파일 선택 창에서 한글과 공백이 들어간 경로를 시험한다. 시험용 키를 붙여넣고 전환·취소·재접속한 뒤 이전 비밀값이 다시 사용되지 않는지 확인한다.
 
+### 저장 계정 검사
+
+[사용법](USAGE.md#마스터-비밀번호와-저장-계정)에 따라 가짜 계정만 사용한다. `settings.toml`에는 유휴 잠금 시간만 추가되며, 접속 이력과 별도인 `accounts.rpv`에 로그인 정보를 암호화한다. [Rust 구현](src/vault.rs)은 Argon2id와 AES-256-GCM을 사용한다. [RFC 9106 제4절](https://www.rfc-editor.org/rfc/rfc9106.html#section-4)의 두 번째 권장 구성으로 메모리 64 MiB, 반복 3회, 레인 4개를 사용한다. 마스터 비밀번호 설정·변경 시 새 16바이트 salt를 생성하고 저장할 때마다 새 12바이트 nonce를 생성한다. 파일 형식과 고정 매개변수를 인증하며, 변경 내용을 임시 파일에 암호화한 뒤 교체한다.
+
+- `sh scripts/check.sh`로 잘못된 마스터 비밀번호, 변경·삭제, 변조와 동시 쓰기 거부, 서버 키·포트별 격리, 다중 계정 선택과 잠금을 검사한다. 기본 배율 Qt 자체 검사에서는 마스터 비밀번호 생성, 잠금과 초기화 확인을 임시 폴더에서 진행한다.
+- `sh scripts/check.sh loopback`은 호스트 키 검증 뒤 비밀번호를 저장하고 재접속할 때 사용한다. 키 불일치로 거부한 시도에는 저장된 정보를 사용하지 않는지 확인한다.
+- Windows 빌드는 SDK의 Wtsapi32를 링크한다. [세션 알림 등록](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification) 후 [화면 잠금 이벤트](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)를 처리한다. test와 release에서 계정 관리 창을 열고 Windows를 잠근 후 돌아와 재인증과 열린 셸 유지를 확인한다. 설정에서 1분으로 바꿔 입력 없이 서버 출력만 있을 때도 잠기는지 검사한다.
+
 ## 전용 창과 파일 전송 확인
 
 기본 Qt 검사에는 세션·접속 기록·프로그램 정보 탭의 가로·세로 휠 전환 차단, 전용 창 분리·복귀, 마지막 탭의 창 재사용, 종료 후 Enter로 탭을 닫을 때 기본 창 유지와 분리 창만 닫기, 업로드 확인과 취소, 세션이 없을 때 GPU 상태 표시가 포함된다. 실제 GPU와 창 관리자가 있는 Linux 데스크톱에서는 빌드 후 `RP_TEST_GL=1 target/debug/rusty-plumber --self-test`로 터미널의 첫 프레임과 창 이동 전후의 장치 이름을 확인한다. Windows에서는 명령 프롬프트에서 `set RP_TEST_GL=1`을 실행하고 `rusty-plumber.exe --self-test`로 확인한다. 이 추가 검사는 실제 GPU를 사용할 수 있어야 하며 offscreen 모드에서는 실행하지 않는다.

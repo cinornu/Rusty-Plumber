@@ -94,6 +94,7 @@ dependencies = [
  "blake2",
  "cpufeatures 0.3.2",
  "password-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -1849,10 +1850,13 @@ checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 name = "rusty-plumber"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "alacritty_terminal",
+ "argon2",
  "cxx",
  "cxx-qt",
  "cxx-qt-build",
+ "getrandom 0.4.4",
  "rand",
  "rusqlite",
  "russh",

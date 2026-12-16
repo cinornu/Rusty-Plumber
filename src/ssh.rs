@@ -29,7 +29,10 @@ impl client::Handler for Verifier {
         };
         let fp = key.fingerprint(HashAlg::Sha256).to_string();
         match self.trust.inspect(&fp) {
-            Ok(Decision::Match) => return Ok(true),
+            Ok(Decision::Match) => {
+                self.link.verified_key(fp);
+                return Ok(true);
+            }
             Ok(Decision::Unknown) => {
                 let (tx, rx) = oneshot::channel();
                 if !self.link.publish(
@@ -41,6 +44,7 @@ impl client::Handler for Verifier {
                     return Ok(false);
                 }
                 if self.trust.approve(&fp).is_ok() {
+                    self.link.verified_key(fp);
                     return Ok(true);
                 }
                 self.link

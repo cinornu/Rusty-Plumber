@@ -188,6 +188,11 @@ fn local_ssh() {
         assert!(core.start("127.0.0.1".into(), port, again, "test".into()));
         core.state().id
     };
+    let mut vault = crate::vault::new_vault(root.path().to_string_lossy().into_owned());
+    let mut job = vault
+        .prepare_master(String::new(), "synthetic master".into())
+        .unwrap();
+    assert!(job.derive_master() && vault.apply_master(job));
     let reject = begin(&mut core, false);
     reach(&core, Phase::HostKey);
     assert_eq!(core.peer_ip(), "127.0.0.1");
@@ -212,10 +217,16 @@ fn local_ssh() {
                 String::new()
             ));
             assert!(core.login_key(id, "demo".into(), body.to_string(), false, String::new()));
+        } else if attempt == 0 {
+            assert!(vault.remember_login(&core, id, "demo".into(), "synthetic".into(), true));
+            assert!(vault.profiles().is_empty());
         } else {
-            assert!(core.login(id, "demo".into(), "synthetic".into()));
+            assert!(!vault.use_account(&core, cancelled, 0));
+            assert!(vault.use_account(&core, id, 0));
         }
         reach(&core, Phase::Online);
+        assert!(vault.finish_login(&core));
+        assert_eq!(vault.profiles().len(), 1);
         assert_eq!(core.account(), "demo");
         core.set_active(true);
         core.runtime.block_on(async {
@@ -257,6 +268,7 @@ fn local_ssh() {
     begin(&mut core, true);
     reach(&core, Phase::Closed);
     assert!(core.state().detail.contains("HOST KEY CHANGED"));
+    assert!(!vault.use_account(&core, core.state().id, 0));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let file = root.path().join("test.log");
     assert_eq!(save_and_wait(&core, &file), "Saved UTF-8");
@@ -353,4 +365,71 @@ fn search_keeps_the_selected_sessions_visible_record() {
     assert!(!text.contains("hidden") && !text.contains("다른 세션"));
     assert_eq!(text, original.text());
     assert_eq!(core.search_source().text(), "다른 세션\n");
+}
+
+#[test]
+fn account_choices_require_verified_key_and_current_attempt() {
+    let root = tempfile::tempdir().unwrap();
+    let mut v = crate::vault::new_vault(root.path().to_string_lossy().into_owned());
+    let mut job = v
+        .prepare_master(String::new(), "synthetic master".into())
+        .unwrap();
+    assert!(job.derive_master() && v.apply_master(job));
+    let make = |host: &str, port: u16, fp: &str| {
+        let mut core = new_core(String::new());
+        core.endpoint = Some((host.to_owned(), port));
+        let (tx, rx) = oneshot::channel();
+        core.link.verified_key(fp.into());
+        core.link
+            .publish(Phase::Login, String::new(), Some(Reply::Login(tx)));
+        (core, rx)
+    };
+    for user in ["first", "second", "rejected"] {
+        let (core, _rx) = make("host.example", 22, "test-key");
+        assert!(v.remember_login(&core, core.state().id, user.into(), "fake".into(), true));
+        core.link.publish(
+            if user == "rejected" {
+                Phase::Closed
+            } else {
+                Phase::Online
+            },
+            String::new(),
+            None,
+        );
+        assert!(v.finish_login(&core));
+    }
+    assert_eq!(v.profiles().len(), 2);
+    for (host, port, fp) in [
+        ("host.example", 22, ""),
+        ("host.example", 22, "new-key"),
+        ("host.example", 23, "test-key"),
+        ("another.example", 22, "test-key"),
+    ] {
+        let (core, _rx) = make(host, port, fp);
+        assert!(v.choices(&core, core.state().id).is_empty());
+        assert!(!v.use_account(&core, core.state().id, 0));
+    }
+    let (core, mut rx) = make("HOST.example", 22, "test-key");
+    let id = core.state().id;
+    let choices = v.choices(&core, id);
+    assert_eq!(choices.len(), 2);
+    assert!(!v.use_account(&core, id, 0));
+    assert!(!v.edit_account(choices[0].id, "second".into(), "fake".into(), false));
+    assert!(v.use_account(&core, id, choices[1].id));
+    assert!(rx.try_recv().unwrap().0.as_str() == "second");
+    let (pending, _rx) = make("host.example", 22, "test-key");
+    assert!(v.remember_login(
+        &pending,
+        pending.state().id,
+        "third".into(),
+        "fake".into(),
+        false
+    ));
+    v.lock_accounts();
+    pending.link.publish(Phase::Online, String::new(), None);
+    assert!(v.finish_login(&pending));
+    assert_eq!(pending.state().phase, Phase::Online);
+    let (locked, _rx) = make("host.example", 22, "test-key");
+    assert!(!v.use_account(&locked, id, choices[0].id));
+    assert!(locked.login(id, "manual".into(), "sample".into()));
 }

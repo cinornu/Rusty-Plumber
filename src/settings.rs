@@ -16,6 +16,7 @@ struct Settings {
     fallback_font: String,
     history_lines: u32,
     archive_mib: u32,
+    lock_minutes: u32,
     welcome_art: String,
     size: i32,
     light: bool,
@@ -35,6 +36,7 @@ impl Default for Settings {
             fallback_font: String::new(),
             history_lines: 2048,
             archive_mib: 4,
+            lock_minutes: 0,
             welcome_art: String::new(),
             size: 10,
             light: false,
@@ -49,6 +51,7 @@ impl Settings {
         if self.schema != 1
             || !(2048..=8192).contains(&self.history_lines)
             || !(4..=16).contains(&self.archive_mib)
+            || self.lock_minutes > 1440
             || self.welcome_art.len() > 65536
             || self
                 .welcome_art
@@ -95,6 +98,7 @@ fn defaults_and_roundtrip() {
     let old: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
     assert_eq!(old.size, 12);
     assert!(old.fallback_font.is_empty());
+    assert_eq!(old.lock_minutes, 0);
     assert_eq!((old.history_lines, old.archive_mib), (2048, 4));
     s.history_lines = 8193;
     assert!(s.validate().is_err());

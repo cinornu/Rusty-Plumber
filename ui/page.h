@@ -32,6 +32,7 @@ class Page final : public QWidget {
     QLabel *heading;
     QWidget *footer;
     QDialog *prompt = nullptr;
+    Accounts *accounts = nullptr;
     QPointer<SessionInspection> inspection;
     QColor tabColor;
     QString host, label = UiText::tr("Idle"), notice;
@@ -115,7 +116,11 @@ class Page final : public QWidget {
         };
         term->apply(cfg);
     }
-    ~Page() override { delete term; }
+    ~Page() override {
+        if (accounts)
+            accounts->vault->cancel_remember(core->state().id);
+        delete term;
+    }
     void inspect(bool information) {
         if (inspection)
             inspection->close();
@@ -204,7 +209,8 @@ class Page final : public QWidget {
         dialog.resize(800, 540);
         dialog.exec();
     }
-    void authenticate(const State &s) {
+    void authenticate(const State &s, Accounts &access) {
+        accounts = &access;
         if (s.phase == Phase::HostKey) {
             QDialog d(this);
             d.setWindowTitle(UiText::tr("Verify host key"));
@@ -228,7 +234,7 @@ class Page final : public QWidget {
         } else {
             SignIn d(this, address());
             prompt = &d;
-            if (d.exec() != QDialog::Accepted || !d.sendLogin(*core, s.id))
+            if (!d.authenticate(access, *core, s.id))
                 core->stop(s.id);
             prompt = nullptr;
         }
@@ -279,6 +285,7 @@ class Page final : public QWidget {
             notice = translatedMessage(result);
         }
         auto s = core->state();
+        const bool saveFailed = accounts && !accounts->vault->finish_login(*core);
         bool changed = s.phase != term->phase || !sameTarget(s.id, term->id);
         if (s.reached_shell && !sameTarget(recorded, s.id)) {
             recorded = s.id;
@@ -312,6 +319,14 @@ class Page final : public QWidget {
             files->refresh();
         if (core->screen_changed())
             term->dirty(false);
+        if (saveFailed) {
+            auto warning = new QMessageBox(
+                QMessageBox::Warning, UiText::tr("Saved accounts"),
+                address() + "\n" + UiText::tr("Signed in, but the account could not be saved."),
+                QMessageBox::Ok, this);
+            warning->setAttribute(Qt::WA_DeleteOnClose);
+            warning->open();
+        }
         return changed;
     }
 };

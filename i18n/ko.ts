@@ -224,6 +224,18 @@
         <translation>설정</translation>
     </message>
     <message>
+        <source>Security</source>
+        <translation>보안</translation>
+    </message>
+    <message>
+        <source>Saved accounts</source>
+        <translation>저장된 계정 관리</translation>
+    </message>
+    <message>
+        <source>Lock now</source>
+        <translation>즉시 잠금</translation>
+    </message>
+    <message>
         <source>Select Connect or double-click an item in connection history.</source>
         <translation>새 연결을 선택하거나 접속 기록을 더블클릭하세요.</translation>
     </message>
@@ -384,12 +396,120 @@
         <translation>서버 키 확인</translation>
     </message>
     <message>
+        <source>Signed in, but the account could not be saved.</source>
+        <translation>로그인했지만 계정을 저장하지 못했습니다.</translation>
+    </message>
+    <message>
         <source>SSH sign-in</source>
         <translation>SSH 일회성 로그인</translation>
     </message>
     <message>
+        <source>Cannot update saved accounts. Check for duplicate accounts, another open copy or a folder without write access.</source>
+        <translation>저장된 계정을 변경할 수 없습니다. 중복 계정, 다른 실행 중인 앱 또는 폴더 쓰기 권한을 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Windows lock notifications are unavailable. Use manual sign-in.</source>
+        <translation>Windows 화면 잠금 알림을 받을 수 없습니다. 계정을 직접 입력해 로그인하세요.</translation>
+    </message>
+    <message>
+        <source>Change master password</source>
+        <translation>마스터 비밀번호 변경</translation>
+    </message>
+    <message>
+        <source>Unlock saved accounts</source>
+        <translation>저장된 계정 잠금 해제</translation>
+    </message>
+    <message>
+        <source>Create master password</source>
+        <translation>마스터 비밀번호 만들기</translation>
+    </message>
+    <message>
+        <source>Master password</source>
+        <translation>마스터 비밀번호</translation>
+    </message>
+    <message>
+        <source>New master password</source>
+        <translation>새 마스터 비밀번호</translation>
+    </message>
+    <message>
+        <source>Confirm password</source>
+        <translation>비밀번호 확인</translation>
+    </message>
+    <message>
+        <source>Use a long, unique password. If you forget it, resetting will delete all saved accounts.</source>
+        <translation>길고 고유한 비밀번호를 사용하세요. 비밀번호를 잊어 초기화하면 저장된 계정이 모두 삭제됩니다.</translation>
+    </message>
+    <message>
+        <source>Are you sure you want to reset?</source>
+        <translation>정말로 초기화하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>All saved usernames and passwords will be permanently deleted.</source>
+        <translation>저장된 모든 계정명과 비밀번호가 영구 삭제됩니다.</translation>
+    </message>
+    <message>
+        <source>Fill in all fields and confirm the same password.</source>
+        <translation>모든 항목을 입력하고 비밀번호가 일치하는지 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Checking master password…</source>
+        <translation>마스터 비밀번호 확인 중…</translation>
+    </message>
+    <message>
+        <source>Wrong master password or damaged account file.</source>
+        <translation>마스터 비밀번호가 틀렸거나 계정 파일이 손상되었습니다.</translation>
+    </message>
+    <message>
+        <source>Account file changed or could not be saved. Try again.</source>
+        <translation>계정 파일이 변경되었거나 저장하지 못했습니다. 다시 시도하세요.</translation>
+    </message>
+    <message>
+        <source>Cannot open the account file. Close other copies and check folder permissions.</source>
+        <translation>계정 파일을 열 수 없습니다. 다른 실행 창을 종료하고 폴더 권한을 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Edit saved account</source>
+        <translation>저장 계정 수정</translation>
+    </message>
+    <message>
+        <source>New password</source>
+        <translation>새 비밀번호</translation>
+    </message>
+    <message>
+        <source>Leave blank to keep the password. Changing the username requires a new password.</source>
+        <translation>비워 두면 기존 비밀번호를 유지합니다. 계정명을 변경하면 새 비밀번호를 입력해야 합니다.</translation>
+    </message>
+    <message>
+        <source>Sign in automatically when this is the only account</source>
+        <translation>이 서버에 저장된 계정이 하나일 때 자동 로그인</translation>
+    </message>
+    <message>
         <source>Destination</source>
         <translation>대상</translation>
+    </message>
+    <message>
+        <source>Automatic sign-in</source>
+        <translation>자동 로그인</translation>
+    </message>
+    <message>
+        <source>Only if sole account</source>
+        <translation>단일 계정일 때만</translation>
+    </message>
+    <message>
+        <source>Off</source>
+        <translation>꺼짐</translation>
+    </message>
+    <message>
+        <source>Edit</source>
+        <translation>수정</translation>
+    </message>
+    <message>
+        <source>Delete this saved account?</source>
+        <translation>이 계정의 로그인 정보를 삭제할까요?</translation>
+    </message>
+    <message>
+        <source>Close</source>
+        <translation>닫기</translation>
     </message>
     <message>
         <source>Verify the fingerprint through a separate channel before accepting.</source>
@@ -686,6 +806,14 @@
     <message>
         <source>Previous sessions (MiB)</source>
         <translation>재접속 이전 기록 (MiB)</translation>
+    </message>
+    <message>
+        <source>Never</source>
+        <translation>사용 안 함</translation>
+    </message>
+    <message>
+        <source>Lock saved accounts after (minutes)</source>
+        <translation>유휴 시 저장 계정 자동 잠금 (분)</translation>
     </message>
     <message>
         <source>Welcome screen</source>
@@ -1096,8 +1224,16 @@ Received: %2</source>
         <translation>개인 키를 입력하거나 붙여넣으세요</translation>
     </message>
     <message>
+        <source>Enter credentials manually</source>
+        <translation>직접 입력</translation>
+    </message>
+    <message>
         <source>SSH key</source>
         <translation>SSH 키</translation>
+    </message>
+    <message>
+        <source>Save username and password</source>
+        <translation>계정과 비밀번호 저장</translation>
     </message>
     <message>
         <source>Hide private key</source>
@@ -1110,6 +1246,10 @@ Received: %2</source>
     <message>
         <source>File: %1</source>
         <translation>선택한 파일 · %1</translation>
+    </message>
+    <message>
+        <source>No matching account for this server key. Sign in manually.</source>
+        <translation>이 서버 키에 해당하는 저장 계정이 없습니다. 직접 로그인하세요.</translation>
     </message>
     <message>
         <source>Automatic</source>

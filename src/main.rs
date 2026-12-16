@@ -8,8 +8,10 @@ mod settings;
 mod ssh;
 mod terminal;
 mod trust;
+mod vault;
 use session::{Core, SearchSource, new_core};
 use settings::{load_settings, store_settings};
+use vault::{MasterJob, Vault, new_vault};
 
 #[cxx_qt::bridge]
 mod ffi {
@@ -132,7 +134,45 @@ mod ffi {
         fn run_ui(test: bool, safe: bool) -> i32;
         fn wake();
     }
+    struct Profile {
+        id: u64,
+        host: String,
+        port: u16,
+        user: String,
+        automatic: bool,
+    }
     extern "Rust" {
+        type Vault;
+        type MasterJob;
+        fn new_vault(root: String) -> Box<Vault>;
+        fn initialized(self: &Vault) -> bool;
+        fn unlocked(self: &Vault) -> bool;
+        fn lock_accounts(self: &mut Vault);
+        fn reset_accounts(self: &mut Vault) -> bool;
+        fn prepare_master(self: &Vault, current: String, next: String) -> Result<Box<MasterJob>>;
+        fn derive_master(self: &mut MasterJob) -> bool;
+        fn apply_master(self: &mut Vault, job: Box<MasterJob>) -> bool;
+        fn profiles(self: &Vault) -> Vec<Profile>;
+        fn choices(self: &Vault, core: &Core, id: Token) -> Vec<Profile>;
+        fn use_account(self: &Vault, core: &Core, id: Token, selected: u64) -> bool;
+        fn remember_login(
+            self: &mut Vault,
+            core: &Core,
+            id: Token,
+            user: String,
+            password: String,
+            automatic: bool,
+        ) -> bool;
+        fn finish_login(self: &mut Vault, core: &Core) -> bool;
+        fn cancel_remember(self: &mut Vault, id: Token);
+        fn edit_account(
+            self: &mut Vault,
+            id: u64,
+            user: String,
+            password: String,
+            automatic: bool,
+        ) -> bool;
+        fn delete_account(self: &mut Vault, id: u64) -> bool;
         fn app_version() -> &'static str;
         type Book;
         fn open_book(root: String) -> Box<Book>;

@@ -34,7 +34,8 @@ inline bool DialogCheck::eventFilter(QObject *obj, QEvent *event) {
                 std::fprintf(stderr, "Checking %s\n", qPrintable(dialog->windowTitle()));
                 check(dialog);
             });
-            QTimer::singleShot(2500, dialog, &QDialog::reject);
+            QTimer::singleShot(dialog->property("accountDialog").toBool() ? 15000 : 2500, dialog,
+                               &QDialog::reject);
         }
     }
     return false;
@@ -99,6 +100,70 @@ inline bool Window::check() {
         validArt(QString(65537, 'a')) || validArt("\x1b[31m") ||
         windowFlags().testFlag(Qt::FramelessWindowHint))
         return uiCheckFailed(__LINE__);
+    if (qEnvironmentVariable("QT_SCALE_FACTOR", "1") == "1") {
+        auto &access = desk.accounts;
+        bool checked = false;
+        dialogs.inspect = [&](QDialog *d) {
+            auto next = d->findChild<QLineEdit *>("newMaster");
+            auto repeat = d->findChild<QLineEdit *>("repeatMaster");
+            auto box = d->findChild<QDialogButtonBox *>();
+            if (!next || !repeat || !box || next->echoMode() != QLineEdit::NoEcho ||
+                repeat->echoMode() != QLineEdit::NoEcho) {
+                d->reject();
+                return;
+            }
+            next->setText("synthetic master");
+            repeat->setText("wrong");
+            box->button(QDialogButtonBox::Ok)->click();
+            checked = d->isVisible() && !access.vault->initialized();
+            repeat->setText("synthetic master");
+            box->button(QDialogButtonBox::Ok)->click();
+        };
+        if (!access.unlock(this) || !checked || !access.vault->initialized())
+            return uiCheckFailed(__LINE__);
+        access.setMinutes(1);
+        dialogs.inspect = [&](QDialog *d) {
+            auto list = d->findChild<QTreeWidget *>();
+            auto timer = access.findChild<QTimer *>("accountIdle");
+            checked = list && !list->topLevelItemCount() && timer && timer->isActive() &&
+                      timer->interval() == 60000;
+            if (checked)
+                timer->start(1);
+            else
+                d->reject();
+        };
+        access.manage(this);
+        access.setMinutes(0);
+        if (!checked || access.vault->unlocked())
+            return uiCheckFailed(__LINE__);
+        dialogs.inspect = [&](QDialog *d) {
+            auto input = d->findChild<QLineEdit *>("currentMaster");
+            auto reset = d->findChild<QPushButton *>("resetMaster");
+            auto yes = d->findChild<QPushButton *>("resetYes");
+            auto no = d->findChild<QPushButton *>("resetNo");
+            auto question = d->findChild<QLabel *>("resetQuestion");
+            if (!input || !reset || !yes || !no || !question || !reset->isVisible()) {
+                checked = false;
+                d->reject();
+                return;
+            }
+            input->setText("synthetic master");
+            reset->click();
+            checked = !input->isVisible() && question->isVisible() &&
+                      question->text() == "정말로 초기화하시겠습니까?" && yes->text() == "YES" &&
+                      no->text() == "NO" && no->isDefault() && !yes->autoDefault();
+            QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+            QApplication::sendEvent(d, &enter);
+            checked &= input->isVisible() && input->text().isEmpty() && access.vault->initialized();
+            reset->click();
+            no->click();
+            checked &= input->isVisible() && access.vault->initialized();
+            reset->click();
+            yes->click();
+        };
+        if (access.unlock(this) || !checked || access.vault->initialized())
+            return uiCheckFailed(__LINE__);
+    }
     bool noticesChecked = false;
     auto about = findChild<QAction *>("about");
     if (!about)
@@ -290,11 +355,13 @@ inline bool Window::check() {
         for (auto label : d->findChildren<QLabel *>())
             fields.append(label->text());
         auto editor = d->findChild<QKeySequenceEdit *>("copyShortcut");
+        auto lockMinutes = d->findChild<QSpinBox *>("lockMinutes");
         auto lines = d->findChild<QSpinBox *>("historyLines");
         auto archive = d->findChild<QSpinBox *>("archiveMiB");
         if (editor)
             editor->clear();
-        settingsShown = editor && dispatchCopyChord(editor, false) &&
+        settingsShown = lockMinutes && lockMinutes->value() == 0 && lockMinutes->maximum() == 1440 &&
+                        editor && dispatchCopyChord(editor, false) &&
                         editor->keySequence() == QKeySequence("Ctrl+Shift+C") && lines &&
                         lines->value() == 2048 && lines->maximum() == 8192 && archive &&
                         archive->value() == 4 && archive->maximum() == 16 &&
@@ -533,7 +600,20 @@ inline bool Window::check() {
         auto body = signIn.findChild<QPlainTextEdit *>("keyBody");
         auto eye = signIn.findChild<QToolButton *>("showKey");
         auto toggle = signIn.findChild<QPushButton *>("keyMode");
+        auto remember = signIn.findChild<QCheckBox *>("rememberLogin");
+        auto automatic = signIn.findChild<QCheckBox *>("autoLogin");
+        if (!remember || !automatic || remember->isChecked() || automatic->isEnabled())
+            return uiCheckFailed(__LINE__);
+        remember->click();
+        automatic->click();
+        if (!automatic->isChecked())
+            return uiCheckFailed(__LINE__);
         auto submit = signIn.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+        auto unlock = signIn.findChild<QPushButton *>("unlockAccounts");
+        if (!unlock)
+            return uiCheckFailed(__LINE__);
+        unlock->setProperty("available", true);
+        unlock->show();
         if (!user || !secret || !body || !eye || !toggle || submit->isEnabled() ||
             secret->echoMode() != QLineEdit::NoEcho || toggle->isChecked() || !body->isHidden() ||
             secret->accessibleName() != "비밀번호")
@@ -542,18 +622,38 @@ inline bool Window::check() {
         secret->setText("sample password");
         if (!submit->isEnabled())
             return uiCheckFailed(__LINE__);
+        auto settleLogin = [&] {
+            QGuiApplication::sync();
+            const int height = signIn.minimumHeight();
+            if (signIn.height() != height) {
+                QEventLoop loop;
+                connect(signIn.windowHandle(), &QWindow::heightChanged, &loop, [&](int value) {
+                    if (value == height)
+                        loop.quit();
+                });
+                QTimer::singleShot(1200, &loop, &QEventLoop::quit);
+                loop.exec();
+            }
+            std::fprintf(stderr,
+                         "Login size %d/%d, password (%d,%d), toggle (%d,%d), body y=%d, save=%d, "
+                         "auto=%d, submit=%d\n",
+                         signIn.height(), height, secret->x(), secret->y(), toggle->x(), toggle->y(),
+                         body->y(), remember->isVisible(), automatic->isVisible(), submit->isEnabled());
+        };
         signIn.show();
-        qApp->processEvents();
+        settleLogin();
         const int collapsed = signIn.height();
         const auto passwordPos = secret->pos();
         toggle->click();
-        qApp->processEvents();
-        if (user->text() != "demo" || !secret->text().isEmpty() || submit->isEnabled() ||
-            !body->isVisible() || eye->isChecked() || eye->isEnabled() ||
-            secret->accessibleName() != "키 암호" || toggle->text() != "SSH 키" ||
+        settleLogin();
+        if (unlock->isVisible() || remember->isChecked() || automatic->isChecked() ||
+            remember->isVisible() || automatic->isVisible() || user->text() != "demo" ||
+            !secret->text().isEmpty() || submit->isEnabled() || !body->isVisible() || eye->isChecked() ||
+            eye->isEnabled() || secret->accessibleName() != "키 암호" || toggle->text() != "SSH 키" ||
             secret->pos() != passwordPos || toggle->x() >= secret->x() || body->y() <= toggle->y() ||
-            signIn.height() <= collapsed)
+            signIn.height() <= collapsed) {
             return uiCheckFailed(__LINE__);
+        }
         secret->setText("sample passphrase");
         signIn.chooseFile("/sample/한글 key");
         if (!body->placeholderText().endsWith("한글 key") || !submit->isEnabled() || eye->isEnabled() ||
@@ -595,10 +695,11 @@ inline bool Window::check() {
         eye->click();
         secret->setText("another passphrase");
         toggle->click();
-        qApp->processEvents();
+        settleLogin();
         if (!secret->text().isEmpty() || !body->toPlainText().isEmpty() || !submit->isEnabled() ||
-            eye->isChecked() || body->isVisible() || signIn.height() != collapsed)
+            eye->isChecked() || body->isVisible() || signIn.height() != collapsed) {
             return uiCheckFailed(__LINE__);
+        }
         toggle->click();
         if (submit->isEnabled() || user->text() != "demo")
             return uiCheckFailed(__LINE__);

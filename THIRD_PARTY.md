@@ -8,6 +8,8 @@ Rusty Plumber의 [GPL-3.0-only 원문](LICENSE)과 아래 구성 요소의 고�
 
 SSH 개인 키 해석과 인증은 [russh 0.66.1](https://github.com/warp-tech/russh)과 그 의존성을 이용한다. 접속 이력과 즐겨찾기는 [rusqlite](https://github.com/rusqlite/rusqlite)의 bundled 기능으로 [SQLite](https://sqlite.org/copyright.html)를 포함한다.
 
+저장 계정 암호화에는 RustCrypto의 [argon2 0.6.0](https://github.com/RustCrypto/password-hashes/tree/master/argon2), [aes-gcm 0.11.1](https://github.com/RustCrypto/AEADs/tree/master/aes-gcm), 운영체제 난수에는 [getrandom 0.4.4](https://github.com/rust-random/getrandom)을 사용한다. 세 패키지의 라이선스는 MIT 또는 Apache-2.0이며 원문과 출처는 위 Cargo 의존성 고지에 포함한다.
+
 ## Qt
 
 개발판은 Qt 6의 Core, Gui, Widgets, Concurrent, OpenGL, OpenGLWidgets를 동적으로 연결한다. [Qt 라이선스 안내](https://doc.qt.io/qt-6/licensing.html), [Qt 소스](https://download.qt.io/archive/qt/)와 [LGPL 3.0 원문](assets/licenses/LGPL-3.0-only.txt)을 참고한다. 실제 배포할 Qt 라이브러리와 플러그인에 맞춰 고지와 소스 제공 범위를 검토한다.

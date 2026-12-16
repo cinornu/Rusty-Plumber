@@ -47,6 +47,7 @@ struct Progress {
     pending: Option<Reply>,
     peer: Option<std::net::IpAddr>,
     account: Zeroizing<String>,
+    fingerprint: String,
 }
 pub struct Link {
     pub remote: crate::files::Remote,
@@ -75,6 +76,7 @@ impl Link {
                 pending: None,
                 peer: None,
                 account: Default::default(),
+                fingerprint: String::new(),
             }),
             screen: Mutex::new(Screen::new(size, tx)),
         }
@@ -83,6 +85,9 @@ impl Link {
         if self.status.lock().unwrap().peer.replace(ip) != Some(ip) {
             ffi::wake();
         }
+    }
+    pub fn verified_key(&self, fingerprint: String) {
+        self.status.lock().unwrap().fingerprint = fingerprint;
     }
     pub fn authenticated(&self, account: Zeroizing<String>) {
         self.status.lock().unwrap().account = account;
@@ -196,6 +201,12 @@ impl Core {
             .peer
             .map(|ip| ip.to_string())
             .unwrap_or_default()
+    }
+    pub(crate) fn verified_target(&self, id: Token) -> Option<(&str, u16, String)> {
+        let p = self.link.status.lock().unwrap();
+        let (host, port) = self.endpoint.as_ref()?;
+        (p.state.id == id && p.state.phase == Phase::Login && !p.fingerprint.is_empty())
+            .then(|| (host.as_str(), *port, p.fingerprint.clone()))
     }
     pub fn account(&self) -> String {
         self.link.status.lock().unwrap().account.to_string()

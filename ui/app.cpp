@@ -23,6 +23,7 @@ struct Workspace {
     QJsonObject config;
     rust::Box<Book> book;
     Languages &languages;
+    Accounts &accounts;
     quint64 settings = 1;
 };
 
@@ -633,12 +634,12 @@ class Window final : public QMainWindow {
             for (auto p : pages) {
                 auto s = p->core->state();
                 if (!p->prompt && (s.phase == Phase::HostKey || s.phase == Phase::Login)) {
-                    QTimer::singleShot(0, p, [p] {
+                    QTimer::singleShot(0, p, [p, &accounts = desk.accounts] {
                         if (p->prompt || QApplication::activeModalWidget())
                             return;
                         auto s = p->core->state();
                         if (s.phase == Phase::HostKey || s.phase == Phase::Login)
-                            p->authenticate(s);
+                            p->authenticate(s, accounts);
                     });
                     break;
                 }
@@ -697,6 +698,7 @@ class Window final : public QMainWindow {
                           current() ? current()->term->renderer : QString(),
                           current() ? current()->term->gpuDevice() : QString())) {
                 desk.languages.select(desk.config["language"].toString());
+                desk.accounts.setMinutes(desk.config["lock_minutes"].toInt());
                 ++desk.settings;
                 wake();
             }
@@ -704,6 +706,20 @@ class Window final : public QMainWindow {
         prefs->setObjectName("preferences");
         ui = buildLayout(*this, captions,
                          {add, reconnect, stop, save, search, previous, favorite, prefs});
+        auto security = captions.bind(menuBar()->addMenu(QString()),
+                                      QT_TRANSLATE_NOOP("UiText", "Security"), "title");
+        auto manage =
+            captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Saved accounts"));
+        auto lock =
+            captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Lock now"));
+        connect(security, &QMenu::aboutToShow, this, [this, lock] {
+            lock->setEnabled(desk.accounts.vault->unlocked());
+        });
+        connect(manage, &QAction::triggered, this, [this] {
+            desk.accounts.manage(this);
+            wake();
+        });
+        connect(lock, &QAction::triggered, this, [this] { desk.accounts.lock(); });
         auto welcome = new QWidget;
         auto intro = new QVBoxLayout(welcome);
         prompt = new QLabel;
@@ -975,7 +991,8 @@ int32_t run_ui(bool test, bool safe) {
     if (safe)
         cfg["gpu"] = false;
     languages.select(cfg["language"].toString());
-    Workspace desk{root, cfg, open_book(rs(root)), languages};
+    Accounts accounts(root, cfg["lock_minutes"].toInt());
+    Workspace desk{root, cfg, open_book(rs(root)), languages, accounts};
     if (test) {
         Window window(desk);
         window.show();
