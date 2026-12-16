@@ -256,6 +256,10 @@
         <translation>설정</translation>
     </message>
     <message>
+        <source>Delete saved workspace</source>
+        <translation>저장된 작업 공간 삭제</translation>
+    </message>
+    <message>
         <source>Security</source>
         <translation>보안</translation>
     </message>
@@ -298,6 +302,14 @@
     <message>
         <source>Discard unsaved output and close this window?</source>
         <translation>저장하지 않은 기록을 버리고 창을 닫을까요?</translation>
+    </message>
+    <message>
+        <source>Exit all windows</source>
+        <translation>모든 창 종료</translation>
+    </message>
+    <message>
+        <source>Close all windows and discard unsaved output? Sessions: %1</source>
+        <translation>모든 창을 닫고 저장하지 않은 출력을 버릴까요? 세션 %1개</translation>
     </message>
     <message>
         <source>Cannot load settings</source>
@@ -430,6 +442,10 @@
     <message>
         <source>The host and port are stored with this key, separately from history.</source>
         <translation>서버 관리자에게 키 변경 여부를 확인하세요. 정상적인 교체가 확인되면 보안 → 호스트 키 관리에서 이전 지문을 삭제하고 다시 연결하세요.</translation>
+    </message>
+    <message>
+        <source>Disconnected (restored)</source>
+        <translation>연결 끊김 (복원됨)</translation>
     </message>
     <message>
         <source>Verify the change with the server administrator. For a confirmed replacement, delete the old fingerprint under Security → Host keys and reconnect.</source>
@@ -860,6 +876,26 @@
         <translation>성공한 접속 기록 저장</translation>
     </message>
     <message>
+        <source>After a crash only</source>
+        <translation>비정상 종료 후에만</translation>
+    </message>
+    <message>
+        <source>Ask on startup</source>
+        <translation>시작할 때 확인</translation>
+    </message>
+    <message>
+        <source>Restore on startup</source>
+        <translation>시작할 때 자동 복원</translation>
+    </message>
+    <message>
+        <source>Requires connection history. Stores addresses and layout without passwords or output.</source>
+        <translation>접속 기록 저장을 켜야 합니다. 주소와 배치만 저장하며 비밀번호와 출력은 제외합니다.</translation>
+    </message>
+    <message>
+        <source>Workspace recovery</source>
+        <translation>작업 공간 복구</translation>
+    </message>
+    <message>
         <source>Welcome screen</source>
         <translation>빈 세션 화면</translation>
     </message>
@@ -922,6 +958,10 @@
     <message>
         <source>Older output may be discarded in open sessions. Continue?</source>
         <translation>열려 있는 세션의 오래된 출력이 지워질 수 있습니다. 계속할까요?</translation>
+    </message>
+    <message>
+        <source>Disabling recovery or connection history deletes both saved layouts. Continue?</source>
+        <translation>작업 공간 복구 또는 접속 기록 저장을 끄면 저장된 배치 두 개가 모두 삭제됩니다. 계속할까요?</translation>
     </message>
     <message>
         <source>Cannot save settings</source>
@@ -1382,6 +1422,64 @@ Received: %2</source>
     <message>
         <source>SHA-256 fingerprint</source>
         <translation>호스트와 포트는 접속 기록과 별도로 이 키와 함께 저장됩니다.</translation>
+    </message>
+    <message>
+        <source>Workspace saved %1</source>
+        <translation>작업 공간 저장 %1</translation>
+    </message>
+    <message>
+        <source>Save failed. Layout changes may be lost.</source>
+        <translation>저장 실패. 배치 변경 사항이 유실될 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>No successful save.</source>
+        <translation>저장에 성공한 기록이 없습니다.</translation>
+    </message>
+    <message>
+        <source>The latest layout is unreadable. Restore the previous copy?</source>
+        <translation>최신 배치를 읽을 수 없습니다. 직전 복구본으로 복원할까요?</translation>
+    </message>
+    <message>
+        <source>Restore your saved workspace?</source>
+        <translation>저장된 작업 공간을 복원할까요?</translation>
+    </message>
+    <message>
+        <source>The last run ended unexpectedly. Restore the workspace?</source>
+        <translation>이전 실행이 비정상 종료되었습니다. 작업 공간을 복원할까요?</translation>
+    </message>
+    <message>
+        <source>%1 · %2 windows · %3 tabs
+Tabs open disconnected. Choose Later to keep this copy without saving this run.</source>
+        <translation>%1 · 창 %2개 · 탭 %3개
+탭은 연결 끊김 상태로 열립니다. 나중에 결정을 선택하면 기존 복구본을 유지하고 이번 실행에서는 저장하지 않습니다.</translation>
+    </message>
+    <message>
+        <source>Restore</source>
+        <translation>복구</translation>
+    </message>
+    <message>
+        <source>Later</source>
+        <translation>나중에 결정</translation>
+    </message>
+    <message>
+        <source>Recovery deferred. Saving paused.</source>
+        <translation>복구 보류 중. 저장을 일시 중지했습니다.</translation>
+    </message>
+    <message>
+        <source>Recovery unavailable. Check the files or another running instance.</source>
+        <translation>복구할 수 없습니다. 복구 파일이나 다른 실행 중인 앱을 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Delete both layout copies and pause recovery until restart? Open sessions will remain.</source>
+        <translation>복구본 두 개를 모두 삭제하고 다시 시작할 때까지 저장을 중지할까요? 열린 세션은 유지됩니다.</translation>
+    </message>
+    <message>
+        <source>Workspace deleted. Saving paused.</source>
+        <translation>작업 공간을 삭제하고 저장을 일시 중지했습니다.</translation>
+    </message>
+    <message>
+        <source>Could not delete the saved workspace.</source>
+        <translation>저장된 작업 공간을 삭제할 수 없습니다.</translation>
     </message>
 </context>
 </TS>

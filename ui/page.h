@@ -38,6 +38,7 @@ class Page final : public QWidget {
     QString host, label = UiText::tr("Idle"), notice;
     int port;
     bool saving = false;
+    bool recoverable;
     Token recorded{};
     Captions captions;
     QString closedTime;
@@ -73,7 +74,7 @@ class Page final : public QWidget {
         return endpointText(ip, port);
     }
     Page(const QString &root, QString h, int p, const QJsonObject &cfg)
-        : core(new_core(rs(root))), host(h), port(p) {
+        : core(new_core(rs(root))), host(h), port(p), recoverable(cfg["record_history"].toBool(true)) {
         auto layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         term = new Terminal(*core);
@@ -274,7 +275,8 @@ class Page final : public QWidget {
 
             break;
         case Phase::Closed:
-            label = UiText::tr("Disconnected ") + closedTime;
+            label = term->id.session && !term->id.attempt ? UiText::tr("Disconnected (restored)")
+                                                          : UiText::tr("Disconnected ") + closedTime;
             break;
         }
         if (inspection)

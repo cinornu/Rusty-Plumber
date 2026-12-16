@@ -3,6 +3,8 @@ mod book;
 mod files;
 mod monitor;
 use book::{Book, open_book};
+mod recovery;
+use recovery::{Recovery, open_recovery};
 mod session;
 mod settings;
 mod ssh;
@@ -209,6 +211,7 @@ mod ffi {
         ) -> bool;
         fn screen_changed(self: &Core) -> bool;
         fn new_core(root: String) -> Box<Core>;
+        fn restore_tab(self: &mut Core, host: String, port: u16) -> bool;
         fn start(self: &mut Core, host: String, port: u16, again: bool, stamp: String) -> bool;
         fn state(self: &Core) -> State;
         fn peer_ip(self: &Core) -> String;
@@ -236,6 +239,11 @@ mod ffi {
         fn previous(self: &Core) -> String;
         fn save(self: &Core, path: String) -> bool;
         fn save_result(self: &Core) -> String;
+        type Recovery;
+        fn open_recovery(root: String) -> Result<Box<Recovery>>;
+        fn read_workspace(self: &Recovery) -> Result<String>;
+        fn save_workspace(self: &mut Recovery, data: String, clean: bool) -> Result<i64>;
+        fn clear_workspace(self: &mut Recovery) -> Result<()>;
         fn load_settings(root: String) -> Result<String>;
         fn store_settings(root: String, data: String) -> Result<()>;
         fn default_fps() -> u32;

@@ -173,6 +173,10 @@ fn shared_runtime() -> Arc<Runtime> {
         rt
     })
 }
+fn next_session() -> u64 {
+    static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 pub fn new_core(root: String) -> Box<Core> {
     let size = Size(80, 24);
     Box::new(Core {
@@ -214,6 +218,16 @@ impl Core {
     pub fn account(&self) -> String {
         self.link.status.lock().unwrap().account.to_string()
     }
+    pub fn restore_tab(&mut self, host: String, port: u16) -> bool {
+        if self.state().phase != Phase::Idle || !crate::trust::valid_target(&host, port) {
+            return false;
+        }
+        self.endpoint = Some((host, port));
+        let mut status = self.link.status.lock().unwrap();
+        status.state.id.session = next_session();
+        status.state.phase = Phase::Closed;
+        true
+    }
     pub fn start(&mut self, host: String, port: u16, again: bool, stamp: String) -> bool {
         self.launch(Russh, host, port, again, stamp)
     }
@@ -241,10 +255,7 @@ impl Core {
             }
         } else {
             Token {
-                session: {
-                    static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                    IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                },
+                session: next_session(),
                 attempt: 1,
             }
         };
@@ -263,7 +274,7 @@ impl Core {
         self.tx = tx;
         link.publish(Phase::Connecting, String::new(), None);
         let keys = self.root.join("hosts");
-        if again {
+        if again && state.id.attempt != 0 {
             let label = if host.contains(':') {
                 format!("[{host}]")
             } else {

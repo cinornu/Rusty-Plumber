@@ -15,6 +15,7 @@ struct Settings {
     font: String,
     fallback_font: String,
     record_history: bool,
+    workspace_mode: u8,
     history_lines: u32,
     archive_mib: u32,
     lock_minutes: u32,
@@ -36,6 +37,7 @@ impl Default for Settings {
             font: "D2Coding".into(),
             fallback_font: String::new(),
             record_history: true,
+            workspace_mode: 0,
             history_lines: 2048,
             archive_mib: 4,
             lock_minutes: 0,
@@ -53,6 +55,7 @@ impl Settings {
         if self.schema != 1
             || !(2048..=8192).contains(&self.history_lines)
             || !(4..=16).contains(&self.archive_mib)
+            || self.workspace_mode > 3
             || self.lock_minutes > 1440
             || self.welcome_art.len() > 65536
             || self
@@ -102,6 +105,10 @@ fn defaults_and_roundtrip() {
     assert!(old.fallback_font.is_empty());
     assert_eq!(old.lock_minutes, 0);
     assert!(old.record_history);
+    assert_eq!(old.workspace_mode, 0);
+    s.workspace_mode = 4;
+    assert!(s.validate().is_err());
+    s.workspace_mode = 3;
     s.record_history = false;
     assert_eq!((old.history_lines, old.archive_mib), (2048, 4));
     s.history_lines = 8193;

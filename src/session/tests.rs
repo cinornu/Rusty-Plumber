@@ -198,7 +198,15 @@ fn local_ssh() {
         .prepare_master(String::new(), "synthetic master".into())
         .unwrap();
     assert!(job.derive_master() && vault.apply_master(job));
-    let reject = begin(&mut core, false);
+    assert!(core.restore_tab("127.0.0.1".into(), port));
+    let restored = core.state();
+    assert_eq!(restored.phase, Phase::Closed);
+    assert!(core.task.is_none() && core.account().is_empty() && !restored.reached_shell);
+    assert!(!core.input(restored.id, b"stale".to_vec()));
+    assert!(!core.start("other.example".into(), port, true, "test".into()));
+    let reject = begin(&mut core, true);
+    assert_eq!(reject.session, restored.id.session);
+    assert_eq!(reject.attempt, 1);
     reach(&core, Phase::HostKey);
     assert_eq!(core.peer_ip(), "127.0.0.1");
     assert!(core.account().is_empty());

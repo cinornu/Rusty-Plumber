@@ -1340,6 +1340,120 @@ inline bool Window::check() {
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     if (detach(0, position) != this || !floating || !closeWithEnter(Qt::Key_Enter))
         return uiCheckFailed(__LINE__);
+    if (QGuiApplication::platformName() == "offscreen") {
+        QTemporaryDir sandbox;
+        if (!sandbox.isValid() || config["workspace_mode"].toInt() != 0)
+            return uiCheckFailed(__LINE__);
+        auto cfg = config;
+        cfg["workspace_mode"] = 3;
+        cfg["record_history"] = true;
+        auto make = [&]() -> Workspace {
+            return {sandbox.path(), cfg, open_book(rs(sandbox.path())), desk.languages, desk.accounts};
+        };
+        auto yes = [](QDialog *dialog) {
+            auto box = qobject_cast<QMessageBox *>(dialog);
+            if (box && box->button(QMessageBox::Yes))
+                box->button(QMessageBox::Yes)->click();
+            else
+                dialog->reject();
+        };
+        {
+            auto session = make();
+            Window main(session);
+            main.show();
+            auto a = new Page(session.root, "alpha.example", 22, cfg);
+            auto b = new Page(session.root, "beta.example", 2222, cfg);
+            a->tabColor = QColor("#abbb11");
+            main.adopt(a);
+            main.adopt(b);
+            main.splitPage(b, a, Qt::Vertical);
+            auto hidden = new Page(session.root, "private.example", 22, cfg);
+            hidden->recoverable = false;
+            main.adopt(hidden);
+            main.adopt(new Page(session.root, "third.example", 22, cfg));
+            auto detached = main.detach(3, position);
+            main.focusPage(b);
+            main.ui.book->setCurrentIndex(1);
+            session.initialize();
+            session.finishWrite();
+            if (!session.lastSaved || session.written.contains("private.example") || !detached)
+                return uiCheckFailed(__LINE__);
+            session.checkpoint(false);
+            if (session.pending)
+                return uiCheckFailed(__LINE__);
+            dialogs.inspect = yes;
+            if (!main.close() || detached->isVisible() || !session.quitting)
+                return uiCheckFailed(__LINE__);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
+        {
+            auto session = make();
+            Window main(session);
+            session.initialize();
+            session.finishWrite();
+            if (session.opened.size() != 2 || main.pages.size() != 2 ||
+                main.ui.book->currentIndex() != 1 || main.current() != main.pages[1] ||
+                main.current()->port != 2222 || main.current()->label != "연결 끊김 (복원됨)" ||
+                main.pages[0]->tabColor != QColor("#abbb11") || !main.current()->group() ||
+                main.current()->group()->orientation() != Qt::Vertical ||
+                main.current()->group()->widget(0) != main.current() ||
+                main.current()->core->state().phase != Phase::Closed ||
+                main.current()->term->phase != Phase::Closed ||
+                main.current()->core->state().reached_shell || !main.current()->core->account().empty())
+                return uiCheckFailed(__LINE__);
+            auto detached = session.opened.last();
+            if (!detached->floating || detached->origin != &main ||
+                detached->current()->host != "third.example")
+                return uiCheckFailed(__LINE__);
+            dialogs.inspect = yes;
+            if (!detached->close() || session.quitting || !main.isVisible())
+                return uiCheckFailed(__LINE__);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            session.finishWrite();
+            if (session.written.contains("third.example"))
+                return uiCheckFailed(__LINE__);
+        }
+        {
+            auto session = make();
+            Window main(session);
+            dialogs.inspect = [](QDialog *d) { d->reject(); };
+            session.initialize();
+            if (!session.paused || !main.pages.isEmpty() || !session.store)
+                return uiCheckFailed(__LINE__);
+            auto original = qs((*session.store)->read_workspace());
+            session.checkpoint(true);
+            if (!original.contains("alpha.example") ||
+                original != qs((*session.store)->read_workspace()))
+                return uiCheckFailed(__LINE__);
+        }
+        {
+            auto session = make();
+            Window main(session);
+            dialogs.inspect = [](QDialog *d) {
+                for (auto button : d->findChildren<QPushButton *>())
+                    if (button->text() == "복구") {
+                        button->click();
+                        return;
+                    }
+                d->reject();
+            };
+            session.initialize();
+            session.finishWrite();
+            if (session.paused || main.pages.size() != 2 || session.opened.size() != 1)
+                return uiCheckFailed(__LINE__);
+            session.config["record_history"] = false;
+            session.reconfigure(true);
+            if (session.store || main.current()->recoverable ||
+                QFile::exists(session.root + "/data/recovery/current.json") ||
+                QFile::exists(session.root + "/data/recovery/previous.json"))
+                return uiCheckFailed(__LINE__);
+        }
+        if (!QGuiApplication::primaryScreen()->availableGeometry().contains(
+                visibleRect({90000, 90000, 800, 600})))
+            return uiCheckFailed(__LINE__);
+        std::puts("PASS workspace history privacy, normal exit, detached close, crash choices and split "
+                  "restoration");
+    }
     std::puts(
         "PASS tab wheel, fallback font, clipboard, Pretendard, sign-in modes, licenses, file drag, "
         "split panes, focus, merged "

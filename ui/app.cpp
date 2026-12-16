@@ -3,6 +3,7 @@
 #include "theme.h"
 #include "search.h"
 #include "hostkeys.h"
+#include "workspace.h"
 #include <mutex>
 #include <cstdio>
 
@@ -19,15 +20,6 @@ void wake() {
             QCoreApplication::postEvent(window, new QEvent(activity));
         }
 }
-struct Workspace {
-    QString root;
-    QJsonObject config;
-    rust::Box<Book> book;
-    Languages &languages;
-    Accounts &accounts;
-    quint64 settings = 1;
-};
-
 struct ExitSummary {
     int active = 0;
     int transfers = 0;
@@ -57,6 +49,7 @@ struct ExitSummary {
 };
 
 class Window final : public QMainWindow {
+    friend struct Workspace;
     Workspace &desk;
     quint64 seen = 0, settings = 0;
     FrameGate frames;
@@ -101,7 +94,7 @@ class Window final : public QMainWindow {
     QPointer<Window> origin;
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
-    QLabel *stats, *status, *prompt;
+    QLabel *stats, *status, *prompt, *recoveryStatus;
     QScrollArea *artView;
     Page *current() const { return pages.value(ui.tabs->currentIndex()); }
     QAction *action(const char *text, Tool icon, std::function<void()> handler) {
@@ -149,6 +142,7 @@ class Window final : public QMainWindow {
         if (value)
             mainGeometry = saveGeometry();
         floating = value;
+        desk.changed();
         ui.tools->setVisible(!value);
         menuBar()->setVisible(!value);
         ui.left->setVisible(!value);
@@ -352,6 +346,7 @@ class Window final : public QMainWindow {
         if (!group) {
             group = new QSplitter(direction);
             group->setObjectName("panes");
+            connect(group, &QSplitter::splitterMoved, this, [this] { desk.changed(); });
             group->setHandleWidth(1);
             group->setChildrenCollapsible(false);
             ui.pages->addWidget(group);
@@ -453,6 +448,7 @@ class Window final : public QMainWindow {
             if (!valid())
                 return;
             page->tabColor = color;
+            desk.changed();
             const int index = pages.indexOf(page);
             ui.tabs->setTabData(index, color);
             ui.tabs->update(ui.tabs->tabRect(index));
@@ -464,6 +460,7 @@ class Window final : public QMainWindow {
         });
     }
     void selectPage() {
+        desk.changed();
         auto p = current();
         QScopedValueRollback<bool> guardFocus(switching, true);
         for (auto other : pages) {
@@ -684,6 +681,7 @@ class Window final : public QMainWindow {
             auto p = pages.at(i);
             auto old = p->notice;
             if (p->sync(*desk.book, recordHistory)) {
+                desk.changed();
                 if (p == current() &&
                     (p->term->phase == Phase::Online || p->term->phase == Phase::Closed))
                     p->term->setFocus();
@@ -761,18 +759,25 @@ class Window final : public QMainWindow {
                 ui.book->setCurrentIndex(1);
         });
         auto prefs = action(QT_TRANSLATE_NOOP("UiText", "Settings"), Tool::Settings, [this] {
+            const bool wasEnabled = desk.enabled();
             if (configure(this, desk.root, desk.config,
                           current() ? current()->term->renderer : QString(),
                           current() ? current()->term->gpuDevice() : QString())) {
                 desk.languages.select(desk.config["language"].toString());
                 desk.accounts.setMinutes(desk.config["lock_minutes"].toInt());
                 ++desk.settings;
+                desk.reconfigure(wasEnabled);
                 wake();
             }
         });
         prefs->setObjectName("preferences");
         ui = buildLayout(*this, captions,
                          {add, reconnect, stop, save, search, previous, favorite, prefs});
+        auto sessionMenu = menuBar()->actions().first()->menu();
+        sessionMenu->addSeparator();
+        auto discard = captions.bind(sessionMenu->addAction(QString()),
+                                     QT_TRANSLATE_NOOP("UiText", "Delete saved workspace"));
+        connect(discard, &QAction::triggered, this, [this] { desk.discard(this); });
         auto security = captions.bind(menuBar()->addMenu(QString()),
                                       QT_TRANSLATE_NOOP("UiText", "Security"), "title");
         auto keys =
@@ -851,7 +856,14 @@ class Window final : public QMainWindow {
         status->setObjectName("endpoint");
         stats = new QLabel;
         stats->setObjectName("systemStats");
+        recoveryStatus = new QLabel;
+        recoveryStatus->setTextFormat(Qt::PlainText);
+        recoveryStatus->hide();
+        statusBar()->addPermanentWidget(recoveryStatus);
         statusBar()->addPermanentWidget(stats);
+        for (auto split : {ui.outer, ui.left})
+            connect(split, &QSplitter::splitterMoved, this, [this] { desk.changed(); });
+        connect(ui.book, &QTabWidget::currentChanged, this, [this] { desk.changed(); });
         statusBar()->addPermanentWidget(status);
         auto help =
             captions.bind(menuBar()->addMenu(QString()), QT_TRANSLATE_NOOP("UiText", "Help"), "title");
@@ -903,8 +915,10 @@ class Window final : public QMainWindow {
         sync();
         std::lock_guard guard(wakeLock);
         windows.insert(this);
+        desk.opened.append(this);
     }
     ~Window() override {
+        desk.opened.removeOne(this);
         {
             std::lock_guard guard(wakeLock);
             windows.remove(this);
@@ -941,33 +955,58 @@ class Window final : public QMainWindow {
         if (SessionTabs::source(event) != ui.tabs)
             ui.tabs->receive(event);
     }
+    bool allowClose(const QList<Window *> &targets, bool all) {
+        ExitSummary summary;
+        int count = 0;
+        Page *only = nullptr;
+        for (auto window : targets) {
+            if (window->ui.tabs->dragging)
+                return false;
+            for (auto p : window->pages) {
+                if (p->saving) {
+                    statusBar()->showMessage(
+                        UiText::tr("Wait for the log to finish saving before closing."), 12000);
+                    return false;
+                }
+                only = p;
+                ++count;
+                summary.count(p->core->state().phase, p->files->transferring);
+            }
+        }
+        if (!count)
+            return true;
+        QMessageBox dialog(
+            QMessageBox::Question, all ? UiText::tr("Exit all windows") : UiText::tr("Close window"),
+            all ? UiText::tr("Close all windows and discard unsaved output? Sessions: %1").arg(count)
+            : count == 1 ? closeQuestion(only)
+                         : summary.question(),
+            QMessageBox::Yes | QMessageBox::No, this);
+        dialog.setDefaultButton(QMessageBox::No);
+        if (summary.transfers)
+            dialog.setInformativeText(
+                UiText::tr("File transfers that will stop: %1").arg(summary.transfers));
+        return dialog.exec() == QMessageBox::Yes;
+    }
     void closeEvent(QCloseEvent *e) override {
-        if (ui.tabs->dragging) {
+        if (desk.quitting) {
+            e->accept();
+            return;
+        }
+        const bool all = !floating && desk.opened.size() > 1;
+        const auto targets = all ? desk.opened : QList<Window *>{this};
+        if (!allowClose(targets, all)) {
             e->ignore();
             return;
         }
-        ExitSummary summary;
-        for (auto p : pages) {
-            if (p->saving) {
-                e->ignore();
-                output(p, UiText::tr("Wait for the log to finish saving before closing."));
-                return;
-            }
-            summary.count(p->core->state().phase, p->files->transferring);
-        }
-        if (!pages.isEmpty()) {
-            QMessageBox dialog(QMessageBox::Question, UiText::tr("Close window"),
-                               pages.size() == 1 ? closeQuestion(pages.first()) : summary.question(),
-                               QMessageBox::Yes | QMessageBox::No, this);
-            dialog.setDefaultButton(QMessageBox::No);
-            if (summary.transfers)
-                dialog.setInformativeText(
-                    UiText::tr("File transfers that will stop: %1").arg(summary.transfers));
-            if (dialog.exec() != QMessageBox::Yes) {
-                e->ignore();
-                return;
-            }
-        }
+        if (floating)
+            desk.opened.removeOne(this);
+        desk.quitting = !floating || desk.opened.isEmpty();
+        if (!desk.quitting)
+            desk.changed();
+        desk.checkpoint(desk.quitting);
+        for (auto other : targets)
+            if (other != this)
+                other->close();
         e->accept();
     }
     bool check();
@@ -984,6 +1023,7 @@ inline bool dispatchCopyChord(QWidget *focus, bool repeat) {
         editor->setKeySequence(QKeySequence("Ctrl+Shift+C"));
     return true;
 }
+#include "recovery.h"
 #include "checks.h"
 #ifdef Q_OS_WIN
 class WindowsCopyInput final : public QAbstractNativeEventFilter {
@@ -1075,7 +1115,15 @@ int32_t run_ui(bool test, bool safe) {
     }
     auto window = new Window(desk);
     window->setAttribute(Qt::WA_DeleteOnClose);
+    desk.initialize();
     window->show();
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&] {
+        if (!desk.quitting) {
+            desk.quitting = true;
+            desk.checkpoint(true);
+        }
+        desk.finishWrite();
+    });
     auto code = app.exec();
     QList<Window *> remaining;
     for (auto w : QApplication::topLevelWidgets())

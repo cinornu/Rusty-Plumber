@@ -261,6 +261,16 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     recordHistory.setObjectName("recordHistory");
     recordHistory.setChecked(cfg["record_history"].toBool(true));
     form.addRow(&recordHistory);
+    QComboBox workspaceMode;
+    workspaceMode.setObjectName("workspaceMode");
+    workspaceMode.addItems({UiText::tr("Off"), UiText::tr("After a crash only"),
+                            UiText::tr("Ask on startup"), UiText::tr("Restore on startup")});
+    workspaceMode.setCurrentIndex(cfg["workspace_mode"].toInt());
+    workspaceMode.setEnabled(recordHistory.isChecked());
+    QObject::connect(&recordHistory, &QCheckBox::toggled, &workspaceMode, &QWidget::setEnabled);
+    workspaceMode.setToolTip(UiText::tr(
+        "Requires connection history. Stores addresses and layout without passwords or output."));
+    form.addRow(UiText::tr("Workspace recovery"), &workspaceMode);
     QString art = cfg["welcome_art"].toString();
     QPushButton editArt(UiText::tr("ASCII art"));
     editArt.setObjectName("editArt");
@@ -342,12 +352,21 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["archive_mib"] = archive.value();
             next["lock_minutes"] = lockMinutes.value();
             next["record_history"] = recordHistory.isChecked();
+            next["workspace_mode"] = workspaceMode.currentIndex();
             next["welcome_art"] = art;
             next["size"] = size.value();
             next["right"] = right.currentIndex();
             next["copy"] = c.toString(QKeySequence::PortableText);
             next["paste"] = v.toString(QKeySequence::PortableText);
         }
+        if (cfg["workspace_mode"].toInt() && cfg["record_history"].toBool(true) &&
+            (!next["workspace_mode"].toInt() || !next["record_history"].toBool(true)) &&
+            QMessageBox::question(
+                &d, UiText::tr("Workspace recovery"),
+                UiText::tr(
+                    "Disabling recovery or connection history deletes both saved layouts. Continue?"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            continue;
         next["complete"] = true;
         try {
             store_settings(rs(root), rs(QString::fromUtf8(QJsonDocument(next).toJson())));
