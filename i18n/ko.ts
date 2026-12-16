@@ -168,6 +168,34 @@
         <translation>접속 기록 DB 오류 · 폴더 권한과 파일을 확인하세요.</translation>
     </message>
     <message>
+        <source>New favorite</source>
+        <translation>새 즐겨찾기</translation>
+    </message>
+    <message>
+        <source>Edit alias</source>
+        <translation>별칭 편집</translation>
+    </message>
+    <message>
+        <source>Alias</source>
+        <translation>별칭</translation>
+    </message>
+    <message>
+        <source>Aliases are stored in plain text. Do not enter credentials.</source>
+        <translation>별칭은 평문으로 저장됩니다. 계정명이나 비밀번호를 입력하지 마세요.</translation>
+    </message>
+    <message>
+        <source>Check the host and alias, then try again.</source>
+        <translation>호스트와 별칭을 확인하고 다시 시도하세요.</translation>
+    </message>
+    <message>
+        <source>Clear connection history</source>
+        <translation>접속 기록 전체 지우기</translation>
+    </message>
+    <message>
+        <source>Clear all connection history? Only favorites will keep their aliases. Saved accounts and host keys will remain.</source>
+        <translation>접속 기록을 모두 지울까요? 즐겨찾기와 그 별칭, 저장 계정, 호스트 키는 유지됩니다.</translation>
+    </message>
+    <message>
         <source>Remove from favorites</source>
         <translation>즐겨찾기 해제</translation>
     </message>
@@ -826,6 +854,10 @@
     <message>
         <source>Lock saved accounts after (minutes)</source>
         <translation>유휴 시 저장 계정 자동 잠금 (분)</translation>
+    </message>
+    <message>
+        <source>Record successful connections</source>
+        <translation>성공한 접속 기록 저장</translation>
     </message>
     <message>
         <source>Welcome screen</source>

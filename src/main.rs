@@ -41,6 +41,7 @@ mod ffi {
     struct Site {
         host: String,
         port: u16,
+        alias: String,
         favorite: bool,
         seen: i64,
     }
@@ -56,6 +57,8 @@ mod ffi {
         Favorite,
         Unfavorite,
         Forget,
+        SetAlias,
+        ClearHistory,
     }
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum FileOp {
@@ -191,7 +194,7 @@ mod ffi {
         type Book;
         fn open_book(root: String) -> Box<Book>;
         fn sites(self: &Book, seen: u64) -> Sites;
-        fn change(self: &Book, op: BookOp, host: String, port: u16) -> bool;
+        fn change(self: &Book, op: BookOp, host: String, port: u16, alias: String) -> bool;
         type Core;
         fn set_active(self: &Core, active: bool);
         fn system(self: &Core) -> SystemInfo;

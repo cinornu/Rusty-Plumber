@@ -3,6 +3,14 @@ inline bool uiCheckFailed(int line) {
     std::fprintf(stderr, "UI check failed at %d\n", line);
     return false;
 }
+inline void settleActivation(QWidget &window) {
+    if (!QGuiApplication::platformName().startsWith("wayland") || window.isActiveWindow())
+        return;
+    QEventLoop loop;
+    QObject::connect(window.windowHandle(), &QWindow::activeChanged, &loop, &QEventLoop::quit);
+    QTimer::singleShot(1200, &loop, &QEventLoop::quit);
+    loop.exec();
+}
 inline bool wheelKeepsTab(QTabBar *bar) {
     const int selected = bar->currentIndex();
     if (bar->count() < 2 || selected < 0)
@@ -427,13 +435,14 @@ inline bool Window::check() {
         for (auto label : d->findChildren<QLabel *>())
             fields.append(label->text());
         auto editor = d->findChild<QKeySequenceEdit *>("copyShortcut");
+        auto record = d->findChild<QCheckBox *>("recordHistory");
         auto lockMinutes = d->findChild<QSpinBox *>("lockMinutes");
         auto lines = d->findChild<QSpinBox *>("historyLines");
         auto archive = d->findChild<QSpinBox *>("archiveMiB");
         if (editor)
             editor->clear();
-        settingsShown = lockMinutes && lockMinutes->value() == 0 && lockMinutes->maximum() == 1440 &&
-                        editor && dispatchCopyChord(editor, false) &&
+        settingsShown = record && record->isChecked() && lockMinutes && lockMinutes->value() == 0 &&
+                        lockMinutes->maximum() == 1440 && editor && dispatchCopyChord(editor, false) &&
                         editor->keySequence() == QKeySequence("Ctrl+Shift+C") && lines &&
                         lines->value() == 2048 && lines->maximum() == 8192 && archive &&
                         archive->value() == 4 && archive->maximum() == 16 &&
@@ -512,7 +521,8 @@ inline bool Window::check() {
                 return;
             }
             auto editArt = d->findChild<QPushButton *>("editArt");
-            if (!editArt) {
+            auto record = d->findChild<QCheckBox *>("recordHistory");
+            if (!editArt || !record || record->isChecked() != (code == "en")) {
                 d->reject();
                 return;
             }
@@ -522,6 +532,7 @@ inline bool Window::check() {
                 editor->accept();
             };
             editArt->click();
+            record->setChecked(code != "en");
             fallback->setCurrentIndex(code == "en" ? fallback->findData("Pretendard Variable") : 0);
             box->setCurrentIndex(box->findData(code));
             d->accept();
@@ -532,6 +543,7 @@ inline bool Window::check() {
         return prompt->textFormat() == Qt::PlainText &&
                prompt->text() == (code == "en" ? "   <test>\n  /--/" : ">_") &&
                stored["language"].toString() == code &&
+               stored["record_history"].toBool() == (code != "en") &&
                stored["fallback_font"].toString() == (code == "en" ? "Pretendard Variable" : "");
     };
     auto fileToolsMatch = [](FilePanel *files, const QStringList &tips) {
@@ -577,6 +589,54 @@ inline bool Window::check() {
     if (delivered != 1 || display.text() != "60") {
         return uiCheckFailed(__LINE__);
     }
+    State visit{};
+    visit.id = {42, 1};
+    if (first->shouldRecord(visit, true))
+        return uiCheckFailed(__LINE__);
+    visit.reached_shell = true;
+    if (first->shouldRecord(visit, false) || first->shouldRecord(visit, true))
+        return uiCheckFailed(__LINE__);
+    ++visit.id.attempt;
+    if (!first->shouldRecord(visit, true) || first->shouldRecord(visit, true))
+        return uiCheckFailed(__LINE__);
+    dialogs.inspect = [&](QDialog *d) {
+        auto input = d->findChild<QLineEdit *>("siteAlias");
+        auto host = d->findChild<QLineEdit *>("favoriteHost");
+        if (!input || !host) {
+            d->reject();
+            return;
+        }
+        host->setText("example.org");
+        input->setText("  개발  ");
+        d->accept();
+    };
+    editSite();
+    if (!ui.favorites->count()) {
+        QEventLoop loop;
+        connect(ui.favorites->model(), &QAbstractItemModel::rowsInserted, &loop, &QEventLoop::quit);
+        QTimer::singleShot(1200, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    if (ui.book->currentWidget() != ui.favorites || ui.favorites->count() != 1 || ui.history->count() ||
+        ui.favorites->item(0)->text() != "개발\n[example.org:22]")
+        return uiCheckFailed(__LINE__);
+    ui.book->setCurrentIndex(0);
+    bool aliasChecked = false, clearChecked = false;
+    dialogs.inspect = [&](QDialog *d) {
+        auto input = d->findChild<QLineEdit *>("siteAlias");
+        aliasChecked = input && input->text() == "개발" && input->maxLength() == 64 &&
+                       d->findChildren<QLineEdit *>().size() == 1;
+        d->reject();
+    };
+    editSite("192.0.2.1", 2222, "개발");
+    dialogs.inspect = [&](QDialog *d) {
+        auto box = qobject_cast<QMessageBox *>(d);
+        clearChecked = box && box->defaultButton() == box->button(QMessageBox::No);
+        d->reject();
+    };
+    clearHistory();
+    if (!aliasChecked || !clearChecked)
+        return uiCheckFailed(__LINE__);
     Sites sampleSites;
     for (int port : {22, 2222}) {
         Site site;
@@ -584,11 +644,17 @@ inline bool Window::check() {
         site.port = port;
         site.seen = QDateTime(QDate(2026, 12, 15), QTime(9, 5)).toSecsSinceEpoch();
         site.favorite = port == 2222;
+        if (site.favorite)
+            site.alias = rs("개발");
         sampleSites.entries.push_back(std::move(site));
     }
     showSites(sampleSites);
     if (ui.history->count() != 2 || ui.favorites->count() != 1 ||
+        ui.history->sizeHintForRow(1) <= ui.history->sizeHintForRow(0) ||
         ui.history->item(0)->text() != "[192.0.2.1:22] 12-15 09:05" ||
+        ui.history->item(1)->text() != "개발\n[192.0.2.1:2222] 12-15 09:05" ||
+        ui.favorites->item(0)->text() != "개발\n[192.0.2.1:2222]" ||
+        !ui.tabs->tabText(1).startsWith("[192.0.2.1:2222] · ") ||
         ui.history->item(1)->data(Qt::UserRole + 1).toInt() != 2222 ||
         ui.history->item(0)->icon().pixmap(16).toImage() !=
             toolIcon(Tool::Session).pixmap(16).toImage() ||
@@ -713,6 +779,7 @@ inline bool Window::check() {
                          body->y(), remember->isVisible(), automatic->isVisible(), submit->isEnabled());
         };
         signIn.show();
+        settleActivation(signIn);
         settleLogin();
         const int collapsed = signIn.height();
         const auto passwordPos = secret->pos();
@@ -807,6 +874,7 @@ inline bool Window::check() {
     };
     activateWindow();
     qApp->processEvents();
+    settleActivation(*this);
     if (!splitAction(first, "좌우 분할"))
         return uiCheckFailed(__LINE__);
     auto group = first->group();

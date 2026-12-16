@@ -6,47 +6,69 @@ use std::{
     thread,
 };
 
-type Command = (BookOp, String, u16);
+type Command = (BookOp, String, u16, String);
 pub struct Book {
     queue: Option<mpsc::SyncSender<Command>>,
     view: Arc<Mutex<Sites>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 fn open(root: PathBuf) -> rusqlite::Result<Connection> {
-    let db = Connection::open(root.join("sessions.sqlite3"))?;
+    let mut db = Connection::open(root.join("sessions.sqlite3"))?;
     db.busy_timeout(std::time::Duration::from_millis(500))?;
-    db.execute_batch("CREATE TABLE IF NOT EXISTS sites(
+    let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS sites(
         host TEXT NOT NULL COLLATE NOCASE, port INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0,
         seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(host,port))")?;
+    if !tx.column_exists(None, c"sites", c"alias")? {
+        tx.execute(
+            "ALTER TABLE sites ADD COLUMN alias TEXT NOT NULL DEFAULT ''",
+            [],
+        )?;
+    }
+    tx.commit()?;
     Ok(db)
 }
-fn update(db: &Connection, (op, host, port): Command) -> rusqlite::Result<()> {
-    let sql = match op {
-        BookOp::Visit => {
+fn update(db: &Connection, (op, host, port, alias): Command) -> rusqlite::Result<()> {
+    let tx = db.unchecked_transaction()?;
+    match op {
+        BookOp::Visit => tx.execute(
             "INSERT INTO sites(host,port,seen) VALUES (?1,?2,unixepoch())
-            ON CONFLICT(host,port) DO UPDATE SET seen=excluded.seen"
-        }
-        BookOp::Favorite => {
-            "INSERT INTO sites(host,port,favorite) VALUES (?1,?2,1)
-            ON CONFLICT(host,port) DO UPDATE SET favorite=1"
-        }
-        BookOp::Forget => "UPDATE sites SET seen=0 WHERE host=?1 AND port=?2",
-        BookOp::Unfavorite => "UPDATE sites SET favorite=0 WHERE host=?1 AND port=?2",
+            ON CONFLICT(host,port) DO UPDATE SET seen=excluded.seen",
+            params![host, port],
+        )?,
+        BookOp::Favorite => tx.execute(
+            "INSERT INTO sites(host,port,favorite,alias) VALUES (?1,?2,1,?3)
+            ON CONFLICT(host,port) DO UPDATE SET favorite=1,
+            alias=coalesce(nullif(excluded.alias,''),sites.alias)",
+            params![host, port, alias],
+        )?,
+        BookOp::Forget => tx.execute(
+            "UPDATE sites SET seen=0 WHERE host=?1 AND port=?2",
+            params![host, port],
+        )?,
+        BookOp::Unfavorite => tx.execute(
+            "UPDATE sites SET favorite=0 WHERE host=?1 AND port=?2",
+            params![host, port],
+        )?,
+        BookOp::SetAlias => tx.execute(
+            "UPDATE sites SET alias=?3 WHERE host=?1 AND port=?2",
+            params![host, port, alias],
+        )?,
+        BookOp::ClearHistory => tx.execute("UPDATE sites SET seen=0 WHERE seen<>0", [])?,
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
-    let tx = db.unchecked_transaction()?;
-    tx.execute(sql, params![host, port])?;
     tx.execute("DELETE FROM sites WHERE seen=0 AND favorite=0", [])?;
     tx.commit()
 }
 fn list(db: &Connection) -> rusqlite::Result<Vec<Site>> {
-    db.prepare("SELECT host,port,favorite,seen FROM sites ORDER BY seen DESC,rowid DESC")?
+    db.prepare("SELECT host,port,favorite,seen,alias FROM sites ORDER BY seen DESC,rowid DESC")?
         .query_map([], |r| {
             Ok(Site {
                 host: r.get(0)?,
                 port: r.get(1)?,
                 favorite: r.get(2)?,
                 seen: r.get(3)?,
+                alias: r.get(4)?,
             })
         })?
         .collect()
@@ -85,14 +107,23 @@ pub fn open_book(root: String) -> Box<Book> {
         worker: Some(worker),
     })
 }
+fn valid_alias(value: &str) -> bool {
+    value.encode_utf16().count() <= 64
+        && !value.chars().any(|c| {
+            c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+}
 impl Book {
-    pub fn change(&self, op: BookOp, host: String, port: u16) -> bool {
-        !host.is_empty()
-            && port > 0
-            && self
-                .queue
-                .as_ref()
-                .is_some_and(|q| q.try_send((op, host, port)).is_ok())
+    pub fn change(&self, op: BookOp, host: String, port: u16, alias: String) -> bool {
+        let alias = alias.trim();
+        if (op != BookOp::ClearHistory && !crate::trust::valid_target(&host, port))
+            || !valid_alias(alias)
+        {
+            return false;
+        }
+        self.queue
+            .as_ref()
+            .is_some_and(|q| q.try_send((op, host, port, alias.into())).is_ok())
     }
     pub fn sites(&self, seen: u64) -> Sites {
         let data = self.view.lock().unwrap();
@@ -121,7 +152,7 @@ fn history_and_favorites_are_independent() {
         (BookOp::Visit, 2222),
         (BookOp::Forget, 22),
     ] {
-        update(&db, (op, "demo".into(), port)).unwrap();
+        update(&db, (op, "demo".into(), port, String::new())).unwrap();
     }
     drop(db);
     let db = open(dir.path().into()).unwrap();
@@ -129,6 +160,51 @@ fn history_and_favorites_are_independent() {
     assert_eq!(rows.len(), 2);
     assert!(rows[0].port == 2222 && rows[0].seen > 0 && !rows[0].favorite);
     assert!(rows[1].port == 22 && rows[1].seen == 0 && rows[1].favorite);
-    update(&db, (BookOp::Unfavorite, "demo".into(), 22)).unwrap();
+    update(&db, (BookOp::Unfavorite, "demo".into(), 22, String::new())).unwrap();
     assert_eq!(list(&db).unwrap().len(), 1);
+}
+
+#[test]
+fn migrate_profiles_and_clear_only_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = Connection::open(dir.path().join("sessions.sqlite3")).unwrap();
+    legacy.execute_batch("CREATE TABLE sites(
+        host TEXT NOT NULL COLLATE NOCASE, port INTEGER NOT NULL, favorite INTEGER NOT NULL DEFAULT 0,
+        seen INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(host,port));
+        INSERT INTO sites VALUES ('Example.org',22,1,123),('example.org',2222,0,456);").unwrap();
+    drop(legacy);
+    let db = open(dir.path().into()).unwrap();
+    let rows = list(&db).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[1].favorite && rows[1].alias.is_empty() && rows[1].seen == 123);
+    let change =
+        |op, port, name: &str| update(&db, (op, "example.org".into(), port, name.into())).unwrap();
+    change(BookOp::SetAlias, 22, "개발");
+    change(BookOp::SetAlias, 2222, "임시");
+    change(BookOp::Visit, 22, "");
+    change(BookOp::Favorite, 22, "");
+    change(BookOp::Favorite, 443, "직접 등록");
+    let rows = list(&db).unwrap();
+    assert_eq!(rows[0].alias, "개발");
+    assert_eq!(rows[1].alias, "임시");
+    assert!(rows[2].seen == 0 && rows[2].favorite);
+    change(BookOp::ClearHistory, 0, "");
+    drop(db);
+    let db = open(dir.path().into()).unwrap();
+    let rows = list(&db).unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|r| r.seen == 0 && r.favorite));
+    assert_eq!(rows[1].alias, "개발");
+    update(
+        &db,
+        (BookOp::SetAlias, "example.org".into(), 22, String::new()),
+    )
+    .unwrap();
+    assert!(list(&db).unwrap()[1].alias.is_empty());
+    assert!(valid_alias("한글") && valid_alias(""));
+    assert!(
+        !valid_alias("fake\n[target]")
+            && !valid_alias("\u{202e}test")
+            && !valid_alias(&"a".repeat(65))
+    );
 }

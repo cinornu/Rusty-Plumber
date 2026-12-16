@@ -280,7 +280,13 @@ class Page final : public QWidget {
         if (inspection)
             inspection->updateSession(label, qs(core->peer_ip()), qs(core->account()));
     }
-    bool sync(Book &book) {
+    bool shouldRecord(const State &s, bool enabled) {
+        if (!s.reached_shell || sameTarget(recorded, s.id))
+            return false;
+        recorded = s.id;
+        return enabled;
+    }
+    bool sync(Book &book, bool recordHistory) {
         auto result = qs(core->save_result());
         if (!result.isEmpty()) {
             saving = false;
@@ -289,11 +295,8 @@ class Page final : public QWidget {
         auto s = core->state();
         const bool saveFailed = accounts && !accounts->vault->finish_login(*core);
         bool changed = s.phase != term->phase || !sameTarget(s.id, term->id);
-        if (s.reached_shell && !sameTarget(recorded, s.id)) {
-            recorded = s.id;
-            if (!book.change(BookOp::Visit, rs(host), port))
-                notice = UiText::tr("Could not record this connection");
-        }
+        if (shouldRecord(s, recordHistory) && !book.change(BookOp::Visit, rs(host), port, {}))
+            notice = UiText::tr("Could not record this connection");
         if (changed) {
             if (prompt)
                 prompt->reject();

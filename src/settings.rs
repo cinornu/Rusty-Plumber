@@ -14,6 +14,7 @@ struct Settings {
     fps: u32,
     font: String,
     fallback_font: String,
+    record_history: bool,
     history_lines: u32,
     archive_mib: u32,
     lock_minutes: u32,
@@ -34,6 +35,7 @@ impl Default for Settings {
             fps: crate::default_fps(),
             font: "D2Coding".into(),
             fallback_font: String::new(),
+            record_history: true,
             history_lines: 2048,
             archive_mib: 4,
             lock_minutes: 0,
@@ -99,6 +101,8 @@ fn defaults_and_roundtrip() {
     assert_eq!(old.size, 12);
     assert!(old.fallback_font.is_empty());
     assert_eq!(old.lock_minutes, 0);
+    assert!(old.record_history);
+    s.record_history = false;
     assert_eq!((old.history_lines, old.archive_mib), (2048, 4));
     s.history_lines = 8193;
     assert!(s.validate().is_err());

@@ -524,13 +524,15 @@ class Window final : public QMainWindow {
         const auto star = toolIcon(Tool::Star);
         for (const auto &s : data.entries) {
             const auto host = qs(s.host);
-            const auto label = siteAddress(host, s.port);
+            const auto alias = qs(s.alias);
+            const auto label = (alias.isEmpty() ? QString() : alias + "\n") + siteAddress(host, s.port);
             auto add = [&](QListWidget *list, const QString &title) {
                 auto item = new QListWidgetItem(s.favorite ? star : terminal, title, list);
-                item->setToolTip(title);
+                item->setToolTip(Qt::convertFromPlainText(title));
                 item->setData(Qt::UserRole, host);
                 item->setData(Qt::UserRole + 1, s.port);
                 item->setData(Qt::UserRole + 2, s.favorite);
+                item->setData(Qt::UserRole + 3, alias);
             };
             if (s.seen)
                 add(ui.history, label + QDateTime::fromSecsSinceEpoch(s.seen).toString(" MM-dd HH:mm"));
@@ -557,34 +559,87 @@ class Window final : public QMainWindow {
         dialog.exec();
         wake();
     }
+    bool changeSite(BookOp op, const QString &host, int port) {
+        if (desk.book->change(op, rs(host), port, {}))
+            return true;
+        statusBar()->showMessage(UiText::tr("Could not update the list"), 6000);
+        return false;
+    }
+    void editSite(const QString &host = {}, int port = 22, const QString &name = {}) {
+        const bool adding = host.isEmpty();
+        QDialog d(this);
+        d.setWindowTitle(adding ? UiText::tr("New favorite") : UiText::tr("Edit alias"));
+        QFormLayout form(&d);
+        QLineEdit target(host), alias(name);
+        QSpinBox number;
+        target.setObjectName("favoriteHost");
+        target.setMaxLength(253);
+        target.setPlaceholderText("server.example.org");
+        number.setRange(1, 65535);
+        number.setValue(port);
+        alias.setObjectName("siteAlias");
+        alias.setMaxLength(64);
+        if (adding) {
+            form.addRow(UiText::tr("Host"), &target);
+            form.addRow(UiText::tr("Port"), &number);
+        } else {
+            form.addRow(UiText::tr("Destination"), new QLabel(siteAddress(host, port)));
+        }
+        form.addRow(UiText::tr("Alias"), &alias);
+        auto hint =
+            new QLabel(UiText::tr("Aliases are stored in plain text. Do not enter credentials."));
+        hint->setWordWrap(true);
+        form.addRow(hint);
+        buttons(d, form);
+        while (d.exec()) {
+            if (desk.book->change(adding ? BookOp::Favorite : BookOp::SetAlias,
+                                  rs(target.text().trimmed()), number.value(), rs(alias.text()))) {
+                if (adding)
+                    ui.book->setCurrentIndex(1);
+                return;
+            }
+            QMessageBox::warning(this, d.windowTitle(),
+                                 UiText::tr("Check the host and alias, then try again."));
+        }
+    }
+    void clearHistory() {
+        if (QMessageBox::question(this, UiText::tr("Clear connection history"),
+                                  UiText::tr("Clear all connection history? Only favorites will keep "
+                                             "their aliases. Saved accounts and host keys will remain."),
+                                  QMessageBox::Yes | QMessageBox::No,
+                                  QMessageBox::No) == QMessageBox::Yes)
+            changeSite(BookOp::ClearHistory, {}, 0);
+    }
     void setupList(QListWidget *list) {
         connect(list, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
             begin(item->data(Qt::UserRole).toString(), item->data(Qt::UserRole + 1).toInt());
         });
         connect(list, &QWidget::customContextMenuRequested, this, [this, list](QPoint pos) {
             auto item = list->itemAt(pos);
-            if (!item)
-                return;
-            auto h = item->data(Qt::UserRole).toString();
-            auto port = item->data(Qt::UserRole + 1).toInt();
-            auto fav = item->data(Qt::UserRole + 2).toBool();
             QMenu menu;
-            auto toggle = menu.addAction(fav ? UiText::tr("Remove from favorites")
-                                             : UiText::tr("Add to favorites"));
-            auto remove =
-                list == ui.history ? menu.addAction(UiText::tr("Remove from history")) : nullptr;
-            auto keys = menu.addAction(UiText::tr("Host keys"));
-            auto result = menu.exec(list->viewport()->mapToGlobal(pos));
-            if (result == keys) {
-                hostKeys(h, port);
-                return;
+            if (item) {
+                const auto host = item->data(Qt::UserRole).toString();
+                const auto port = item->data(Qt::UserRole + 1).toInt();
+                const auto fav = item->data(Qt::UserRole + 2).toBool();
+                const auto alias = item->data(Qt::UserRole + 3).toString();
+                menu.addAction(UiText::tr("Edit alias"), this,
+                               [this, host, port, alias] { editSite(host, port, alias); });
+                menu.addAction(fav ? UiText::tr("Remove from favorites")
+                                   : UiText::tr("Add to favorites"),
+                               this, [this, host, port, fav] {
+                                   changeSite(fav ? BookOp::Unfavorite : BookOp::Favorite, host, port);
+                               });
+                if (list == ui.history)
+                    menu.addAction(UiText::tr("Remove from history"), this,
+                                   [this, host, port] { changeSite(BookOp::Forget, host, port); });
+                menu.addAction(UiText::tr("Host keys"), this,
+                               [this, host, port] { hostKeys(host, port); });
+                menu.addSeparator();
             }
-            if (!result)
-                return;
-            auto op = result == remove ? BookOp::Forget : fav ? BookOp::Unfavorite : BookOp::Favorite;
-            if (result == toggle || result == remove)
-                if (!desk.book->change(op, rs(h), port))
-                    statusBar()->showMessage(UiText::tr("Could not update the list"), 6000);
+            menu.addAction(UiText::tr("New favorite"), this, [this] { editSite(); });
+            if (list == ui.history && list->count())
+                menu.addAction(UiText::tr("Clear connection history"), this, &Window::clearHistory);
+            menu.exec(list->viewport()->mapToGlobal(pos));
         });
     }
     void sync() {
@@ -624,10 +679,11 @@ class Window final : public QMainWindow {
             for (auto p : pages)
                 p->term->apply(desk.config);
         }
+        const bool recordHistory = desk.config["record_history"].toBool(true);
         for (int i = 0; i < pages.size(); ++i) {
             auto p = pages.at(i);
             auto old = p->notice;
-            if (p->sync(*desk.book)) {
+            if (p->sync(*desk.book, recordHistory)) {
                 if (p == current() &&
                     (p->term->phase == Phase::Online || p->term->phase == Phase::Closed))
                     p->term->setFocus();
@@ -701,7 +757,7 @@ class Window final : public QMainWindow {
         });
         favorite = action(QT_TRANSLATE_NOOP("UiText", "Add to favorites"), Tool::Favorite, [this] {
             auto p = current();
-            if (p && desk.book->change(BookOp::Favorite, rs(p->host), p->port))
+            if (p && changeSite(BookOp::Favorite, p->host, p->port))
                 ui.book->setCurrentIndex(1);
         });
         auto prefs = action(QT_TRANSLATE_NOOP("UiText", "Settings"), Tool::Settings, [this] {

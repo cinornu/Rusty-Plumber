@@ -257,6 +257,10 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     lockMinutes.setSpecialValueText(UiText::tr("Never"));
     lockMinutes.setValue(cfg["lock_minutes"].toInt(0));
     form.addRow(UiText::tr("Lock saved accounts after (minutes)"), &lockMinutes);
+    QCheckBox recordHistory(UiText::tr("Record successful connections"));
+    recordHistory.setObjectName("recordHistory");
+    recordHistory.setChecked(cfg["record_history"].toBool(true));
+    form.addRow(&recordHistory);
     QString art = cfg["welcome_art"].toString();
     QPushButton editArt(UiText::tr("ASCII art"));
     editArt.setObjectName("editArt");
@@ -337,6 +341,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["history_lines"] = history.value();
             next["archive_mib"] = archive.value();
             next["lock_minutes"] = lockMinutes.value();
+            next["record_history"] = recordHistory.isChecked();
             next["welcome_art"] = art;
             next["size"] = size.value();
             next["right"] = right.currentIndex();
