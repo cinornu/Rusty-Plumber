@@ -1,0 +1,202 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod book;
+mod files;
+mod monitor;
+use book::{Book, open_book};
+mod session;
+mod settings;
+mod ssh;
+mod terminal;
+mod trust;
+use session::{Core, SearchSource, new_core};
+use settings::{load_settings, store_settings};
+
+#[cxx_qt::bridge]
+mod ffi {
+    #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+    struct Token {
+        session: u64,
+        attempt: u64,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Phase {
+        Idle,
+        Connecting,
+        HostKey,
+        Login,
+        Online,
+        Closed,
+    }
+    #[derive(Clone)]
+    struct State {
+        id: Token,
+        phase: Phase,
+        detail: String,
+        reached_shell: bool,
+    }
+    #[derive(Clone, Default)]
+    struct Site {
+        host: String,
+        port: u16,
+        favorite: bool,
+        seen: i64,
+    }
+    #[derive(Clone, Default)]
+    struct Sites {
+        version: u64,
+        entries: Vec<Site>,
+        failed: bool,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum BookOp {
+        Visit,
+        Favorite,
+        Unfavorite,
+        Forget,
+    }
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum FileOp {
+        Home,
+        Parent,
+        Enter,
+        Navigate,
+        Refresh,
+        Upload,
+        Download,
+        Cancel,
+    }
+    #[derive(Clone, Default)]
+    struct Entry {
+        name: String,
+        directory: bool,
+        regular: bool,
+        executable: bool,
+        size: u64,
+    }
+    #[derive(Clone, Default)]
+    struct SystemInfo {
+        cpu: String,
+        memory: String,
+        users: String,
+        failed: bool,
+    }
+    #[derive(Clone, Default)]
+    struct Panel {
+        filename: String,
+        revision: u64,
+        path: String,
+        entries: Vec<Entry>,
+        message: String,
+        busy: bool,
+        transfer: bool,
+        complete: bool,
+        done: u64,
+        total: u64,
+    }
+    struct Glyph {
+        x: i32,
+        y: i32,
+        text: String,
+        fg: u32,
+        bg: u32,
+        wide: bool,
+        bold: bool,
+        underline: bool,
+    }
+    struct Row {
+        y: i32,
+        cells: Vec<Glyph>,
+    }
+    struct Frame {
+        changes: Vec<Row>,
+        rows: u32,
+        x: i32,
+        y: i32,
+        cursor: bool,
+        bytes: u64,
+        offset: u32,
+        full: bool,
+    }
+    struct Modes {
+        paste: bool,
+        mouse: bool,
+        sgr: bool,
+        app_cursor: bool,
+    }
+    unsafe extern "C++" {
+        include!("rusty-plumber/app.h");
+        fn run_ui(test: bool, safe: bool) -> i32;
+        fn wake();
+    }
+    extern "Rust" {
+        fn app_version() -> &'static str;
+        fn font_data() -> &'static [u8];
+        fn font_license() -> &'static str;
+        type Book;
+        fn open_book(root: String) -> Box<Book>;
+        fn sites(self: &Book, seen: u64) -> Sites;
+        fn change(self: &Book, op: BookOp, host: String, port: u16) -> bool;
+        type Core;
+        fn set_active(self: &Core, active: bool);
+        fn system(self: &Core) -> SystemInfo;
+        fn panel(self: &Core, revision: u64) -> Panel;
+        fn file_action(
+            self: &Core,
+            id: Token,
+            revision: u64,
+            op: FileOp,
+            name: String,
+            local: String,
+        ) -> bool;
+        fn screen_changed(self: &Core) -> bool;
+        fn new_core(root: String) -> Box<Core>;
+        fn start(self: &mut Core, host: String, port: u16, again: bool, stamp: String) -> bool;
+        fn state(self: &Core) -> State;
+        fn peer_ip(self: &Core) -> String;
+        fn account(self: &Core) -> String;
+        fn approve(self: &Core, id: Token) -> bool;
+        fn login(self: &Core, id: Token, user: String, password: String) -> bool;
+        fn login_key(
+            self: &Core,
+            id: Token,
+            user: String,
+            key: String,
+            from_file: bool,
+            passphrase: String,
+        ) -> bool;
+        fn stop(self: &mut Core, id: Token);
+        fn input(self: &Core, id: Token, data: Vec<u8>) -> bool;
+        fn resize(self: &mut Core, cols: u32, rows: u32);
+        fn scroll(self: &Core, delta: i32);
+        fn frame(self: &Core) -> Frame;
+        fn modes(self: &Core) -> Modes;
+        type SearchSource;
+        fn search_source(self: &Core) -> Box<SearchSource>;
+        fn text(self: &SearchSource) -> String;
+        fn previous(self: &Core) -> String;
+        fn save(self: &Core, path: String) -> bool;
+        fn save_result(self: &Core) -> String;
+        fn load_settings(root: String) -> Result<String>;
+        fn store_settings(root: String, data: String) -> Result<()>;
+        fn default_fps() -> u32;
+    }
+}
+fn default_fps() -> u32 {
+    60
+}
+fn main() {
+    std::process::exit(ffi::run_ui(
+        std::env::args().any(|a| a == "--self-test"),
+        std::env::args().any(|a| a == "--cpu"),
+    ));
+}
+
+fn font_data() -> &'static [u8] {
+    include_bytes!("../assets/D2Coding/D2Coding.ttc")
+}
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+fn font_license() -> &'static str {
+    include_str!("../assets/D2Coding/OFL.txt")
+}

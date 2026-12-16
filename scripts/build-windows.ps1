@@ -1,0 +1,82 @@
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory, Position=0)]
+    [ValidateSet('test', 'release')]
+    [string] $Mode,
+    [string] $Qmake = $env:QMAKE
+)
+
+$ErrorActionPreference = 'Stop'
+function Invoke-Checked([string] $Tool, [string[]] $Arguments) {
+    & $Tool @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Tool failed ($LASTEXITCODE)" }
+}
+
+$root = Split-Path -Parent $PSScriptRoot
+$oldPath = $env:PATH
+$oldQmake = $env:QMAKE
+$oldPlatform = $env:QT_QPA_PLATFORM
+$oldPlugins = $env:QT_PLUGIN_PATH
+$stage = $null
+Push-Location -LiteralPath $root
+try {
+    if ($env:OS -ne 'Windows_NT') { throw 'Use the x64 Native Tools Command Prompt on Windows.' }
+    foreach ($tool in 'cl.exe','rc.exe','cargo.exe','rustc.exe') {
+        Get-Command $tool -CommandType Application -ErrorAction Stop | Out-Null
+    }
+    if (!$Qmake) { $Qmake = 'qmake.exe' }
+    $env:QMAKE = (Get-Command $Qmake -CommandType Application -ErrorAction Stop).Source
+    $bin = Split-Path -Parent $env:QMAKE
+    $env:PATH = "$bin;$oldPath"
+    $deploy = Join-Path $bin 'windeployqt.exe'
+    $plugins = Invoke-Checked $env:QMAKE @('-query','QT_INSTALL_PLUGINS')
+    if (!(Test-Path -LiteralPath $deploy) -or !(Test-Path -LiteralPath "$plugins/platforms/qwindows.dll")) {
+        throw 'Select qmake.exe from a Qt 6 MSVC 2022 x64 desktop kit.'
+    }
+    $target = 'x86_64-pc-windows-msvc'
+    $out = Join-Path $root 'target'
+    $options = @('--locked','--target',$target,'--target-dir',$out)
+    $config = 'debug'
+    if ($Mode -eq 'release') {
+        $config = 'release'
+        $options += '--release'
+        Invoke-Checked 'cargo.exe' (@('build') + $options)
+    } else {
+        Invoke-Checked 'cargo.exe' (@('build','--bins','--tests') + $options)
+        Invoke-Checked 'cargo.exe' (@('test') + $options)
+    }
+
+    $name = "rusty-plumber-windows-x64-$Mode"
+    $stage = (New-Item -ItemType Directory -Path (Join-Path $out ([guid]::NewGuid().ToString()))).FullName
+    $app = Join-Path $stage 'rusty-plumber.exe'
+    Copy-Item -LiteralPath "$out/$target/$config/rusty-plumber.exe" -Destination $app
+    Invoke-Checked $deploy @('--release','--no-compiler-runtime','--no-translations',$app)
+    foreach ($dll in 'Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','platforms/qwindows.dll') {
+        if (!(Test-Path -LiteralPath "$stage/$dll")) { throw "Missing deployed file $dll" }
+    }
+    Copy-Item -LiteralPath "$plugins/platforms/qoffscreen.dll" -Destination "$stage/platforms" -Force
+    Set-Content -LiteralPath "$stage/qt.conf" -Value "[Paths]`nPrefix=." -Encoding ascii
+    $env:QT_PLUGIN_PATH = $stage
+    $env:QT_QPA_PLATFORM = 'offscreen'
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    $check = Start-Process -FilePath $app -ArgumentList '--self-test' -WorkingDirectory $stage -PassThru -Wait
+    if ($check.ExitCode -ne 0) { throw "Packaged Qt self-test failed ($($check.ExitCode))" }
+    $env:PATH = $oldPath
+
+    foreach ($file in 'LICENSE','README.md','USAGE.md','THIRD_PARTY.md','assets/ICON.md',
+                       'assets/D2Coding/OFL.txt','assets/licenses/*.txt') {
+        $folder = Split-Path -Parent $file
+        if ($folder) { New-Item -ItemType Directory -Path "$stage/$folder" -Force | Out-Null }
+        Copy-Item -Path $file -Destination "$stage/$folder"
+    }
+    $zip = Join-Path $out "$name.zip"
+    Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+    Write-Host "Created $zip"
+} finally {
+    $env:PATH = $oldPath
+    $env:QMAKE = $oldQmake
+    $env:QT_QPA_PLATFORM = $oldPlatform
+    $env:QT_PLUGIN_PATH = $oldPlugins
+    if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    Pop-Location
+}

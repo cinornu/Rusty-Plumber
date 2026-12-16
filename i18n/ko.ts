@@ -1,0 +1,1053 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE TS>
+<TS version="2.1" language="ko" sourcelanguage="en">
+<context>
+    <name>UiText</name>
+    <message>
+        <source>Choose key file…</source>
+        <translation>키 파일 선택…</translation>
+    </message>
+    <message>
+        <source>Paste private key</source>
+        <translation>개인 키 붙여넣기</translation>
+    </message>
+    <message>
+        <source>Private key</source>
+        <translation>개인 키</translation>
+    </message>
+    <message>
+        <source>Key passphrase</source>
+        <translation>키 암호</translation>
+    </message>
+    <message>
+        <source>Optional</source>
+        <translation>선택 사항</translation>
+    </message>
+    <message>
+        <source>Choose a private key</source>
+        <translation>개인 키 파일 선택</translation>
+    </message>
+    <message>
+        <source>Could not read the private key file.</source>
+        <translation>개인 키 파일을 읽을 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Check the private key format and passphrase.</source>
+        <translation>개인 키 형식과 키 암호를 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Private key exceeds 1 MiB.</source>
+        <translation>개인 키가 1 MiB를 초과합니다.</translation>
+    </message>
+    <message>
+        <source>Public key rejected</source>
+        <translation>서버가 공개 키 인증을 거부했습니다</translation>
+    </message>
+    <message>
+        <source>About Rusty Plumber</source>
+        <translation>Rusty Plumber 정보</translation>
+    </message>
+    <message>
+        <source>You may modify and redistribute this program under GNU GPL version 3. There is no warranty.</source>
+        <translation>이 프로그램은 GNU GPL 버전 3에 따라 수정 및 재배포할 수 있습니다. 품질이나 성능을 보증하지 않습니다.</translation>
+    </message>
+    <message>
+        <source>License text unavailable</source>
+        <translation>라이선스 원문을 열 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Rust dependencies</source>
+        <translation>Rust 의존성</translation>
+    </message>
+    <message>
+        <source>Find in this tab · Enter for next match</source>
+        <translation>현재 탭에서 찾기 · Enter로 다음 결과</translation>
+    </message>
+    <message>
+        <source>Temporary file unavailable. Drag again.</source>
+        <translation>임시 파일을 열 수 없습니다. 다시 끌어 주세요.</translation>
+    </message>
+    <message>
+        <source>File handed to the destination.</source>
+        <translation>대상 프로그램에 파일을 전달했습니다.</translation>
+    </message>
+    <message>
+        <source>Drag canceled.</source>
+        <translation>끌어 놓기를 취소했습니다.</translation>
+    </message>
+    <message>
+        <source>Could not create a temporary folder.</source>
+        <translation>임시 폴더를 만들 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Ready. Drag the same file again if you released it.</source>
+        <translation>준비 완료. 마우스를 놓았다면 같은 파일을 다시 끌어 주세요.</translation>
+    </message>
+    <message>
+        <source>Temporary copy expired. Drag again.</source>
+        <translation>임시 복사본을 정리했습니다. 다시 끌어 주세요.</translation>
+    </message>
+    <message>
+        <source>Split side by side</source>
+        <translation>좌우 분할</translation>
+    </message>
+    <message>
+        <source>Split top and bottom</source>
+        <translation>상하 분할</translation>
+    </message>
+    <message>
+        <source>Add pane</source>
+        <translation>분할 영역 추가</translation>
+    </message>
+    <message>
+        <source>Switch split direction</source>
+        <translation>분할 방향 전환</translation>
+    </message>
+    <message>
+        <source>Unsplit</source>
+        <translation>분할 해제</translation>
+    </message>
+    <message>
+        <source>New SSH connection</source>
+        <translation>새 SSH 연결</translation>
+    </message>
+    <message>
+        <source>Host</source>
+        <translation>호스트</translation>
+    </message>
+    <message>
+        <source>Port</source>
+        <translation>포트</translation>
+    </message>
+    <message>
+        <source>Cannot connect</source>
+        <translation>접속 불가</translation>
+    </message>
+    <message>
+        <source>Check the host. Enter IPv6 addresses without brackets.</source>
+        <translation>호스트를 확인하세요. IPv6는 대괄호 없이 입력하세요.</translation>
+    </message>
+    <message>
+        <source>Wait for the log to finish saving before closing.</source>
+        <translation>저장 완료 후 닫으세요.</translation>
+    </message>
+    <message>
+        <source>Close session</source>
+        <translation>세션 닫기</translation>
+    </message>
+    <message>
+        <source>Stop the transfer and discard unsaved output?</source>
+        <translation>파일 전송을 중단하고 저장하지 않은 기록을 닫을까요?</translation>
+    </message>
+    <message>
+        <source>Discard unsaved output?</source>
+        <translation>저장하지 않은 기록을 닫을까요?</translation>
+    </message>
+    <message>
+        <source>Stop the file transfer and reconnect?</source>
+        <translation>파일 전송을 중단하고 재접속하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Disconnect the current session and reconnect?</source>
+        <translation>현재 연결을 종료하고 재접속하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Check connection</source>
+        <translation>연결 상태 점검</translation>
+    </message>
+    <message>
+        <source>Duplicate tab</source>
+        <translation>탭 복제</translation>
+    </message>
+    <message>
+        <source>Tab color</source>
+        <translation>탭 색상 지정</translation>
+    </message>
+    <message>
+        <source>Session information</source>
+        <translation>세션 정보</translation>
+    </message>
+    <message>
+        <source>Idle</source>
+        <translation>대기</translation>
+    </message>
+    <message>
+        <source>Cannot access connection history. Check the database and folder permissions.</source>
+        <translation>접속 기록 DB 오류 · 폴더 권한과 파일을 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Remove from favorites</source>
+        <translation>즐겨찾기 해제</translation>
+    </message>
+    <message>
+        <source>Add to favorites</source>
+        <translation>즐겨찾기 추가</translation>
+    </message>
+    <message>
+        <source>Remove from history</source>
+        <translation>접속 기록 삭제</translation>
+    </message>
+    <message>
+        <source>Could not update the list</source>
+        <translation>목록 변경 실패</translation>
+    </message>
+    <message>
+        <source>Connect</source>
+        <translation>새 연결</translation>
+    </message>
+    <message>
+        <source>Reconnect</source>
+        <translation>재접속</translation>
+    </message>
+    <message>
+        <source>Disconnect</source>
+        <translation>연결 종료</translation>
+    </message>
+    <message>
+        <source>Transfer in progress</source>
+        <translation>전송 중</translation>
+    </message>
+    <message>
+        <source>Stop the transfer and disconnect?</source>
+        <translation>전송과 연결을 모두 종료할까요?</translation>
+    </message>
+    <message>
+        <source>Save log</source>
+        <translation>로그 저장</translation>
+    </message>
+    <message>
+        <source>Search session</source>
+        <translation>세션 검색</translation>
+    </message>
+    <message>
+        <source>Previous output</source>
+        <translation>이전 기록</translation>
+    </message>
+    <message>
+        <source>Settings</source>
+        <translation>설정</translation>
+    </message>
+    <message>
+        <source>Move window</source>
+        <translation>창 이동</translation>
+    </message>
+    <message>
+        <source>Select Connect or double-click an item in connection history.</source>
+        <translation>새 연결을 선택하거나 접속 기록을 더블클릭하세요.</translation>
+    </message>
+    <message>
+        <source>Your home folder will appear after you connect.</source>
+        <translation>접속하면 홈 디렉터리가 표시됩니다.</translation>
+    </message>
+    <message>
+        <source>Help</source>
+        <translation>도움말</translation>
+    </message>
+    <message>
+        <source>Close window</source>
+        <translation>창 닫기</translation>
+    </message>
+    <message>
+        <source>There is currently 1 active session. Exit?</source>
+        <translation>현재 1개의 세션이 연결 중입니다. 종료하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>There are currently %1 active sessions. Exit?</source>
+        <translation>현재 %1개의 세션이 연결 중입니다. 종료하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>File transfers that will stop: %1</source>
+        <translation>진행 중인 파일 전송 %1건이 중단됩니다.</translation>
+    </message>
+    <message>
+        <source>Discard unsaved output and close this window?</source>
+        <translation>저장하지 않은 기록을 버리고 창을 닫을까요?</translation>
+    </message>
+    <message>
+        <source>Cannot load settings</source>
+        <translation>설정 읽기 실패</translation>
+    </message>
+    <message>
+        <source>/settings.toml · Check the version, format and permissions.</source>
+        <translation>/settings.toml 파일의 버전, 형식과 권한을 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Session</source>
+        <translation>세션</translation>
+    </message>
+    <message>
+        <source>View</source>
+        <translation>보기</translation>
+    </message>
+    <message>
+        <source>Shortcuts</source>
+        <translation>바로가기</translation>
+    </message>
+    <message>
+        <source>Red</source>
+        <translation>빨강</translation>
+    </message>
+    <message>
+        <source>Orange</source>
+        <translation>주황</translation>
+    </message>
+    <message>
+        <source>Yellow</source>
+        <translation>노랑</translation>
+    </message>
+    <message>
+        <source>Green</source>
+        <translation>초록</translation>
+    </message>
+    <message>
+        <source>Teal</source>
+        <translation>청록</translation>
+    </message>
+    <message>
+        <source>Blue</source>
+        <translation>파랑</translation>
+    </message>
+    <message>
+        <source>Purple</source>
+        <translation>보라</translation>
+    </message>
+    <message>
+        <source>Pink</source>
+        <translation>분홍</translation>
+    </message>
+    <message>
+        <source>Default color</source>
+        <translation>기본 색상</translation>
+    </message>
+    <message>
+        <source>History</source>
+        <translation>접속 기록</translation>
+    </message>
+    <message>
+        <source>Favorites</source>
+        <translation>즐겨찾기</translation>
+    </message>
+    <message>
+        <source>Double-click to connect · Right-click to manage</source>
+        <translation>더블클릭하여 새 연결 · 우클릭하여 관리</translation>
+    </message>
+    <message>
+        <source>Dock</source>
+        <translation>원래 창으로</translation>
+    </message>
+    <message>
+        <source>Return the session to its original window</source>
+        <translation>세션 탭을 원래 창으로 돌려놓기</translation>
+    </message>
+    <message>
+        <source>Disconnected.</source>
+        <translation>접속이 종료되었습니다.</translation>
+    </message>
+    <message>
+        <source>Reconnect  R</source>
+        <translation>다시 연결  R</translation>
+    </message>
+    <message>
+        <source>Close tab  Enter</source>
+        <translation>탭 닫기  Enter</translation>
+    </message>
+    <message>
+        <source>Save session log  S</source>
+        <translation>세션 로그 저장  S</translation>
+    </message>
+    <message>
+        <source>Save session log · </source>
+        <translation>세션 로그 저장 · </translation>
+    </message>
+    <message>
+        <source>UTF-8 log (*.log)</source>
+        <translation>UTF-8 로그 (*.log)</translation>
+    </message>
+    <message>
+        <source>New file name
+Server output may contain sensitive information.</source>
+        <translation>새 파일 이름
+서버 출력에 민감 정보가 포함될 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>File already exists</source>
+        <translation>이미 있는 파일</translation>
+    </message>
+    <message>
+        <source>Choose another file name.</source>
+        <translation>다른 파일 이름을 지정하세요.</translation>
+    </message>
+    <message>
+        <source>Saving log</source>
+        <translation>기록 저장 중</translation>
+    </message>
+    <message>
+        <source>Could not start saving</source>
+        <translation>저장 요청 실패</translation>
+    </message>
+    <message>
+        <source> · Previous output</source>
+        <translation> · 이전 시도 기록</translation>
+    </message>
+    <message>
+        <source>Preparing the previous output. Try again shortly.</source>
+        <translation>기록 준비 중입니다. 잠시 후 다시 열어 주세요.</translation>
+    </message>
+    <message>
+        <source>Verify host key</source>
+        <translation>서버 키 확인</translation>
+    </message>
+    <message>
+        <source>SSH sign-in</source>
+        <translation>SSH 일회성 로그인</translation>
+    </message>
+    <message>
+        <source>Destination</source>
+        <translation>대상</translation>
+    </message>
+    <message>
+        <source>Verify the fingerprint through a separate channel before accepting.</source>
+        <translation>별도 경로로 지문을 대조한 후 승인하세요.</translation>
+    </message>
+    <message>
+        <source>Username</source>
+        <translation>계정</translation>
+    </message>
+    <message>
+        <source>Password</source>
+        <translation>비밀번호</translation>
+    </message>
+    <message>
+        <source>Save key and connect</source>
+        <translation>키 저장 및 연결</translation>
+    </message>
+    <message>
+        <source>Sign in</source>
+        <translation>로그인</translation>
+    </message>
+    <message>
+        <source>Could not record this connection</source>
+        <translation>접속 기록 저장 요청 실패</translation>
+    </message>
+    <message>
+        <source>Connecting</source>
+        <translation>연결 중</translation>
+    </message>
+    <message>
+        <source>Verify key</source>
+        <translation>키 확인</translation>
+    </message>
+    <message>
+        <source>Awaiting sign-in</source>
+        <translation>인증 대기</translation>
+    </message>
+    <message>
+        <source>Connected</source>
+        <translation>연결됨</translation>
+    </message>
+    <message>
+        <source>Disconnected </source>
+        <translation>종료 </translation>
+    </message>
+    <message>
+        <source>Host key mismatch</source>
+        <translation>호스트 키 불일치</translation>
+    </message>
+    <message>
+        <source>Confirm upload</source>
+        <translation>파일 업로드 확인</translation>
+    </message>
+    <message>
+        <source>Upload this file from your computer to the remote server?</source>
+        <translation>내 PC에서 원격 서버로 파일을 업로드할까요?</translation>
+    </message>
+    <message>
+        <source>File name</source>
+        <translation>파일명</translation>
+    </message>
+    <message>
+        <source>From</source>
+        <translation>보내는 곳</translation>
+    </message>
+    <message>
+        <source>This computer · </source>
+        <translation>내 PC · </translation>
+    </message>
+    <message>
+        <source>Server</source>
+        <translation>받는 서버</translation>
+    </message>
+    <message>
+        <source>Save to</source>
+        <translation>저장 경로</translation>
+    </message>
+    <message>
+        <source>Upload</source>
+        <translation>업로드</translation>
+    </message>
+    <message>
+        <source>Cancel</source>
+        <translation>취소</translation>
+    </message>
+    <message>
+        <source>Retry</source>
+        <translation>다시 연결</translation>
+    </message>
+    <message>
+        <source>Refresh</source>
+        <translation>새로고침</translation>
+    </message>
+    <message>
+        <source>Request canceled</source>
+        <translation>요청 취소</translation>
+    </message>
+    <message>
+        <source>Check the destination, file name and transfer status.</source>
+        <translation>대상, 파일 이름 또는 전송 상태를 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Choose a download folder · </source>
+        <translation>받을 폴더 선택 · </translation>
+    </message>
+    <message>
+        <source>Upload canceled</source>
+        <translation>업로드 취소</translation>
+    </message>
+    <message>
+        <source>Paths containing control characters are not supported.</source>
+        <translation>제어 문자가 있는 경로는 사용할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>The session or folder changed. Select the destination again.</source>
+        <translation>세션이나 폴더가 변경됐습니다. 다시 선택하세요.</translation>
+    </message>
+    <message>
+        <source>Remote files · Waiting for connection</source>
+        <translation>원격 파일 · 연결 대기</translation>
+    </message>
+    <message>
+        <source>Home</source>
+        <translation>홈</translation>
+    </message>
+    <message>
+        <source>Up</source>
+        <translation>상위</translation>
+    </message>
+    <message>
+        <source>Upload file</source>
+        <translation>보내기</translation>
+    </message>
+    <message>
+        <source>Choose a file to upload</source>
+        <translation>보낼 파일 선택</translation>
+    </message>
+    <message>
+        <source>Download</source>
+        <translation>받기</translation>
+    </message>
+    <message>
+        <source>Remote folder · Enter to open, Esc to revert</source>
+        <translation>원격 폴더 · Enter로 이동, Esc로 되돌리기</translation>
+    </message>
+    <message>
+        <source>Remote folder</source>
+        <translation>원격 폴더</translation>
+    </message>
+    <message>
+        <source>Name</source>
+        <translation>이름</translation>
+    </message>
+    <message>
+        <source>Size</source>
+        <translation>크기</translation>
+    </message>
+    <message>
+        <source>
+SFTP · Waiting for connection</source>
+        <translation>
+SFTP · 연결 대기</translation>
+    </message>
+    <message>
+        <source>
+SFTP · Disconnected</source>
+        <translation>
+SFTP · 연결 종료</translation>
+    </message>
+    <message>
+        <source>Folder</source>
+        <translation>폴더</translation>
+    </message>
+    <message>
+        <source>
+SFTP · Connecting</source>
+        <translation>
+SFTP · 연결 중</translation>
+    </message>
+    <message>
+        <source>
+SFTP · Connection failed</source>
+        <translation>
+SFTP · 연결 실패</translation>
+    </message>
+    <message>
+        <source>Rusty Plumber · First run</source>
+        <translation>Rusty Plumber · 첫 실행</translation>
+    </message>
+    <message>
+        <source>Rendering and input settings</source>
+        <translation>렌더링 및 입력 설정</translation>
+    </message>
+    <message>
+        <source>Settings folder · </source>
+        <translation>설치형 개발 설정 · </translation>
+    </message>
+    <message>
+        <source>Current renderer</source>
+        <translation>현재 렌더러</translation>
+    </message>
+    <message>
+        <source>Use GPU acceleration · May increase power consumption</source>
+        <translation>GPU 가속 사용  ·  전력 사용량이 늘어날 수 있습니다</translation>
+    </message>
+    <message>
+        <source>OpenGL · Could not identify device</source>
+        <translation>OpenGL · 장치 조회 실패</translation>
+    </message>
+    <message>
+        <source>CPU Raster · OpenGL software renderer</source>
+        <translation>CPU Raster · OpenGL 소프트웨어 렌더러</translation>
+    </message>
+    <message>
+        <source>OpenGL · Will apply when a session starts</source>
+        <translation>OpenGL · 세션 시작 시 적용</translation>
+    </message>
+    <message>
+        <source>Detected device</source>
+        <translation>감지한 장치</translation>
+    </message>
+    <message>
+        <source>Active GPU</source>
+        <translation>적용 GPU</translation>
+    </message>
+    <message>
+        <source>Unavailable</source>
+        <translation>확인 불가</translation>
+    </message>
+    <message>
+        <source>Not in use</source>
+        <translation>사용 안 함</translation>
+    </message>
+    <message>
+        <source>Frame limit (FPS)</source>
+        <translation>내부 상한 (FPS)</translation>
+    </message>
+    <message>
+        <source>Light terminal</source>
+        <translation>밝은 터미널</translation>
+    </message>
+    <message>
+        <source>Monospace font</source>
+        <translation>고정폭 글꼴</translation>
+    </message>
+    <message>
+        <source>Size (pt)</source>
+        <translation>크기 (pt)</translation>
+    </message>
+    <message>
+        <source>Menu</source>
+        <translation>메뉴</translation>
+    </message>
+    <message>
+        <source>Paste</source>
+        <translation>붙여넣기</translation>
+    </message>
+    <message>
+        <source>Copy selection or paste</source>
+        <translation>선택 복사 또는 붙여넣기</translation>
+    </message>
+    <message>
+        <source>Do nothing</source>
+        <translation>동작 없음</translation>
+    </message>
+    <message>
+        <source>Right-click</source>
+        <translation>우클릭</translation>
+    </message>
+    <message>
+        <source>Copy</source>
+        <translation>복사</translation>
+    </message>
+    <message>
+        <source>Restore default shortcuts</source>
+        <translation>단축키 기본값 복원</translation>
+    </message>
+    <message>
+        <source>Start with defaults</source>
+        <translation>기본값으로 시작</translation>
+    </message>
+    <message>
+        <source>Shortcut conflict</source>
+        <translation>단축키 중복</translation>
+    </message>
+    <message>
+        <source>Choose different shortcuts for copy and paste.</source>
+        <translation>복사와 붙여넣기에 다른 키를 지정하세요.</translation>
+    </message>
+    <message>
+        <source>Shell input conflict</source>
+        <translation>셸 입력 충돌</translation>
+    </message>
+    <message>
+        <source>This shortcut will override shell input. Apply it?</source>
+        <translation>이 키를 누르면 원격 셸 입력 대신 단축키가 실행됩니다. 변경할까요?</translation>
+    </message>
+    <message>
+        <source>Cannot save settings</source>
+        <translation>설정 저장 실패</translation>
+    </message>
+    <message>
+        <source> · Check write permissions and free space in this folder.</source>
+        <translation> 폴더의 쓰기 권한과 여유 공간을 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Select Connect to start an SSH session</source>
+        <translation>새 연결을 선택해 SSH 세션을 시작하세요</translation>
+    </message>
+    <message>
+        <source>CPU Raster · OpenGL initialization failed, software rendering detected or device lost</source>
+        <translation>CPU Raster · OpenGL 초기화 실패, 소프트웨어 렌더러 또는 장치 손실</translation>
+    </message>
+    <message>
+        <source>Checking OpenGL</source>
+        <translation>OpenGL 확인 중</translation>
+    </message>
+    <message>
+        <source>OpenGL (acceleration unverified)</source>
+        <translation>OpenGL (가속 여부 미확인)</translation>
+    </message>
+    <message>
+        <source>Input is limited to 64 KiB at a time.</source>
+        <translation>한 번에 보낼 수 있는 입력은 64 KiB입니다.</translation>
+    </message>
+    <message>
+        <source>The connection changed or the input queue is full.</source>
+        <translation>연결이 바뀌었거나 입력 큐가 가득 차 전송하지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>The pasted text exceeds the input limit.</source>
+        <translation>붙여넣기 크기가 입력 상한을 초과했습니다.</translation>
+    </message>
+    <message>
+        <source>Paste blocked because it contains ESC or NUL.</source>
+        <translation>ESC 또는 NUL이 포함된 붙여넣기를 차단했습니다.</translation>
+    </message>
+    <message>
+        <source>Confirm multiline paste</source>
+        <translation>여러 줄 붙여넣기 확인</translation>
+    </message>
+    <message>
+        <source>Line breaks may execute commands.</source>
+        <translation>줄바꿈이 명령을 실행할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Checking</source>
+        <translation>확인 중</translation>
+    </message>
+    <message>
+        <source>Received %1 B · Updates %2 / Paints %3%4</source>
+        <translation>수신 %1 B · 앱 갱신 %2 / 페인트 %3%4</translation>
+    </message>
+    <message>
+        <source> · Older lines may have been discarded</source>
+        <translation> · 이전 행 삭제 가능</translation>
+    </message>
+    <message>
+        <source>CPU Raster · GPU retries disabled for this run</source>
+        <translation>CPU Raster · 이 실행에서 GPU 재시도 중지</translation>
+    </message>
+    <message>
+        <source>Match case</source>
+        <translation>대소문자 구분</translation>
+    </message>
+    <message>
+        <source>Search</source>
+        <translation>검색</translation>
+    </message>
+    <message>
+        <source>Previous</source>
+        <translation>이전</translation>
+    </message>
+    <message>
+        <source>Next</source>
+        <translation>다음</translation>
+    </message>
+    <message>
+        <source>No matching lines</source>
+        <translation>일치하는 줄이 없습니다</translation>
+    </message>
+    <message>
+        <source>%1 matching lines · %2–%3</source>
+        <translation>총 %1줄  ·  %2–%3</translation>
+    </message>
+    <message>
+        <source>Find lines containing this text in the current session.</source>
+        <translation>현재 탭에 남은 기록에서 검색어가 포함된 줄을 찾습니다.</translation>
+    </message>
+    <message>
+        <source>Searching…</source>
+        <translation>검색 중…</translation>
+    </message>
+    <message>
+        <source>Search session · </source>
+        <translation>세션 검색 · </translation>
+    </message>
+    <message>
+        <source>Text to find</source>
+        <translation>검색할 문자열</translation>
+    </message>
+    <message>
+        <source>File access failed. Check the path, permissions and connection.</source>
+        <translation>파일 접근 실패 · 경로, 권한, 연결을 확인하세요</translation>
+    </message>
+    <message>
+        <source>The name is already in use or the file could not be created.</source>
+        <translation>같은 이름이 있거나 새 파일을 만들 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Transfer canceled</source>
+        <translation>전송 취소</translation>
+    </message>
+    <message>
+        <source>Loading home folder</source>
+        <translation>홈 디렉터리 조회 중</translation>
+    </message>
+    <message>
+        <source>Uploading</source>
+        <translation>보내기</translation>
+    </message>
+    <message>
+        <source>Downloading</source>
+        <translation>받기</translation>
+    </message>
+    <message>
+        <source>Reconnecting to SFTP</source>
+        <translation>SFTP 다시 연결 중</translation>
+    </message>
+    <message>
+        <source>Loading folder</source>
+        <translation>목록 조회 중</translation>
+    </message>
+    <message>
+        <source>Source size changed during transfer</source>
+        <translation>전송 중 원본 크기가 변경되었습니다</translation>
+    </message>
+    <message>
+        <source>Upload complete · Could not refresh folder</source>
+        <translation>보내기 완료 · 목록 새로고침 실패</translation>
+    </message>
+    <message>
+        <source>Could not open an SSH channel for SFTP</source>
+        <translation>SFTP용 SSH 채널 열기 실패</translation>
+    </message>
+    <message>
+        <source>Could not send SFTP request</source>
+        <translation>SFTP 요청 전송 실패</translation>
+    </message>
+    <message>
+        <source>The server refused the SFTP request</source>
+        <translation>서버가 SFTP 요청을 거절했습니다</translation>
+    </message>
+    <message>
+        <source>Channel closed before SFTP was approved</source>
+        <translation>SFTP 승인 전 채널이 닫혔습니다</translation>
+    </message>
+    <message>
+        <source>Unexpected response while requesting SFTP</source>
+        <translation>SFTP 승인 중 예상하지 못한 응답을 받았습니다</translation>
+    </message>
+    <message>
+        <source>SFTP initialization failed</source>
+        <translation>SFTP 프로토콜 초기화 실패</translation>
+    </message>
+    <message>
+        <source>Complete</source>
+        <translation>완료</translation>
+    </message>
+    <message>
+        <source>SFTP connection timed out</source>
+        <translation>SFTP 연결 시간 초과</translation>
+    </message>
+    <message>
+        <source>Cannot list the SFTP home folder. Check the path and permissions.</source>
+        <translation>SFTP 홈 목록 조회 실패 · 경로와 권한을 확인하세요</translation>
+    </message>
+    <message>
+        <source>Language</source>
+        <translation>언어 / Language</translation>
+    </message>
+    <message>
+        <source>CPU %1   Memory %2   Users %3</source>
+        <translation>CPU %1   메모리 %2   접속자 %3</translation>
+    </message>
+    <message>
+        <source>  (unavailable)</source>
+        <translation>  (조회 불가)</translation>
+    </message>
+    <message>
+        <source>HOST KEY CHANGED
+Stored: %1
+Received: %2</source>
+        <translation>호스트 키 변경됨
+저장된 지문 %1
+수신한 지문 %2</translation>
+    </message>
+    <message>
+        <source>Host certificates are unsupported</source>
+        <translation>호스트 인증서를 지원하지 않습니다</translation>
+    </message>
+    <message>
+        <source>Could not save host trust. Connection stopped.</source>
+        <translation>호스트 키를 저장하지 못해 접속을 중단했습니다.</translation>
+    </message>
+    <message>
+        <source>Could not read trusted key</source>
+        <translation>저장된 호스트 키를 읽지 못했습니다</translation>
+    </message>
+    <message>
+        <source>PTY or shell request rejected</source>
+        <translation>서버가 PTY 또는 셸 요청을 거절했습니다</translation>
+    </message>
+    <message>
+        <source>Connection or host confirmation timed out</source>
+        <translation>연결 또는 호스트 확인 시간 초과</translation>
+    </message>
+    <message>
+        <source>SSH connection or negotiation failed</source>
+        <translation>SSH 연결 또는 협상 실패</translation>
+    </message>
+    <message>
+        <source>Login cancelled</source>
+        <translation>로그인 취소</translation>
+    </message>
+    <message>
+        <source>Disconnected before authentication</source>
+        <translation>인증 전에 연결이 종료됐습니다</translation>
+    </message>
+    <message>
+        <source>Authentication timed out</source>
+        <translation>인증 시간 초과</translation>
+    </message>
+    <message>
+        <source>Authentication error</source>
+        <translation>인증 오류</translation>
+    </message>
+    <message>
+        <source>Password rejected</source>
+        <translation>비밀번호가 거부됐습니다</translation>
+    </message>
+    <message>
+        <source>Channel unavailable</source>
+        <translation>채널을 열 수 없습니다</translation>
+    </message>
+    <message>
+        <source>PTY unavailable</source>
+        <translation>PTY를 열 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Shell unavailable</source>
+        <translation>셸을 열 수 없습니다</translation>
+    </message>
+    <message>
+        <source>PTY negotiation timed out</source>
+        <translation>PTY 협상 시간 초과</translation>
+    </message>
+    <message>
+        <source>Write failed</source>
+        <translation>입력 전송 실패</translation>
+    </message>
+    <message>
+        <source>Session closed</source>
+        <translation>세션 종료</translation>
+    </message>
+    <message>
+        <source>PTY resize failed</source>
+        <translation>PTY 크기 변경 실패</translation>
+    </message>
+    <message>
+        <source>Connection lost</source>
+        <translation>연결이 끊겼습니다</translation>
+    </message>
+    <message>
+        <source>Monitor stopped</source>
+        <translation>상태 조회 종료</translation>
+    </message>
+    <message>
+        <source>File service stopped</source>
+        <translation>파일 서비스 종료</translation>
+    </message>
+    <message>
+        <source>Remote shell ended</source>
+        <translation>원격 셸 종료</translation>
+    </message>
+    <message>
+        <source>Cancelled / disconnected locally</source>
+        <translation>사용자가 취소하거나 연결을 종료했습니다</translation>
+    </message>
+    <message>
+        <source>Saved UTF-8</source>
+        <translation>UTF-8 로그를 저장했습니다</translation>
+    </message>
+    <message>
+        <source>Save failed. Choose a new, writable filename.</source>
+        <translation>저장 실패. 쓰기 가능한 새 파일 이름을 선택하세요.</translation>
+    </message>
+    <message>
+        <source>Ping unavailable</source>
+        <translation>핑 측정 불가</translation>
+    </message>
+    <message>
+        <source>No reply</source>
+        <translation>응답 없음</translation>
+    </message>
+    <message>
+        <source>Sent %1 · Received %2 · Lost %3</source>
+        <translation>보냄 %1 · 받음 %2 · 손실 %3</translation>
+    </message>
+    <message>
+        <source>IP address</source>
+        <translation>IP 주소</translation>
+    </message>
+    <message>
+        <source>SSH status</source>
+        <translation>SSH 연결 상태</translation>
+    </message>
+    <message>
+        <source>Ping</source>
+        <translation>핑</translation>
+    </message>
+    <message>
+        <source>A host may block ping even when SSH works.</source>
+        <translation>SSH가 정상이어도 서버에서 핑 응답을 차단할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Type or paste a private key</source>
+        <translation>개인 키를 입력하거나 붙여넣으세요</translation>
+    </message>
+    <message>
+        <source>SSH key</source>
+        <translation>SSH 키</translation>
+    </message>
+    <message>
+        <source>Hide private key</source>
+        <translation>개인 키 숨기기</translation>
+    </message>
+    <message>
+        <source>Show private key</source>
+        <translation>개인 키 보기</translation>
+    </message>
+    <message>
+        <source>File: %1</source>
+        <translation>선택한 파일 · %1</translation>
+    </message>
+</context>
+</TS>

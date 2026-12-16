@@ -1,0 +1,886 @@
+#pragma once
+inline bool uiCheckFailed(int line) {
+    std::fprintf(stderr, "UI check failed at %d\n", line);
+    return false;
+}
+class DialogCheck final : public QObject {
+    bool eventFilter(QObject *, QEvent *) override;
+
+  public:
+    std::function<void(QDialog *)> inspect;
+    DialogCheck() { qApp->installEventFilter(this); }
+};
+inline bool DialogCheck::eventFilter(QObject *obj, QEvent *event) {
+    if (inspect && event->type() == QEvent::Show) {
+        auto dialog = qobject_cast<QDialog *>(obj);
+        if (dialog && dialog->isModal()) {
+            auto check = std::exchange(inspect, {});
+            QTimer::singleShot(0, dialog, [dialog, check] {
+                std::fprintf(stderr, "Checking %s\n", qPrintable(dialog->windowTitle()));
+                check(dialog);
+            });
+            QTimer::singleShot(2500, dialog, &QDialog::reject);
+        }
+    }
+    return false;
+}
+inline bool Window::check() {
+    DialogCheck dialogs;
+    bool noticesChecked = false;
+    auto about = findChild<QAction *>("about");
+    if (!about)
+        return uiCheckFailed(__LINE__);
+    dialogs.inspect = [&](QDialog *d) {
+        auto tabs = d->findChild<QTabWidget *>();
+        if (tabs && tabs->count() == 4) {
+            const auto text = [tabs](int i) {
+                return static_cast<QPlainTextEdit *>(tabs->widget(i))->toPlainText();
+            };
+            noticesChecked = tabs->tabText(0) == "GPL-3.0-only" &&
+                             text(0).contains("Version 3, 29 June 2007") &&
+                             text(1).contains("russh-sftp ") && text(1).contains("LICENSE-BoringSSL") &&
+                             text(2).contains("LESSER GENERAL PUBLIC LICENSE") &&
+                             text(3).contains("NAVER Corporation");
+        }
+        d->accept();
+    };
+    about->trigger();
+    if (!noticesChecked)
+        return uiCheckFailed(__LINE__);
+    ExitSummary summaryCheck;
+    summaryCheck.count(Phase::Idle, false);
+    summaryCheck.count(Phase::Closed, true);
+    if (summaryCheck.active || summaryCheck.transfers || !summaryCheck.question().contains("기록"))
+        return uiCheckFailed(__LINE__);
+    summaryCheck.count(Phase::Online, true);
+    if (summaryCheck.question() != "현재 1개의 세션이 연결 중입니다. 종료하시겠습니까?")
+        return uiCheckFailed(__LINE__);
+    summaryCheck.count(Phase::Connecting, false);
+    summaryCheck.count(Phase::HostKey, false);
+    summaryCheck.count(Phase::Login, false);
+    if (summaryCheck.transfers != 1 ||
+        summaryCheck.question() != "현재 4개의 세션이 연결 중입니다. 종료하시겠습니까?")
+        return uiCheckFailed(__LINE__);
+    if (qApp->windowIcon().pixmap(32).isNull() || capacity(0) != "0 B" || capacity(1023) != "1023 B" ||
+        capacity(1024) != "1.0 KiB" || capacity(1536) != "1.5 KiB" ||
+        capacity(1ULL << 20) != "1.0 MiB" || capacity(1ULL << 30) != "1.0 GiB" ||
+        capacity(1ULL << 40) != "1.0 TiB" || capacity(1ULL << 50) != "1024.0 TiB" ||
+        capacity(UINT64_MAX) != "16777216.0 TiB")
+        return uiCheckFailed(__LINE__);
+    auto &config = desk.config;
+    auto first = new Page(desk.root, "test-a", 22, config);
+    auto second = new Page(desk.root, "192.0.2.1", 2222, config);
+    adopt(first);
+    adopt(second);
+    if (!ui.tabs->tabText(0).startsWith("[test-a:22] · ") ||
+        !ui.tabs->tabText(1).startsWith("[192.0.2.1:2222] · "))
+        return uiCheckFailed(__LINE__);
+    auto term = second->term;
+    if (qEnvironmentVariableIntValue("RP_TEST_PING") == 1) {
+        auto info = new SessionInspection(this, "localhost", 22, true);
+        QEventLoop loop;
+        connect(info->findChild<QProcess *>(), &QProcess::finished, &loop, &QEventLoop::quit);
+        QTimer::singleShot(3500, &loop, &QEventLoop::quit);
+        info->updateSession("연결됨", "127.0.0.1", "demo");
+        info->show();
+        loop.exec();
+        const auto ping = info->findChild<QLabel *>("latency")->text();
+        std::fprintf(stderr, "Loopback ping %s\n", qPrintable(ping));
+        if (!ping.endsWith(" ms"))
+            return uiCheckFailed(__LINE__);
+        qApp->processEvents();
+        if (info->findChild<QLabel *>("latency")->width() < info->fontMetrics().horizontalAdvance(ping))
+            return uiCheckFailed(__LINE__);
+        info->close();
+    }
+    const auto linuxPing = parsePingReply("64 bytes from ::1: icmp_seq=1 ttl=64 time=0.042 ms");
+    const auto windowsPing = parsePingReply("Reply from 127.0.0.1: bytes=32 time<1ms TTL=128");
+    const auto localizedPing = parsePingReply("192.0.2.2의 응답: 바이트=32 시간=100ms TTL=64");
+    if (!linuxPing || linuxPing->ms != 0.042 || !windowsPing || windowsPing->display() != "<1 ms" ||
+        !localizedPing || localizedPing->ms != 100 || localizedPing->color() == linuxPing->color() ||
+        PingReply{250, false}.color() == localizedPing->color() ||
+        parsePingReply("Request timed out.\nMinimum = 0ms, Maximum = 0ms, Average = 0ms") ||
+        parsePingReply("Reply from 192.0.2.1: Destination host unreachable."))
+        return uiCheckFailed(__LINE__);
+    auto menuAction = [](QMenu &menu, QString name) -> QAction * {
+        for (auto action : menu.actions())
+            if (action->text() == name)
+                return action;
+        return nullptr;
+    };
+    QMenu firstMenu;
+    populateTabMenu(firstMenu, first);
+    for (const auto name :
+         {"세션 닫기", "재접속", "연결 상태 점검", "탭 복제", "탭 색상 지정", "세션 정보"})
+        if (!menuAction(firstMenu, name))
+            return uiCheckFailed(__LINE__);
+    menuAction(firstMenu, "세션 정보")->trigger();
+    if (!first->inspection || second->inspection || current() != second ||
+        first->inspection->windowTitle() != "세션 정보" || first->inspection->isModal())
+        return uiCheckFailed(__LINE__);
+    first->inspection->close();
+    menuAction(firstMenu, "연결 상태 점검")->trigger();
+    if (first->inspection->windowTitle() != "연결 상태 점검")
+        return uiCheckFailed(__LINE__);
+    first->inspection->close();
+    auto colors = menuAction(firstMenu, "탭 색상 지정")->menu();
+    colors->actions().first()->trigger();
+    if (!first->tabColor.isValid() || ui.tabs->tabData(0).value<QColor>() != first->tabColor ||
+        second->tabColor.isValid() || current() != second)
+        return uiCheckFailed(__LINE__);
+    colors->actions().last()->trigger();
+    if (first->tabColor.isValid())
+        return uiCheckFailed(__LINE__);
+    QMenu secondMenu;
+    populateTabMenu(secondMenu, second);
+    auto tabsBefore = ui.tabs->grab().toImage();
+    menuAction(secondMenu, "탭 색상 지정")->menu()->actions().at(5)->trigger();
+    auto category = second->tabColor;
+    if (!category.isValid() || tabsBefore == ui.tabs->grab().toImage())
+        return uiCheckFailed(__LINE__);
+    if (ui.book->count() != 2 || pages.size() != 2 || current() != second ||
+        term->font().pointSize() != 10 || term->font().family() != "D2Coding" ||
+        !QFontDatabase::families().contains("D2Coding")) {
+        return uiCheckFailed(__LINE__);
+    }
+    if (ui.outer->orientation() != Qt::Horizontal || ui.left->orientation() != Qt::Vertical ||
+        ui.outer->widget(0) != ui.left || !ui.left->widget(0)->isAncestorOf(ui.history) ||
+        ui.left->widget(1) != ui.files || !ui.outer->widget(1)->isAncestorOf(ui.tabs) ||
+        !ui.outer->widget(1)->isAncestorOf(term) || !menuBar()->actions().size() ||
+        !findChild<QToolBar *>()) {
+        return uiCheckFailed(__LINE__);
+    }
+    const QString sample = "Error ERROR\n모두 정상\n한글 error.\nERRORX\n";
+    if (matchingLines(sample, "error", Qt::CaseInsensitive) !=
+            QStringList{"Error ERROR", "한글 error.", "ERRORX"} ||
+        matchingLines(sample, "error", Qt::CaseSensitive) != QStringList{"한글 error."} ||
+        matchingLines(sample, "한글 ERROR.", Qt::CaseInsensitive) != QStringList{"한글 error."} ||
+        !matchingLines(sample, "error.*", Qt::CaseInsensitive).isEmpty() ||
+        !matchingLines(sample, "", Qt::CaseInsensitive).isEmpty() || search->isEnabled() ||
+        search->shortcut() != QKeySequence("Ctrl+Shift+F"))
+        return uiCheckFailed(__LINE__);
+    for (auto label : statusBar()->findChildren<QLabel *>())
+        if (label->text().contains("FPS") || label->text().contains("Raster") ||
+            label->text().contains("OpenGL"))
+            return uiCheckFailed(__LINE__);
+    bool settingsShown = false;
+    dialogs.inspect = [&](QDialog *d) {
+        QStringList fields;
+        for (auto label : d->findChildren<QLabel *>())
+            fields.append(label->text());
+        settingsShown = fields.contains("OpenGL") && fields.contains("적용 GPU") &&
+                        fields.contains("Test GPU") && fields.contains("내부 상한 (FPS)");
+        d->reject();
+    };
+    if (configure(this, desk.root, config, "OpenGL", "Test GPU") || !settingsShown)
+        return uiCheckFailed(__LINE__);
+    if (!softwareGpu("Mesa llvmpipe") || softwareGpu("Example GPU"))
+        return uiCheckFailed(__LINE__);
+    auto gpuConfig = config;
+    gpuConfig["gpu"] = true;
+    bool noSession = false;
+    dialogs.inspect = [&](QDialog *d) {
+        QStringList labels;
+        for (auto label : d->findChildren<QLabel *>())
+            labels.append(label->text());
+        noSession = labels.contains("감지한 장치") && !labels.contains("사용 안 함") &&
+                    labels.join(' ').contains("OpenGL");
+        d->reject();
+    };
+    if (configure(this, desk.root, gpuConfig, {}) || !noSession)
+        return uiCheckFailed(__LINE__);
+    auto selectLanguage = [&](const QString &code) {
+        auto prefs = findChild<QAction *>("preferences");
+        if (!prefs)
+            return uiCheckFailed(__LINE__);
+        dialogs.inspect = [&](QDialog *d) {
+            auto box = d->findChild<QComboBox *>("language");
+            if (!box || box->findData(code) < 0) {
+                d->reject();
+                return;
+            }
+            box->setCurrentIndex(box->findData(code));
+            d->accept();
+        };
+        prefs->trigger();
+        sync();
+        auto stored = QJsonDocument::fromJson(qs(load_settings(rs(desk.root))).toUtf8()).object();
+        return stored["language"].toString() == code;
+    };
+    auto fileToolsMatch = [](FilePanel *files, const QStringList &tips) {
+        auto bar = files->findChild<QToolBar *>("fileActions");
+        const Tool icons[] = {Tool::Home, Tool::Up, Tool::Refresh, Tool::Upload, Tool::Download};
+        if (!bar || tips.size() != qsizetype(std::size(icons)))
+            return false;
+        const auto actions = bar->actions();
+        if (actions.size() != tips.size())
+            return false;
+        for (int i = 0; i < actions.size(); ++i) {
+            auto button = qobject_cast<QToolButton *>(bar->widgetForAction(actions.at(i)));
+            if (!button || button->toolButtonStyle() != Qt::ToolButtonIconOnly ||
+                button->toolTip() != tips.at(i) || button->icon().isNull() ||
+                button->icon().pixmap(16).toImage() != toolIcon(icons[i]).pixmap(16).toImage())
+                return false;
+        }
+        return true;
+    };
+    auto identity = second->core.operator->();
+    if (!selectLanguage("en") ||
+        !fileToolsMatch(second->files, {"Home", "Up", "Refresh", "Upload file", "Download"}) ||
+        summaryCheck.question() != "There are currently 4 active sessions. Exit?" ||
+        ui.book->tabText(0) != "History" || search->text() != "Search session" ||
+        menuBar()->actions().first()->text() != "Session" || ui.dock->text() != "Dock" ||
+        second->files->findChild<QTreeWidget *>()->headerItem()->text(1) != "Size" ||
+        second->files->findChild<QLineEdit *>("remotePath")->placeholderText() != "Remote folder" ||
+        second->footer->findChild<QLabel *>()->text() != "Disconnected." ||
+        translatedMessage("Authentication error") != "Authentication error" || !selectLanguage("ko") ||
+        ui.book->tabText(0) != "접속 기록" || search->text() != "세션 검색" ||
+        translatedMessage("Authentication error") != "인증 오류" ||
+        current()->core.operator->() != identity)
+        return uiCheckFailed(__LINE__);
+    QAction probe;
+    QLabel display;
+    int delivered = 0;
+    connect(&probe, &QAction::triggered, &display, [&] {
+        display.setText(QString::number(default_fps()));
+        if (QThread::currentThread() == qApp->thread())
+            ++delivered;
+    });
+    probe.trigger();
+    if (delivered != 1 || display.text() != "60") {
+        return uiCheckFailed(__LINE__);
+    }
+    Sites sampleSites;
+    for (int port : {22, 2222}) {
+        Site site;
+        site.host = rs("192.0.2.1");
+        site.port = port;
+        site.seen = QDateTime(QDate(2026, 12, 15), QTime(9, 5)).toSecsSinceEpoch();
+        site.favorite = port == 2222;
+        sampleSites.entries.push_back(std::move(site));
+    }
+    showSites(sampleSites);
+    if (ui.history->count() != 2 || ui.favorites->count() != 1 ||
+        ui.history->item(0)->text() != "[192.0.2.1:22] 12-15 09:05" ||
+        ui.history->item(1)->data(Qt::UserRole + 1).toInt() != 2222 ||
+        ui.history->item(0)->icon().pixmap(16).toImage() !=
+            toolIcon(Tool::Session).pixmap(16).toImage() ||
+        ui.history->item(1)->icon().pixmap(16).toImage() != toolIcon(Tool::Star).pixmap(16).toImage())
+        return uiCheckFailed(__LINE__);
+    ui.history->setCurrentRow(0);
+    auto horizontal = ui.outer->sizes(), vertical = ui.left->sizes();
+    ui.outer->setSizes({435, 640});
+    ui.left->setSizes({325, 300});
+    if (ui.outer->sizes() == horizontal || ui.left->sizes() == vertical) {
+        return uiCheckFailed(__LINE__);
+    }
+    if (ui.history->currentRow() != 0 || ui.tabs->currentIndex() != 1) {
+        return uiCheckFailed(__LINE__);
+    }
+    for (auto splitter : {ui.outer, ui.left}) {
+        auto handle = splitter->handle(1);
+        const bool horizontal = splitter->orientation() == Qt::Horizontal;
+        if (splitter->handleWidth() != 1 || (horizontal ? handle->width() : handle->height()) <= 1)
+            return uiCheckFailed(__LINE__);
+        if (splitter->devicePixelRatioF() == 1) {
+            const auto center = handle->geometry().center();
+            const auto delta = horizontal ? QPoint(1, 0) : QPoint(0, 1);
+            const auto strip = splitter->grab(QRect(center - delta, center + delta)).toImage();
+            const QColor divider("#d2d7dd");
+            if (strip.pixelColor(delta) != divider || strip.pixelColor(0, 0) == divider ||
+                strip.pixelColor(delta * 2) == divider)
+                return uiCheckFailed(__LINE__);
+        }
+    }
+    if (config["gpu"].toBool() || default_fps() != 60 || config["fps"].toInt() != 60 ||
+        term->renderer != "CPU Raster") {
+        return uiCheckFailed(__LINE__);
+    }
+    FrameGate gate;
+    gate.visible = true;
+    int count = 0;
+    for (qint64 now = 0; now < 60000000000LL; now += 16666667) {
+        gate.dirty = true;
+        if (gate.take(now))
+            ++count;
+        gate.dirty = true;
+        if (gate.take(now + 16666666)) {
+            return uiCheckFailed(__LINE__);
+        }
+    }
+    if (count != 3600) {
+        return uiCheckFailed(__LINE__);
+    }
+    gate.visible = false;
+    if (gate.take(61000000000LL)) {
+        return uiCheckFailed(__LINE__);
+    }
+    gate.visible = true;
+    if (!gate.take(62000000000LL) || gate.take(63000000000LL)) {
+        return uiCheckFailed(__LINE__);
+    }
+    SecretEdit edit;
+    edit.insert("fake");
+    int firstMask = edit.maskCount();
+    edit.insert("2");
+    if (edit.text() != "fake2" || firstMask < 8 || firstMask > 16 || firstMask == edit.maskCount()) {
+        return uiCheckFailed(__LINE__);
+    }
+    edit.setSelection(1, 2);
+    edit.backspace();
+    if (edit.text() != "fe2" || edit.maskCount() < 8) {
+        return uiCheckFailed(__LINE__);
+    }
+    edit.selectAll();
+    edit.backspace();
+    if (edit.maskCount() || !edit.text().isEmpty()) {
+        return uiCheckFailed(__LINE__);
+    }
+    {
+        SignIn signIn(this, "[server.example:22]");
+        auto user = signIn.findChild<QLineEdit *>("username");
+        auto secret = signIn.findChild<QLineEdit *>("secret");
+        auto body = signIn.findChild<QPlainTextEdit *>("keyBody");
+        auto eye = signIn.findChild<QToolButton *>("showKey");
+        auto toggle = signIn.findChild<QPushButton *>("keyMode");
+        auto submit = signIn.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+        if (!user || !secret || !body || !eye || !toggle || submit->isEnabled() ||
+            secret->echoMode() != QLineEdit::NoEcho || toggle->isChecked() ||
+            !body->isHidden() || secret->accessibleName() != "비밀번호")
+            return uiCheckFailed(__LINE__);
+        user->setText("demo");
+        secret->setText("sample password");
+        if (!submit->isEnabled())
+            return uiCheckFailed(__LINE__);
+        signIn.show();
+        qApp->processEvents();
+        const int collapsed = signIn.height();
+        const auto passwordPos = secret->pos();
+        toggle->click();
+        qApp->processEvents();
+        if (user->text() != "demo" || !secret->text().isEmpty() || submit->isEnabled() ||
+            !body->isVisible() || eye->isChecked() || eye->isEnabled() ||
+            secret->accessibleName() != "키 암호" || toggle->text() != "SSH 키" ||
+            secret->pos() != passwordPos || toggle->x() >= secret->x() || body->y() <= toggle->y() ||
+            signIn.height() <= collapsed)
+            return uiCheckFailed(__LINE__);
+        secret->setText("sample passphrase");
+        signIn.chooseFile("/sample/한글 key");
+        if (!body->placeholderText().endsWith("한글 key") || !submit->isEnabled() ||
+            eye->isEnabled() || secret->text().isEmpty())
+            return uiCheckFailed(__LINE__);
+        const QString sampleKey = "synthetic\nkey body";
+        if (QGuiApplication::platformName() == "offscreen") {
+            auto paste = signIn.findChild<QPushButton *>("pasteKey");
+            if (!paste)
+                return uiCheckFailed(__LINE__);
+            QApplication::clipboard()->setText(sampleKey);
+            paste->click();
+            QApplication::clipboard()->clear();
+        } else {
+            body->setPlainText(sampleKey);
+        }
+        if (!secret->text().isEmpty() || body->toPlainText() != sampleKey ||
+            !submit->isEnabled() || eye->isChecked() || !eye->isEnabled() ||
+            body->placeholderText().contains("한글 key"))
+            return uiCheckFailed(__LINE__);
+        const auto masked = body->grab().toImage();
+        if (QGuiApplication::platformName() == "offscreen") {
+            body->selectAll();
+            body->copy();
+            if (QApplication::clipboard()->text() == sampleKey)
+                return uiCheckFailed(__LINE__);
+            QApplication::clipboard()->clear();
+            body->moveCursor(QTextCursor::End);
+        }
+        eye->click();
+        if (!eye->isChecked() || body->grab().toImage() == masked || body->toPlainText() != sampleKey)
+            return uiCheckFailed(__LINE__);
+        eye->click();
+        if (eye->isChecked() || body->grab().toImage() != masked)
+            return uiCheckFailed(__LINE__);
+        body->clear();
+        if (submit->isEnabled())
+            return uiCheckFailed(__LINE__);
+        body->insertPlainText(sampleKey);
+        eye->click();
+        secret->setText("another passphrase");
+        toggle->click();
+        qApp->processEvents();
+        if (!secret->text().isEmpty() || !body->toPlainText().isEmpty() || !submit->isEnabled() ||
+            eye->isChecked() || body->isVisible() || signIn.height() != collapsed)
+            return uiCheckFailed(__LINE__);
+        toggle->click();
+        if (submit->isEnabled() || user->text() != "demo")
+            return uiCheckFailed(__LINE__);
+    }
+    Token id{1, 3};
+    State s{id, Phase::Online, {}, true};
+    if (!pasteAllowed(s, id, true, true) || pasteAllowed(s, {2, 3}, true, true) ||
+        pasteAllowed(s, {1, 2}, true, true) || pasteAllowed(s, id, false, true) ||
+        pasteAllowed(s, id, true, false)) {
+        return uiCheckFailed(__LINE__);
+    }
+    s.phase = Phase::Closed;
+    if (pasteAllowed(s, id, true, true)) {
+        return uiCheckFailed(__LINE__);
+    }
+    if (pasted("x\r\n", true) != "\x1b[200~x\r\n\x1b[201~") {
+        return uiCheckFailed(__LINE__);
+    }
+    const auto homeIcon = toolIcon(Tool::Home).pixmap(QSize(16, 16), 1.0).toImage();
+    if (homeIcon.pixelColor(8, 2).red() < 230 || homeIcon.pixelColor(3, 11).green() < 230 ||
+        homeIcon.pixelColor(6, 9).blue() <= homeIcon.pixelColor(6, 9).red())
+        return uiCheckFailed(__LINE__);
+    auto splitAction = [&](Page *page, QString title) {
+        QMenu menu;
+        populateTabMenu(menu, page);
+        auto action = menuAction(menu, title);
+        if (!action || !action->isEnabled())
+            return false;
+        if (auto choices = action->menu())
+            action = choices->actions().first();
+        action->trigger();
+        return true;
+    };
+    activateWindow();
+    qApp->processEvents();
+    if (!splitAction(first, "좌우 분할"))
+        return uiCheckFailed(__LINE__);
+    auto group = first->group();
+    if (!group || group != second->group() || group->orientation() != Qt::Horizontal ||
+        !first->isVisible() || !second->isVisible() || current() != first ||
+        !first->heading->text().contains("[test-a:22]") || !second->heading->isVisible() ||
+        ui.files->currentWidget() != first->files)
+        return uiCheckFailed(__LINE__);
+    qApp->processEvents();
+    group->setSizes({3 * group->width() / 5, 2 * group->width() / 5});
+    const auto ratio = group->sizes();
+    if (ratio[0] <= ratio[1])
+        return uiCheckFailed(__LINE__);
+    Panel transfer;
+    transfer.revision = 10;
+    transfer.path = rs("/demo/a");
+    transfer.transfer = transfer.busy = true;
+    first->files->displayPanel(transfer);
+    QDialog preview;
+    preview.setResult(QDialog::Accepted);
+    first->term->previewDialog = &preview;
+    const QPointF click(20, 20);
+    for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type, click, second->term->mapToGlobal(click), Qt::LeftButton,
+                          type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton,
+                          Qt::NoModifier);
+        QApplication::sendEvent(second->term, &event);
+    }
+    first->term->previewDialog = nullptr;
+    if (current() != second || !second->term->hasFocus() || first->term->hasFocus() ||
+        !second->term->inputTarget || first->term->inputTarget ||
+        preview.result() != QDialog::Rejected || !status->toolTip().startsWith(second->address()) ||
+        ui.files->currentWidget() != second->files || !first->files->transferring ||
+        !ui.tabs->tabText(0).endsWith(" ↕") || group->sizes() != ratio)
+        return uiCheckFailed(__LINE__);
+    first->heading->setFocus();
+    if (current() != first || !first->term->hasFocus() || ui.files->currentWidget() != first->files ||
+        first->files->findChild<QLineEdit *>("remotePath")->text() != "/demo/a")
+        return uiCheckFailed(__LINE__);
+    first->files->reset();
+    const auto leftFrames = first->term->requests, rightFrames = second->term->requests;
+    first->term->dirty();
+    first->term->dirty();
+    second->term->dirty();
+    frameTimer.stop();
+    frames.next = 0;
+    dispatchFrames();
+    if (first->term->requests != leftFrames + 1 || second->term->requests != rightFrames + 1 ||
+        frames.dirty || !splitAction(first, "분할 방향 전환") || group->orientation() != Qt::Vertical ||
+        !splitAction(second, "분할 해제") || current() != second || first->group() || second->group() ||
+        !second->heading->isHidden() || first->isVisible() || !second->isVisible())
+        return uiCheckFailed(__LINE__);
+    const auto hiddenFrames = first->term->requests;
+    first->term->dirty();
+    second->term->dirty();
+    frameTimer.stop();
+    frames.next = 0;
+    dispatchFrames();
+    if (first->term->requests != hiddenFrames || second->term->requests != rightFrames + 2)
+        return uiCheckFailed(__LINE__);
+    auto third = new Page(desk.root, first->host, first->port, config);
+    adopt(third);
+    if (!splitAction(second, "상하 분할") || !second->group() ||
+        second->group()->orientation() != Qt::Vertical || !splitAction(first, "분할 영역 추가") ||
+        !third->group() || third->group() != first->group() || third->group()->count() != 3)
+        return uiCheckFailed(__LINE__);
+    third->term->setFocus();
+    if (current() != third || ui.files->currentWidget() != third->files ||
+        first->heading->text() == third->heading->text())
+        return uiCheckFailed(__LINE__);
+    third->core->stop(third->term->id);
+    sync();
+    if (!third->footer->isVisible() || first->footer->isVisible())
+        return uiCheckFailed(__LINE__);
+    QKeyEvent closeThird(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(third->term, &closeThird);
+    QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+    if (pages.size() != 2 || !first->group() || first->group()->count() != 2)
+        return uiCheckFailed(__LINE__);
+    focusPage(second);
+    const bool testGL = qEnvironmentVariableIntValue("RP_TEST_GL") == 1;
+    auto checkDevice = [term] {
+        auto surface = term->findChild<QOpenGLWidget *>();
+        if (!surface)
+            return uiCheckFailed(__LINE__);
+        QEventLoop loop;
+        QObject::connect(surface, &QOpenGLWidget::frameSwapped, &loop, &QEventLoop::quit);
+        QTimer::singleShot(2500, &loop, &QEventLoop::quit);
+        surface->update();
+        loop.exec();
+        std::fprintf(stderr, "Renderer %s / %s\n", qPrintable(term->renderer),
+                     qPrintable(term->gpuDevice()));
+        return term->renderer.startsWith("OpenGL (") && !term->gpuDevice().isEmpty() &&
+               term->gpuDevice() != "확인 중";
+    };
+    if (testGL) {
+        term->apply(gpuConfig);
+        if (!checkDevice())
+            return uiCheckFailed(__LINE__);
+    }
+    auto address = second->core.operator->();
+    auto position = ui.tabs->mapToGlobal(QPoint(25, 50));
+    ui.tabs->preview(1, true);
+    if (second->isVisible() || second->files->isVisible())
+        return uiCheckFailed(__LINE__);
+    ui.tabs->preview(1, false);
+    if (!second->isVisible() || !second->files->isVisible())
+        return uiCheckFailed(__LINE__);
+    QPointer<Window> detached = detach(1, position);
+    if (!detached || detached == this || current() != first || detached->current() != second ||
+        first->group() || second->group() || !first->heading->isHidden() ||
+        !detached->ui.tabs->tabText(0).startsWith("[192.0.2.1:2222] · ") ||
+        detached->ui.tabs->tabData(0).value<QColor>() != category ||
+        !detached->floating || detached->ui.left->isVisible() || detached->ui.tools->isVisible() ||
+        detached->statusBar()->isVisible() || !detached->ui.dock->isVisible() ||
+        detached->current()->core.operator->() != address ||
+        detached->ui.files->currentWidget() != second->files ||
+        ui.files->currentWidget() != first->files) {
+        return uiCheckFailed(__LINE__);
+    }
+    menuAction(secondMenu, "탭 색상 지정")->menu()->actions().last()->trigger();
+    if (second->tabColor != category)
+        return uiCheckFailed(__LINE__);
+    if (testGL && !checkDevice())
+        return uiCheckFailed(__LINE__);
+    if (QGuiApplication::platformName() == "offscreen") {
+        if (!selectLanguage("en"))
+            return uiCheckFailed(__LINE__);
+        detached->sync();
+        if (detached->ui.dock->text() != "Dock" || !selectLanguage("ko"))
+            return uiCheckFailed(__LINE__);
+        detached->sync();
+        if (detached->ui.dock->text() != "원래 창으로")
+            return uiCheckFailed(__LINE__);
+        auto bar = detached->ui.tabs;
+        const auto from = bar->tabRect(0).center();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        const QPointF to = ui.tabs->tabRect(0).center();
+#else
+        const QPoint to = ui.tabs->tabRect(0).center();
+#endif
+        bool previewed = false;
+        auto show = bar->preview;
+        bar->preview = [&, bar, to](int index, bool active) {
+            show(index, active);
+            if (!active)
+                return;
+            previewed = bar->dragging && !second->isVisible();
+            auto drag = bar->findChild<QDrag *>();
+            if (drag) {
+                auto data = drag->mimeData();
+                QDragEnterEvent enter(to, Qt::MoveAction, data, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(ui.tabs, &enter);
+                QDropEvent drop(to, Qt::MoveAction, data, Qt::LeftButton, Qt::NoModifier);
+                QApplication::sendEvent(ui.tabs, &drop);
+                previewed &= drop.isAccepted() && !drag->pixmap().isNull() && !data->hasText();
+            } else
+                previewed = false;
+        };
+        QMouseEvent press(QEvent::MouseButtonPress, from, bar->mapToGlobal(from), Qt::LeftButton,
+                          Qt::LeftButton, Qt::NoModifier);
+        auto moved = from + QPoint(0, bar->height() + 50);
+        QMouseEvent motion(QEvent::MouseMove, moved, bar->mapToGlobal(moved), Qt::NoButton,
+                           Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(bar, &press);
+        QApplication::sendEvent(bar, &motion);
+        bar->preview = show;
+        if (!previewed) {
+            std::fprintf(stderr, "Tab drag or drop failed\n");
+            return uiCheckFailed(__LINE__);
+        }
+    } else
+        detached->ui.tabs->moveTabTo(0, ui.tabs, position);
+    if (detached->isVisible() || current() != second || pages.size() != 2 ||
+        !ui.tabs->tabText(1).startsWith("[192.0.2.1:2222] · ") ||
+        ui.tabs->tabData(1).value<QColor>() != category ||
+        current()->core.operator->() != address || !second->files->isVisible())
+        return uiCheckFailed(__LINE__);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    if (detached)
+        return uiCheckFailed(__LINE__);
+    if (testGL && !checkDevice())
+        return uiCheckFailed(__LINE__);
+    auto before = second->core->state();
+    term->simulateFailure();
+    if (!term->renderer.startsWith("CPU Raster ·") || !sameTarget(before.id, second->core->state().id)) {
+        return uiCheckFailed(__LINE__);
+    }
+    delete take(1);
+    if (detach(0, position) != this || !floating || current() != first || ui.left->isVisible())
+        return uiCheckFailed(__LINE__);
+    ui.dock->click();
+    if (floating || !ui.left->isVisible() || current() != first || !ui.tools->isVisible())
+        return uiCheckFailed(__LINE__);
+    for (QString folder : {QString("/한글/"), QString("/")}) {
+        bool uploadChecked = false;
+        dialogs.inspect = [&](QDialog *d) {
+            QStringList fields;
+            for (auto label : d->findChildren<QLabel *>())
+                if (label->textFormat() == Qt::PlainText)
+                    fields.append(label->text());
+            auto box = d->findChild<QDialogButtonBox *>();
+            if (box) {
+                for (auto button : box->buttons())
+                    if (auto b = qobject_cast<QPushButton *>(button); b && b->isDefault())
+                        uploadChecked =
+                            box->buttonRole(b) == QDialogButtonBox::RejectRole &&
+                            fields.contains("[test-a]:22") && fields.contains("report 1.txt") &&
+                            fields.contains(folder + "report 1.txt") &&
+                            fields.contains("내 PC · " +
+                                            QDir::toNativeSeparators(
+                                                QFileInfo("/local/report 1.txt").absolutePath()));
+            }
+            d->reject();
+        };
+        if (confirmUpload(this, "/local/report 1.txt", "[test-a]:22", folder) || !uploadChecked)
+            return uiCheckFailed(__LINE__);
+    }
+    if (logPath("sample") != "sample.log" || logPath("demo.LOG") != "demo.LOG" ||
+        !logPath({}).isEmpty()) {
+        return uiCheckFailed(__LINE__);
+    }
+    Panel panel;
+    panel.message = rs("서버가 SFTP 요청을 거절했습니다");
+    first->files->displayPanel(panel);
+    int retries = 0;
+    for (auto button : first->files->findChildren<QToolButton *>()) {
+        if (button->isEnabled() && button->toolTip() == "다시 연결")
+            ++retries;
+        if (button->isEnabled() && button->text() == "보내기")
+            return uiCheckFailed(__LINE__);
+    }
+    if (retries != 1)
+        return uiCheckFailed(__LINE__);
+    panel.revision = 1;
+    panel.path = rs("/home/demo");
+    Entry entry;
+    entry.name = rs("start.sh");
+    entry.regular = true;
+    entry.executable = false;
+    panel.entries.push_back(std::move(entry));
+    first->files->displayPanel(panel);
+    if (!fileToolsMatch(first->files, {"홈", "상위", "새로고침", "보내기", "받기"}))
+        return uiCheckFailed(__LINE__);
+    auto pathEdit = first->files->findChild<QLineEdit *>("remotePath");
+    auto tree = first->files->findChild<QTreeWidget *>("remote");
+    auto actions = first->files->findChild<QToolBar *>("fileActions");
+    auto layout = first->files->layout();
+    layout->activate();
+    auto title = first->files->findChild<QLabel *>("location");
+    if (!title || !actions || title->y() != 0 || title->height() != actions->y())
+        return uiCheckFailed(__LINE__);
+    if (!pathEdit || !tree || !actions || pathEdit->text() != "/home/demo" ||
+        pathEdit->placeholderText() != "원격 폴더" || !pathEdit->isEnabled() ||
+        layout->indexOf(actions) >= layout->indexOf(pathEdit) ||
+        layout->indexOf(pathEdit) >= layout->indexOf(tree) || tree->font().pointSize() != 9 ||
+        tree->iconSize().height() != tree->fontMetrics().height() || tree->topLevelItemCount() != 1)
+        return uiCheckFailed(__LINE__);
+    if (tree->topLevelItem(0)->icon(0).cacheKey() != fileIcon(FileKind::Script).cacheKey() ||
+        fileKind("a.SH", false, true, true) != FileKind::Script ||
+        fileKind("a.sh", true, false, true) != FileKind::Folder ||
+        fileKind("a.sh", false, false, false) != FileKind::Unknown)
+        return uiCheckFailed(__LINE__);
+    if (fileKind("d", true, false, false) != FileKind::Folder ||
+        fileKind("a.TXT", false, true, false) != FileKind::Document ||
+        fileKind("tool", false, true, true) != FileKind::Executable ||
+        fileKind("a.py", false, true, false) == FileKind::Script ||
+        fileKind("?", false, true, false) != FileKind::Unknown)
+        return uiCheckFailed(__LINE__);
+    const auto paper = fileIcon(FileKind::Unknown).pixmap(QSize(16, 16), 2.0).toImage();
+    if (!paper.pixelColor(8, 16).alpha() || paper.pixelColor(31, 16).alpha())
+        return uiCheckFailed(__LINE__);
+    pathEdit->setText("../한글 폴더");
+    panel.busy = true;
+    first->files->displayPanel(panel);
+    panel.busy = false;
+    ++panel.revision;
+    first->files->displayPanel(panel);
+    if (pathEdit->text() != "../한글 폴더" || tree->isEnabled() ||
+        actions->actions().last()->isEnabled() || !actions->actions().at(2)->isEnabled())
+        return uiCheckFailed(__LINE__);
+    pathEdit->setFocus();
+    QKeyEvent revert(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+    QApplication::sendEvent(pathEdit, &revert);
+    if (pathEdit->text() != "/home/demo" || !tree->isEnabled())
+        return uiCheckFailed(__LINE__);
+    const QString sampleName = "한글 파일.txt";
+    const Token original{15, 2};
+    auto file = std::make_shared<FileExport>(original, 4, sampleName);
+    const auto folderPath = file->directory();
+    if (folderPath.isEmpty() || !file->matches(original, 4, sampleName) ||
+        file->matches({16, 2}, 4, sampleName) || file->matches({15, 3}, 4, sampleName) ||
+        file->matches(original, 5, sampleName) || file->matches(original, 4, "other.txt"))
+        return uiCheckFailed(__LINE__);
+    QFile sampleFile(QDir(folderPath).filePath(sampleName));
+    if (!sampleFile.open(QIODevice::WriteOnly) || sampleFile.write("sample") != 6)
+        return uiCheckFailed(__LINE__);
+    sampleFile.close();
+    if (!file->url().isEmpty())
+        return uiCheckFailed(__LINE__);
+    file->prepared = true;
+    if (!file->url().isEmpty())
+        return uiCheckFailed(__LINE__);
+    file->size = 6;
+    const auto localUrl = file->url();
+    if (!localUrl.isLocalFile() || localUrl.toLocalFile() != sampleFile.fileName())
+        return uiCheckFailed(__LINE__);
+    {
+        FileExportMime exported(std::move(file), localUrl);
+        auto accepted = [first](QMimeData *data, Qt::DropAction action) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+            const QPointF at(10, 10);
+#else
+            const QPoint at(10, 10);
+#endif
+            QDragEnterEvent enter(at, action, data, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(first->files, &enter);
+            return enter.isAccepted();
+        };
+        QMimeData external;
+        external.setUrls(exported.urls());
+        if (!sampleFile.exists() || exported.urls() != QList<QUrl>{localUrl} ||
+            accepted(&exported, Qt::CopyAction) || accepted(&external, Qt::MoveAction) ||
+            !accepted(&external, Qt::CopyAction))
+            return uiCheckFailed(__LINE__);
+        bool prompted = false;
+        dialogs.inspect = [&](QDialog *dialog) {
+            prompted = dialog->windowTitle() == "파일 업로드 확인";
+            dialog->reject();
+        };
+        QDropEvent drop(QPointF(10, 10), Qt::CopyAction, &external, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(first->files, &drop);
+        if (!prompted || drop.isAccepted())
+            return uiCheckFailed(__LINE__);
+    }
+    if (QFileInfo::exists(folderPath))
+        return uiCheckFailed(__LINE__);
+    for (auto button : first->files->findChildren<QToolButton *>()) {
+        if (button->text() == "다시 연결" || (button->text() == "보내기" && !button->isEnabled()))
+            return uiCheckFailed(__LINE__);
+    }
+    first->files->reset();
+    if (pathEdit->isEnabled() || !pathEdit->text().isEmpty())
+        return uiCheckFailed(__LINE__);
+    panel.done = 512;
+    panel.total = 1024;
+    if (percent(panel) != 50) {
+        return uiCheckFailed(__LINE__);
+    }
+    panel.total = panel.done = 0;
+    panel.complete = true;
+    if (percent(panel) != 100) {
+        return uiCheckFailed(__LINE__);
+    }
+    bool choseLog = false;
+    first->core->stop(first->term->id);
+    sync();
+    if (!search->isEnabled())
+        return uiCheckFailed(__LINE__);
+    bool searched = false;
+    dialogs.inspect = [&](QDialog *d) {
+        auto input = d->findChild<QLineEdit *>();
+        auto job = d->findChild<QFutureWatcherBase *>();
+        if (!input || !job || !d->windowTitle().contains(first->address()))
+            return;
+        connect(job, &QFutureWatcherBase::finished, d, [&, d] {
+            for (auto label : d->findChildren<QLabel *>())
+                if (label->text() == "일치하는 줄이 없습니다")
+                    searched = true;
+            d->accept();
+        });
+        input->setText("한글");
+        QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+        QApplication::sendEvent(input, &enter);
+    };
+    search->trigger();
+    if (!searched)
+        return uiCheckFailed(__LINE__);
+    dialogs.inspect = [&](QDialog *d) {
+        auto dialog = qobject_cast<QFileDialog *>(d);
+        if (dialog) {
+            choseLog =
+                dialog->acceptMode() == QFileDialog::AcceptSave && dialog->defaultSuffix() == "log";
+            dialog->reject();
+        }
+    };
+    QKeyEvent saveKey(QEvent::KeyPress, Qt::Key_S, Qt::NoModifier);
+    QApplication::sendEvent(first->term, &saveKey);
+    if (!choseLog || first->saving)
+        return uiCheckFailed(__LINE__);
+    auto command = std::move(first->command);
+    int key = 0;
+    first->command = [&](int value) { key = value; };
+    if (first->footer->isHidden()) {
+        return uiCheckFailed(__LINE__);
+    }
+    for (auto code : {Qt::Key_R, Qt::Key_S, Qt::Key_Return}) {
+        QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier);
+        QApplication::sendEvent(first->term, &press);
+        if (key != code) {
+            return uiCheckFailed(__LINE__);
+        }
+    }
+    first->command = std::move(command);
+    auto closeWithEnter = [&](Qt::Key code) {
+        QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier);
+        QApplication::sendEvent(current()->term, &press);
+        QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+        return isVisible() && !floating && pages.isEmpty() && ui.tabs->count() == 0 &&
+               ui.pages->currentIndex() == 0 && ui.files->currentIndex() == 0 && ui.tools->isVisible();
+    };
+    if (!closeWithEnter(Qt::Key_Return))
+        return uiCheckFailed(__LINE__);
+    auto single = new Page(desk.root, "test-c", 22, config);
+    adopt(single);
+    single->core->stop(single->term->id);
+    sync();
+    auto extra = new Page(desk.root, "test-d", 22, config);
+    adopt(extra);
+    extra->core->stop(extra->term->id);
+    sync();
+    QPointer<Window> separate = detach(1, position);
+    if (!separate || separate == this)
+        return uiCheckFailed(__LINE__);
+    QKeyEvent enter(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(extra->term, &enter);
+    QCoreApplication::sendPostedEvents(separate, QEvent::MetaCall);
+    if ((separate && separate->isVisible()) || current() != single || !isVisible())
+        return uiCheckFailed(__LINE__);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    if (detach(0, position) != this || !floating || !closeWithEnter(Qt::Key_Enter))
+        return uiCheckFailed(__LINE__);
+    std::puts("PASS sign-in modes, licenses, file drag, split panes, focus, merged frames, tab addresses, file toolbar, history icons, remote path, file icons, exit summary, icon, tab menu, ping, IEC units, languages, Rust action, layout, dividers, defaults, timer "
+              "(3600/60s), mask, "
+              "paste, fallback, D2Coding, "
+              "detach, dock, upload confirmation, progress, log, last tab, closed keys, session search, renderer "
+              "settings");
+    return true;
+}

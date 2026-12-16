@@ -1,0 +1,912 @@
+#include "page.h"
+#include "layout.h"
+#include "theme.h"
+#include "search.h"
+#include <mutex>
+#include <cstdio>
+
+namespace {
+std::mutex wakeLock;
+QSet<QObject *> windows, queued;
+const auto activity = static_cast<QEvent::Type>(QEvent::User + 12);
+} // namespace
+void wake() {
+    std::lock_guard guard(wakeLock);
+    for (auto window : windows)
+        if (!queued.contains(window)) {
+            queued.insert(window);
+            QCoreApplication::postEvent(window, new QEvent(activity));
+        }
+}
+struct Workspace {
+    QString root;
+    QJsonObject config;
+    rust::Box<Book> book;
+    Languages &languages;
+    quint64 settings = 1;
+};
+
+struct ExitSummary {
+    int active = 0;
+    int transfers = 0;
+    void count(Phase phase, bool transferring) {
+        switch (phase) {
+        case Phase::Online:
+            if (transferring)
+                ++transfers;
+            ++active;
+            break;
+        case Phase::Connecting:
+        case Phase::Login:
+        case Phase::HostKey:
+            ++active;
+            break;
+        default:
+            break;
+        }
+    }
+    QString question() const {
+        if (!active)
+            return UiText::tr("Discard unsaved output and close this window?");
+        if (active == 1)
+            return UiText::tr("There is currently 1 active session. Exit?");
+        return UiText::tr("There are currently %1 active sessions. Exit?").arg(active);
+    }
+};
+
+class Window final : public QMainWindow {
+    Workspace &desk;
+    quint64 seen = 0, settings = 0;
+    FrameGate frames;
+    QTimer frameTimer;
+    bool switching = false;
+    static qint64 nowNs() {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+    void scheduleFrame() {
+        if (frameTimer.isActive() || isMinimized())
+            return;
+        frames.visible = frames.dirty = true;
+        const auto wait = frames.waitNs(nowNs());
+        frameTimer.start(int((wait + 999999) / 1000000));
+    }
+    void dispatchFrames() {
+        frames.visible = isVisible() && !isMinimized();
+        if (!frames.visible)
+            return;
+        if (!frames.take(nowNs())) {
+            if (frames.dirty)
+                scheduleFrame();
+            return;
+        }
+        for (auto p : pages)
+            p->term->flushFrame();
+    }
+    void refreshVisible() {
+        frameTimer.stop();
+        for (auto p : pages)
+            if (p->term->isVisible())
+                p->term->dirty();
+    }
+    QList<Page *> pages;
+    Layout ui;
+    Captions captions;
+    QString language;
+    bool floating = false;
+    QPointer<Window> origin;
+    QByteArray mainGeometry;
+    QAction *reconnect, *stop, *save, *previous, *favorite, *search;
+    QLabel *stats, *status;
+    Page *current() const { return pages.value(ui.tabs->currentIndex()); }
+    QAction *action(const char *text, Tool icon, std::function<void()> handler) {
+        auto a = captions.bind(new QAction(toolIcon(icon), {}, this), text);
+        connect(a, &QAction::triggered, this, handler);
+        return a;
+    }
+    void begin(QString h = {}, int p = 22) {
+        if (h.isEmpty()) {
+            QDialog d(this);
+            d.setWindowTitle(UiText::tr("New SSH connection"));
+            QFormLayout form(&d);
+            QLineEdit target;
+            QSpinBox number;
+            target.setPlaceholderText("server.example.org");
+            target.setMaxLength(253);
+            number.setRange(1, 65535);
+            number.setValue(22);
+            form.addRow(UiText::tr("Host"), &target);
+            form.addRow(UiText::tr("Port"), &number);
+            buttons(d, form);
+            if (!d.exec())
+                return;
+            h = target.text().trimmed();
+            p = number.value();
+        }
+        auto page = new Page(desk.root, h, p, desk.config);
+        if (!page->start(false)) {
+            delete page;
+            QMessageBox::warning(this, UiText::tr("Cannot connect"),
+                                 UiText::tr("Check the host. Enter IPv6 addresses without brackets."));
+            return;
+        }
+        adopt(page);
+        wake();
+    }
+    void output(Page *page, QString message) {
+        page->notice = message;
+        if (current() == page)
+            statusBar()->showMessage(message, 12000);
+    }
+    void setFloating(bool value) {
+        if (value == floating)
+            return;
+        if (value)
+            mainGeometry = saveGeometry();
+        floating = value;
+        ui.tools->setVisible(!value);
+        menuBar()->setVisible(!value);
+        ui.left->setVisible(!value);
+        statusBar()->setVisible(!value);
+        ui.dock->setVisible(value);
+        if (!value) {
+            origin.clear();
+            restoreGeometry(mainGeometry);
+        }
+        auto page = current();
+        setWindowTitle(value && page ? siteAddress(page->host, page->port) + " · Rusty Plumber"
+                                     : "Rusty Plumber");
+    }
+    void adopt(Page *p) {
+        QScopedValueRollback<bool> guardFocus(switching, true);
+        p->term->scheduleFrame = [this] { scheduleFrame(); };
+        p->term->activated = [this, p] {
+            if (!switching && !ui.tabs->dragging && current() != p && p->isVisible() && p->group() &&
+                p->group() == ui.pages->currentWidget())
+                ui.tabs->setCurrentIndex(pages.indexOf(p));
+        };
+        pages.append(p);
+        ui.pages->addWidget(p);
+        ui.files->addWidget(p->files);
+        p->term->finishMove();
+        p->command = [this, p](int key) {
+            if (p != current() || p->term->phase != Phase::Closed || p->saving)
+                return;
+            if (key == Qt::Key_S)
+                p->saveRecord();
+            else if (key == Qt::Key_R) {
+                p->start(true);
+                sync();
+            } else
+                QTimer::singleShot(0, this, [this, page = QPointer<Page>(p), id = p->term->id] {
+                    if (page && page == current() && page->term->phase == Phase::Closed &&
+                        sameTarget(id, page->core->state().id))
+                        closeTab(pages.indexOf(page), true);
+                });
+        };
+        p->term->notice = [this, p](QString msg) { output(p, msg); };
+        {
+            QSignalBlocker guard(ui.tabs);
+            ui.tabs->setCurrentIndex(ui.tabs->addTab(siteAddress(p->host, p->port)));
+            ui.tabs->setTabData(ui.tabs->currentIndex(), p->tabColor);
+        }
+        selectPage();
+    }
+    Page *take(int index) {
+        QScopedValueRollback<bool> guardFocus(switching, true);
+        auto p = pages.at(index);
+        auto neighbor = leaveGroup(p);
+        pages.removeAt(index);
+        p->core->set_active(false);
+        p->term->prepareMove();
+        p->term->inputTarget = false;
+        p->term->scheduleFrame = {};
+        p->term->activated = {};
+        p->command = {};
+        p->term->notice = {};
+        {
+            QSignalBlocker guard(ui.tabs);
+            const bool wasCurrent = ui.tabs->currentIndex() == index;
+            ui.tabs->removeTab(index);
+            if (wasCurrent && neighbor)
+                ui.tabs->setCurrentIndex(pages.indexOf(neighbor));
+        }
+        ui.pages->removeWidget(p);
+        ui.files->removeWidget(p->files);
+        p->files->setParent(p);
+        p->files->hide();
+        p->hide();
+        selectPage();
+        return p;
+    }
+    void previewTab(int index, bool active) {
+        auto p = pages.value(index);
+        if (!p || p != current())
+            return;
+        QScopedValueRollback<bool> guardFocus(switching, true);
+        p->setVisible(!active);
+        p->files->setVisible(!active);
+        if (!active) {
+            p->term->dirty();
+            p->term->setFocus();
+        }
+    }
+    void returnTab(int index, Window *target) {
+        auto p = pages.value(index);
+        if (!p || p->prompt || p->term->previewDialog)
+            return;
+        if (!target || target == this) {
+            setFloating(false);
+            selectPage();
+            return;
+        }
+        if (&target->desk != &desk || !target->isVisible())
+            return;
+        target->setFloating(false);
+        target->adopt(take(index));
+        if (target->isMinimized())
+            target->showNormal();
+        target->raise();
+        target->activateWindow();
+        if (pages.isEmpty())
+            close();
+    }
+    Window *detach(int index, QPoint point) {
+        auto p = pages.value(index);
+        if (!p || p->prompt || p->term->previewDialog)
+            return nullptr;
+        auto size = p->size() + QSize(6, ui.tabs->height() + 12);
+        auto other = this;
+        if (pages.size() > 1) {
+            other = new Window(desk);
+            other->origin = this;
+            other->setAttribute(Qt::WA_DeleteOnClose);
+            other->adopt(take(index));
+        }
+        other->setFloating(true);
+        if (other->isMaximized() || other->isFullScreen())
+            other->showNormal();
+        other->resize(size);
+        other->move(point - QPoint(100, 18));
+        other->show();
+        other->raise();
+        other->activateWindow();
+        other->selectPage();
+        return other;
+    }
+    void closeTab(int index, bool shortcut = false) {
+        auto p = pages.value(index);
+        if (!p)
+            return;
+        if (p->saving) {
+            output(p, UiText::tr("Wait for the log to finish saving before closing."));
+            return;
+        }
+        if (!shortcut &&
+            QMessageBox::question(
+                this, UiText::tr("Close session"),
+                p->address() + "\n" +
+                    (p->files->transferring ? UiText::tr("Stop the transfer and discard unsaved output?")
+                                            : UiText::tr("Discard unsaved output?")),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+            return;
+        delete take(index);
+        if (pages.isEmpty() && floating) {
+            if (shortcut && (!origin || !origin->isVisible()))
+                setFloating(false);
+            else
+                close();
+        }
+    }
+    void reconnectTab(Page *page) {
+        if (page->saving || page->prompt)
+            return;
+        const auto state = page->core->state();
+        if (state.phase != Phase::Closed && state.phase != Phase::Idle) {
+            const auto question = page->files->transferring
+                                      ? UiText::tr("Stop the file transfer and reconnect?")
+                                      : UiText::tr("Disconnect the current session and reconnect?");
+            if (QMessageBox::question(this, UiText::tr("Reconnect"), page->address() + "\n" + question,
+                                      QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No) != QMessageBox::Yes ||
+                !pages.contains(page) || !sameTarget(state.id, page->core->state().id))
+                return;
+            page->core->stop(state.id);
+        }
+        if (!page->start(state.phase != Phase::Idle))
+            output(page, UiText::tr("Cannot connect"));
+        sync();
+    }
+    void focusPage(Page *p) {
+        if (p == current())
+            selectPage();
+        else
+            ui.tabs->setCurrentIndex(pages.indexOf(p));
+    }
+    void splitPage(Page *page, Page *other, Qt::Orientation direction) {
+        if (!pages.contains(page) || !pages.contains(other) || page == other || other->group() ||
+            page->prompt || other->prompt || page->term->previewDialog || other->term->previewDialog)
+            return;
+        QScopedValueRollback<bool> guardFocus(switching, true);
+        auto group = page->group();
+        if (!group) {
+            group = new QSplitter(direction);
+            group->setObjectName("panes");
+            group->setHandleWidth(1);
+            group->setChildrenCollapsible(false);
+            ui.pages->addWidget(group);
+            ui.pages->removeWidget(page);
+            group->addWidget(page);
+            page->show();
+        }
+        ui.pages->removeWidget(other);
+        group->addWidget(other);
+        other->show();
+        group->setSizes(QList<int>(group->count(), 1000));
+        focusPage(page);
+    }
+    Page *leaveGroup(Page *page) {
+        auto group = page->group();
+        if (!group)
+            return nullptr;
+        auto restore = [this](Page *p) {
+            ui.pages->addWidget(p);
+            p->showHeading({}, false);
+        };
+        restore(page);
+        auto neighbor = static_cast<Page *>(group->widget(0));
+        if (group->count() == 1) {
+            restore(neighbor);
+            delete group;
+        }
+        return neighbor;
+    }
+    void splitMenu(QMenu &menu, Page *page) {
+        auto addChoices = [&](const QString &name, Qt::Orientation direction) {
+            auto choices = menu.addMenu(name);
+            for (int i = 0; i < pages.size(); ++i) {
+                auto other = pages.at(i);
+                if (other == page || other->group())
+                    continue;
+                const auto label = QString("#%1  ").arg(i + 1) + siteAddress(other->host, other->port);
+                choices->addAction(
+                    label, this, [this, a = QPointer<Page>(page), b = QPointer<Page>(other), direction] {
+                        if (a && b)
+                            splitPage(a, b, direction);
+                    });
+            }
+            choices->setEnabled(!choices->isEmpty());
+        };
+        if (auto group = page->group()) {
+            addChoices(UiText::tr("Add pane"), group->orientation());
+            QPointer<Page> target(page);
+            menu.addAction(UiText::tr("Switch split direction"), this, [this, target] {
+                if (target && pages.contains(target) && target->group()) {
+                    auto group = target->group();
+                    group->setOrientation(group->orientation() == Qt::Horizontal ? Qt::Vertical
+                                                                                 : Qt::Horizontal);
+                    focusPage(target);
+                }
+            });
+            menu.addAction(UiText::tr("Unsplit"), this, [this, target] {
+                if (target && pages.contains(target) && target->group()) {
+                    QScopedValueRollback<bool> guardFocus(switching, true);
+                    leaveGroup(target);
+                    focusPage(target);
+                }
+            });
+        } else {
+            addChoices(UiText::tr("Split side by side"), Qt::Horizontal);
+            addChoices(UiText::tr("Split top and bottom"), Qt::Vertical);
+        }
+    }
+    void populateTabMenu(QMenu &menu, Page *page) {
+        const auto id = page->core->state().id;
+        auto valid = [this, target = QPointer<Page>(page), id] {
+            return target && pages.contains(target) && sameTarget(id, target->core->state().id);
+        };
+        menu.addAction(UiText::tr("Close session"), this,
+                       [this, page, valid] {
+                           if (valid())
+                               closeTab(pages.indexOf(page));
+                       })
+            ->setEnabled(!page->saving);
+        menu.addAction(UiText::tr("Reconnect"), this,
+                       [this, page, valid] {
+                           if (valid())
+                               reconnectTab(page);
+                       })
+            ->setEnabled(!page->saving && !page->prompt);
+        menu.addAction(UiText::tr("Check connection"), this, [=] {
+            if (valid())
+                page->inspect(false);
+        });
+        menu.addSeparator();
+        splitMenu(menu, page);
+        menu.addSeparator();
+        menu.addAction(UiText::tr("Duplicate tab"), this, [this, page, valid] {
+            if (valid())
+                begin(page->host, page->port);
+        });
+        auto colors = menu.addMenu(UiText::tr("Tab color"));
+        fillTabColors(colors, page->tabColor, [this, page, valid](QColor color) {
+            if (!valid())
+                return;
+            page->tabColor = color;
+            const int index = pages.indexOf(page);
+            ui.tabs->setTabData(index, color);
+            ui.tabs->update(ui.tabs->tabRect(index));
+        });
+        menu.addSeparator();
+        menu.addAction(UiText::tr("Session information"), this, [=] {
+            if (valid())
+                page->inspect(true);
+        });
+    }
+    void selectPage() {
+        auto p = current();
+        QScopedValueRollback<bool> guardFocus(switching, true);
+        for (auto other : pages) {
+            other->term->inputTarget = other == p;
+            if (other != p && other->term->previewDialog)
+                other->term->previewDialog->reject();
+        }
+        QWidget *view = p ? static_cast<QWidget *>(p) : ui.pages->widget(0);
+        if (p && p->group())
+            view = p->group();
+        ui.pages->setCurrentWidget(view);
+        ui.files->setCurrentWidget(p ? static_cast<QWidget *>(p->files) : ui.files->widget(0));
+        if (p) {
+            p->files->show();
+            p->show();
+            p->term->setFocus();
+            p->term->dirty();
+        }
+        statusBar()->clearMessage();
+        if (p && !p->notice.isEmpty())
+            statusBar()->showMessage(p->notice, 12000);
+        sync();
+    }
+    void renderStatus() {
+        auto p = current();
+        auto phase = p ? p->term->phase : Phase::Idle;
+        bool online = phase == Phase::Online, closed = phase == Phase::Closed;
+        for (auto other : pages)
+            other->core->set_active(other == p && online && isActiveWindow() && !isMinimized());
+        reconnect->setEnabled(closed && !p->saving);
+        save->setEnabled((online || closed) && !p->saving);
+        search->setEnabled(online || closed);
+        previous->setEnabled((online || closed) && p->term->id.attempt > 1);
+        stop->setEnabled(phase != Phase::Idle && !closed);
+        favorite->setEnabled(online || closed);
+        status->setText(p ? status->fontMetrics().elidedText(p->address(), Qt::ElideMiddle, 175) +
+                                " · " + p->label
+                          : UiText::tr("Idle"));
+        status->setToolTip(p ? p->address() + "\n" + p->term->diagnostics() +
+                                   (p->notice.isEmpty() ? QString() : "\n" + p->notice)
+                             : QString());
+        if (online) {
+            const auto data = p->core->system();
+            const auto users = data.users.empty() ? QString("—") : qs(data.users);
+            auto summary = UiText::tr("CPU %1   Memory %2   Users %3")
+                               .arg(data.cpu.empty() ? QString("—") : qs(data.cpu),
+                                    data.memory.empty() ? QString("—") : qs(data.memory), users);
+            stats->setText(summary + (data.failed ? UiText::tr("  (unavailable)") : QString()));
+        } else {
+            stats->clear();
+        }
+        stats->setToolTip(online ? p->address() : QString());
+    }
+    void showSites(const Sites &data) {
+        ui.history->clear();
+        ui.favorites->clear();
+        const auto terminal = toolIcon(Tool::Session);
+        const auto star = toolIcon(Tool::Star);
+        for (const auto &s : data.entries) {
+            const auto host = qs(s.host);
+            const auto label = siteAddress(host, s.port);
+            auto add = [&](QListWidget *list, const QString &title) {
+                auto item = new QListWidgetItem(s.favorite ? star : terminal, title, list);
+                item->setToolTip(title);
+                item->setData(Qt::UserRole, host);
+                item->setData(Qt::UserRole + 1, s.port);
+                item->setData(Qt::UserRole + 2, s.favorite);
+            };
+            if (s.seen)
+                add(ui.history, label + QDateTime::fromSecsSinceEpoch(s.seen).toString(" MM-dd HH:mm"));
+            if (s.favorite)
+                add(ui.favorites, label);
+        }
+    }
+    void updateBook() {
+        auto data = desk.book->sites(seen);
+        if (!data.version)
+            return;
+        seen = data.version;
+        if (data.failed) {
+            statusBar()->showMessage(
+                UiText::tr(
+                    "Cannot access connection history. Check the database and folder permissions."),
+                10000);
+            return;
+        }
+        showSites(data);
+    }
+    void setupList(QListWidget *list) {
+        connect(list, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
+            begin(item->data(Qt::UserRole).toString(), item->data(Qt::UserRole + 1).toInt());
+        });
+        connect(list, &QWidget::customContextMenuRequested, this, [this, list](QPoint pos) {
+            auto item = list->itemAt(pos);
+            if (!item)
+                return;
+            auto h = item->data(Qt::UserRole).toString();
+            auto port = item->data(Qt::UserRole + 1).toInt();
+            auto fav = item->data(Qt::UserRole + 2).toBool();
+            QMenu menu;
+            auto toggle = menu.addAction(fav ? UiText::tr("Remove from favorites")
+                                             : UiText::tr("Add to favorites"));
+            auto remove =
+                list == ui.history ? menu.addAction(UiText::tr("Remove from history")) : nullptr;
+            auto result = menu.exec(list->viewport()->mapToGlobal(pos));
+            if (!result)
+                return;
+            auto op = result == remove ? BookOp::Forget : fav ? BookOp::Unfavorite : BookOp::Favorite;
+            if (result == toggle || result == remove)
+                if (!desk.book->change(op, rs(h), port))
+                    statusBar()->showMessage(UiText::tr("Could not update the list"), 6000);
+        });
+    }
+    void sync() {
+        updateBook();
+        if (settings != desk.settings) {
+            settings = desk.settings;
+            frames.fps = desk.config["fps"].toInt(60);
+            const auto selected = desk.config["language"].toString();
+            if (language != selected) {
+                language = selected;
+                captions.refresh();
+                ui.book->setTabText(0, UiText::tr("History"));
+                ui.book->setTabText(1, UiText::tr("Favorites"));
+                statusBar()->clearMessage();
+                for (auto p : pages)
+                    p->retranslate();
+            }
+            QKeySequence key("Ctrl+Shift+F");
+            search->setShortcut(key == shortcut(desk.config, "copy") ||
+                                        key == shortcut(desk.config, "paste")
+                                    ? QKeySequence()
+                                    : key);
+            for (auto p : pages)
+                p->term->apply(desk.config);
+        }
+        for (int i = 0; i < pages.size(); ++i) {
+            auto p = pages.at(i);
+            auto old = p->notice;
+            if (p->sync(*desk.book)) {
+                if (p == current() &&
+                    (p->term->phase == Phase::Online || p->term->phase == Phase::Closed))
+                    p->term->setFocus();
+            }
+            QString title = siteAddress(p->host, p->port) + " · " + p->label +
+                            (p->files->transferring ? " ↕" : "");
+            if (p->group())
+                p->showHeading(QString("#%1  ").arg(i + 1) + title, p == current());
+            if (title != ui.tabs->tabText(i))
+                ui.tabs->setTabText(i, title);
+            if (p == current() && p->notice != old)
+                statusBar()->showMessage(p->notice, 12000);
+        }
+        renderStatus();
+        if (!QApplication::activeModalWidget()) {
+            for (auto p : pages) {
+                auto s = p->core->state();
+                if (!p->prompt && (s.phase == Phase::HostKey || s.phase == Phase::Login)) {
+                    QTimer::singleShot(0, p, [p] {
+                        if (p->prompt || QApplication::activeModalWidget())
+                            return;
+                        auto s = p->core->state();
+                        if (s.phase == Phase::HostKey || s.phase == Phase::Login)
+                            p->authenticate(s);
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    void moveScreen() {
+        auto screens = QGuiApplication::screens();
+        if (screens.size() > 1)
+            windowHandle()->setScreen(screens[(screens.indexOf(screen()) + 1) % screens.size()]);
+        move(screen()->availableGeometry().topLeft() + QPoint(24, 24));
+        refreshVisible();
+    }
+
+  public:
+    explicit Window(Workspace &workspace) : desk(workspace) {
+        setWindowTitle("Rusty Plumber");
+        resize(1160, 720);
+        frameTimer.setSingleShot(true);
+        frameTimer.setTimerType(Qt::PreciseTimer);
+        connect(&frameTimer, &QTimer::timeout, this, &Window::dispatchFrames);
+        auto add = action(QT_TRANSLATE_NOOP("UiText", "Connect"), Tool::Connect, [this] { begin(); });
+        reconnect = action(QT_TRANSLATE_NOOP("UiText", "Reconnect"), Tool::Reconnect, [this] {
+            current()->start(true);
+            sync();
+        });
+        stop = action(QT_TRANSLATE_NOOP("UiText", "Disconnect"), Tool::Disconnect, [this] {
+            auto p = current();
+            if (p->files->transferring &&
+                QMessageBox::question(this, UiText::tr("Transfer in progress"),
+                                      UiText::tr("Stop the transfer and disconnect?"),
+                                      QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No) != QMessageBox::Yes)
+                return;
+            p->core->stop(p->term->id);
+        });
+        save = action(QT_TRANSLATE_NOOP("UiText", "Save log"), Tool::Save,
+                      [this] { current()->saveRecord(); });
+        search = action(QT_TRANSLATE_NOOP("UiText", "Search session"), Tool::Search, [this] {
+            auto page = current();
+            if (!page)
+                return;
+            SearchDialog dialog(page, *page->core, page->address(), page->term->font());
+            dialog.exec();
+            wake();
+        });
+        previous = action(QT_TRANSLATE_NOOP("UiText", "Previous output"), Tool::History,
+                          [this] { current()->showPrevious(); });
+        favorite = action(QT_TRANSLATE_NOOP("UiText", "Add to favorites"), Tool::Favorite, [this] {
+            auto p = current();
+            if (desk.book->change(BookOp::Favorite, rs(p->host), p->port))
+                ui.book->setCurrentIndex(1);
+        });
+        auto prefs = action(QT_TRANSLATE_NOOP("UiText", "Settings"), Tool::Settings, [this] {
+            if (configure(this, desk.root, desk.config,
+                          current() ? current()->term->renderer : QString(),
+                          current() ? current()->term->gpuDevice() : QString())) {
+                desk.languages.select(desk.config["language"].toString());
+                ++desk.settings;
+                wake();
+            }
+        });
+        prefs->setObjectName("preferences");
+        auto move =
+            action(QT_TRANSLATE_NOOP("UiText", "Move window"), Tool::Move, [this] { moveScreen(); });
+        ui = buildLayout(*this, captions,
+                         {add, reconnect, stop, save, search, previous, favorite, prefs, move});
+        auto welcome = new QWidget;
+        auto intro = new QVBoxLayout(welcome);
+        auto prompt = new QLabel(">_");
+        prompt->setObjectName("prompt");
+        prompt->setFont(QFont("D2Coding", 25, QFont::Bold));
+        prompt->setAlignment(Qt::AlignCenter);
+        auto hint = captions.bind(
+            new QLabel, QT_TRANSLATE_NOOP(
+                            "UiText", "Select Connect or double-click an item in connection history."));
+        auto home = captions.bind(
+            new QLabel, QT_TRANSLATE_NOOP("UiText", "Your home folder will appear after you connect."));
+        for (auto label : {hint, home}) {
+            label->setObjectName("emptyHint");
+            label->setWordWrap(true);
+            label->setAlignment(Qt::AlignCenter);
+        }
+        intro->addStretch();
+        intro->addWidget(prompt);
+        intro->addWidget(hint);
+        intro->addStretch();
+        ui.pages->addWidget(welcome);
+        ui.files->addWidget(home);
+        connect(ui.tabs, &QTabBar::currentChanged, this, [this] { selectPage(); });
+        connect(ui.tabs, &QTabBar::tabCloseRequested, this, [this](int i) { closeTab(i); });
+        connect(ui.tabs, &QWidget::customContextMenuRequested, this, [this](QPoint pos) {
+            auto page = pages.value(ui.tabs->tabAt(pos));
+            if (!page || ui.tabs->dragging)
+                return;
+            QMenu menu;
+            populateTabMenu(menu, page);
+            menu.exec(ui.tabs->mapToGlobal(pos));
+        });
+        setAcceptDrops(true);
+        ui.tabs->preview = [this](int i, bool active) { previewTab(i, active); };
+        ui.tabs->moveTabTo = [this](int i, SessionTabs *target, QPoint point) {
+            if (!target) {
+                detach(i, point);
+            } else if (auto dest = dynamic_cast<Window *>(target->window()); dest && dest != this)
+                returnTab(i, dest);
+        };
+        connect(ui.dock, &QToolButton::clicked, this,
+                [this] { returnTab(ui.tabs->currentIndex(), origin); });
+        addAction(search);
+        setupList(ui.history);
+        setupList(ui.favorites);
+        status = new QLabel;
+        status->setObjectName("endpoint");
+        stats = new QLabel;
+        stats->setObjectName("systemStats");
+        statusBar()->addPermanentWidget(stats);
+        statusBar()->addPermanentWidget(status);
+        auto help =
+            captions.bind(menuBar()->addMenu(QString()), QT_TRANSLATE_NOOP("UiText", "Help"), "title");
+        auto about = help->addAction(QString(), this, [this] {
+            QDialog d(this);
+            d.setWindowTitle(UiText::tr("About Rusty Plumber"));
+            QVBoxLayout layout(&d);
+            layout.addWidget(new QLabel("Rusty Plumber " + qApp->applicationVersion() +
+                                        "    ·    GPL-3.0-only    ·    Qt " + qVersion()));
+            layout.addWidget(new QLabel(UiText::tr("You may modify and redistribute this program under "
+                                                   "GNU GPL version 3. There is no warranty.")));
+            auto tabs = new QTabWidget;
+            layout.addWidget(tabs);
+            auto read = [](const QString &file) {
+                QFile source(":/licenses/" + file);
+                if (!source.open(QIODevice::ReadOnly))
+                    return UiText::tr("License text unavailable");
+                return QString::fromUtf8(source.readAll());
+            };
+            auto addText = [tabs](QString title, QString body) {
+                auto text = new QPlainTextEdit(body);
+                text->setReadOnly(true);
+                tabs->addTab(text, title);
+            };
+            addText("GPL-3.0-only", read("GPL-3.0-only.txt"));
+            addText(UiText::tr("Rust dependencies"), read("rust-notices.txt"));
+            addText("Qt 6", "Qt Core, Gui, Widgets, Concurrent, OpenGL, OpenGLWidgets\n"
+                            "The Qt Company Ltd. and contributors\n"
+                            "https://doc.qt.io/qt-6/licensing.html\n\n" +
+                                read("LGPL-3.0-only.txt"));
+            const auto ofl = font_license();
+            addText("D2Coding 1.4.0 · OFL 1.1", QString::fromUtf8(ofl.data(), ofl.size()));
+            auto find = new QLineEdit;
+            find->setPlaceholderText(UiText::tr("Find in this tab · Enter for next match"));
+            layout.addWidget(find);
+            connect(find, &QLineEdit::returnPressed, &d, [find, tabs] {
+                auto text = static_cast<QPlainTextEdit *>(tabs->currentWidget());
+                if (!text->find(find->text())) {
+                    text->moveCursor(QTextCursor::Start);
+                    text->find(find->text());
+                }
+            });
+            d.resize(820, 560);
+            d.exec();
+        });
+        about->setObjectName("about");
+        captions.bind(about, QT_TRANSLATE_NOOP("UiText", "About Rusty Plumber"));
+        sync();
+        std::lock_guard guard(wakeLock);
+        windows.insert(this);
+    }
+    ~Window() override {
+        {
+            std::lock_guard guard(wakeLock);
+            windows.remove(this);
+            queued.remove(this);
+        }
+        switching = true;
+        frameTimer.stop();
+        delete takeCentralWidget();
+    }
+    void customEvent(QEvent *e) override {
+        if (e->type() != activity)
+            return;
+        {
+            std::lock_guard guard(wakeLock);
+            queued.remove(this);
+        }
+        sync();
+    }
+    void changeEvent(QEvent *e) override {
+        QMainWindow::changeEvent(e);
+        if (e->type() == QEvent::ActivationChange || e->type() == QEvent::WindowStateChange) {
+            if (!pages.isEmpty()) {
+                renderStatus();
+                refreshVisible();
+            }
+            wake();
+        }
+    }
+    void dragEnterEvent(QDragEnterEvent *event) override {
+        if (auto from = SessionTabs::source(event); from && from != ui.tabs)
+            event->acceptProposedAction();
+    }
+    void dropEvent(QDropEvent *event) override {
+        if (SessionTabs::source(event) != ui.tabs)
+            ui.tabs->receive(event);
+    }
+    void closeEvent(QCloseEvent *e) override {
+        if (ui.tabs->dragging) {
+            e->ignore();
+            return;
+        }
+        ExitSummary summary;
+        for (auto p : pages) {
+            if (p->saving) {
+                e->ignore();
+                output(p, UiText::tr("Wait for the log to finish saving before closing."));
+                return;
+            }
+            summary.count(p->core->state().phase, p->files->transferring);
+        }
+        if (!pages.isEmpty()) {
+            QMessageBox dialog(QMessageBox::Question, UiText::tr("Close window"), summary.question(),
+                               QMessageBox::Yes | QMessageBox::No, this);
+            dialog.setDefaultButton(QMessageBox::No);
+            if (summary.transfers)
+                dialog.setInformativeText(
+                    UiText::tr("File transfers that will stop: %1").arg(summary.transfers));
+            if (dialog.exec() != QMessageBox::Yes) {
+                e->ignore();
+                return;
+            }
+        }
+        e->accept();
+    }
+    bool check();
+};
+#include "checks.h"
+int32_t run_ui(bool test, bool safe) {
+    int argc = 1;
+    char name[] = "rusty-plumber";
+    char *argv[] = {name, nullptr};
+    QApplication app(argc, argv);
+    app.setApplicationName("RustyPlumber");
+    const auto version = app_version();
+    app.setApplicationVersion(QString::fromUtf8(version.data(), version.size()));
+    app.setDesktopFileName("rusty-plumber");
+    app.setWindowIcon(QIcon(":/rusty-plumber.png"));
+    Languages languages;
+    languages.select("ko");
+    const auto bytes = font_data();
+    const int font = QFontDatabase::addApplicationFontFromData(
+        QByteArray::fromRawData(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+    if (font < 0 && test)
+        return 3;
+    auto uiFont = app.font();
+    uiFont.setPointSize(10);
+    app.setFont(uiFont);
+    applyWorkspaceTheme(app);
+    QObject::connect(&app, &QGuiApplication::focusWindowChanged, &app, [] { wake(); });
+    std::unique_ptr<QTemporaryDir> dir;
+    if (test) {
+        dir = std::make_unique<QTemporaryDir>();
+        if (!dir->isValid())
+            return 2;
+    }
+    QString root =
+        test ? dir->path() : QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    if (root.isEmpty())
+        return 2;
+    QJsonObject cfg;
+    try {
+        cfg = QJsonDocument::fromJson(qs(load_settings(rs(root))).toUtf8()).object();
+    } catch (const std::exception &) {
+        QMessageBox::critical(
+            nullptr, UiText::tr("Cannot load settings"),
+            root + UiText::tr("/settings.toml · Check the version, format and permissions."));
+        return 2;
+    }
+    languages.select(cfg["language"].toString());
+    if (!test && !cfg["complete"].toBool() && !configure(nullptr, root, cfg, {}))
+        return 0;
+    if (safe)
+        cfg["gpu"] = false;
+    languages.select(cfg["language"].toString());
+    Workspace desk{root, cfg, open_book(rs(root)), languages};
+    if (test) {
+        Window window(desk);
+        window.show();
+        app.processEvents();
+        return window.check() ? 0 : 1;
+    }
+    auto window = new Window(desk);
+    window->setAttribute(Qt::WA_DeleteOnClose);
+    window->show();
+    auto code = app.exec();
+    QList<Window *> remaining;
+    for (auto w : QApplication::topLevelWidgets())
+        if (auto main = dynamic_cast<Window *>(w))
+            remaining << main;
+    qDeleteAll(remaining);
+    return code;
+}

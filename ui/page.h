@@ -1,0 +1,294 @@
+#pragma once
+#include "terminal.h"
+#include "files.h"
+#include "inspection.h"
+#include "signin.h"
+
+inline QString siteAddress(const QString &host, int port) {
+    return "[" + host + ":" + QString::number(port) + "]";
+}
+
+inline QString logPath(QString path) {
+    if (!path.isEmpty() && !path.endsWith(".log", Qt::CaseInsensitive))
+        path += ".log";
+    return path;
+}
+class Page final : public QWidget {
+    bool highlighted = false;
+    void paintEvent(QPaintEvent *) override {
+        if (group()) {
+            QPainter painter(this);
+            painter.setPen(QPen(highlighted ? Theme::accent : QColor("#405162"), 2));
+            painter.drawRect(rect().adjusted(1, 1, -1, -1));
+        }
+    }
+    void resizeEvent(QResizeEvent *) override { fitHeading(); }
+    void fitHeading() {
+        if (group())
+            heading->setText(heading->fontMetrics().elidedText(heading->toolTip(), Qt::ElideMiddle,
+                                                               qMax(0, width() - 24)));
+    }
+
+  public:
+    rust::Box<Core> core;
+    Terminal *term;
+    FilePanel *files;
+    QLabel *heading;
+    QWidget *footer;
+    QDialog *prompt = nullptr;
+    QPointer<SessionInspection> inspection;
+    QColor tabColor;
+    QString host, label = UiText::tr("Idle"), notice;
+    int port;
+    bool saving = false;
+    Token recorded{};
+    Captions captions;
+    QString closedTime;
+    std::function<void(int)> command;
+    QString address() const { return QString("[%1]:%2").arg(host).arg(port); }
+    QSplitter *group() const { return qobject_cast<QSplitter *>(parentWidget()); }
+    void showHeading(const QString &title, bool active) {
+        if (!group()) {
+            if (!heading->isHidden()) {
+                heading->hide();
+                layout()->setContentsMargins(0, 0, 0, 0);
+                update();
+            }
+            return;
+        }
+        if (heading->isHidden() || highlighted != active) {
+            highlighted = active;
+            layout()->setContentsMargins(2, 2, 2, 2);
+            heading->setStyleSheet(active ? "background: #1e3943; color: #69dfbf;"
+                                          : "background: #1b2634; color: #bccbd9;");
+            heading->show();
+            update();
+        }
+        if (heading->toolTip() != title) {
+            heading->setToolTip(title);
+            fitHeading();
+        }
+    }
+    QString fileAddress() const {
+        auto ip = qs(core->peer_ip());
+        if (ip.isEmpty())
+            return address();
+        if (ip.contains(':'))
+            ip = "[" + ip + "]";
+        return ip + ":" + QString::number(port);
+    }
+    Page(const QString &root, QString h, int p, const QJsonObject &cfg)
+        : core(new_core(rs(root))), host(h), port(p) {
+        auto layout = new QVBoxLayout(this);
+        layout->setContentsMargins(0, 0, 0, 0);
+        term = new Terminal(*core);
+        heading = new QLabel;
+        heading->setTextFormat(Qt::PlainText);
+        heading->setContentsMargins(8, 4, 8, 4);
+        heading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+        heading->setFocusPolicy(Qt::ClickFocus);
+        heading->hide();
+        layout->addWidget(heading);
+        files = new FilePanel(*core);
+        files->setParent(this);
+        files->hide();
+        layout->addWidget(term, 1);
+        heading->setFocusProxy(term);
+        term->endpoint = address();
+        footer = new QWidget;
+        auto row = new QHBoxLayout(footer);
+        row->setContentsMargins(5, 3, 5, 3);
+        row->addWidget(captions.bind(new QLabel, QT_TRANSLATE_NOOP("UiText", "Disconnected.")));
+        row->addStretch();
+        auto button = [&](const char *text, int key) {
+            auto b = captions.bind(new QPushButton, text);
+            b->setFocusPolicy(Qt::NoFocus);
+            connect(b, &QPushButton::clicked, this, [this, key] {
+                term->setFocus();
+                if (command)
+                    command(key);
+            });
+            row->addWidget(b);
+        };
+        button(QT_TRANSLATE_NOOP("UiText", "Reconnect  R"), Qt::Key_R);
+        button(QT_TRANSLATE_NOOP("UiText", "Close tab  Enter"), Qt::Key_Return);
+        button(QT_TRANSLATE_NOOP("UiText", "Save session log  S"), Qt::Key_S);
+        layout->addWidget(footer);
+        footer->hide();
+        term->closedAction = [this](int key) {
+            if (command)
+                command(key);
+        };
+        term->apply(cfg);
+    }
+    ~Page() override { delete term; }
+    void inspect(bool information) {
+        if (inspection)
+            inspection->close();
+        inspection = new SessionInspection(this, host, port, information);
+        inspection->updateSession(label, qs(core->peer_ip()), qs(core->account()));
+        inspection->show();
+    }
+    bool start(bool again) {
+        if (saving || !core->start(rs(host), port, again, rs(stamp())))
+            return false;
+        if (inspection)
+            inspection->close();
+        notice.clear();
+        return true;
+    }
+    void saveRecord() {
+        auto state = core->state();
+        if (saving || (state.phase != Phase::Online && state.phase != Phase::Closed))
+            return;
+        QFileDialog dialog(this, UiText::tr("Save session log · ") + address());
+        dialog.setOption(QFileDialog::DontUseNativeDialog);
+        dialog.setOption(QFileDialog::DontConfirmOverwrite);
+        dialog.setAcceptMode(QFileDialog::AcceptSave);
+        dialog.setDefaultSuffix("log");
+        dialog.setNameFilter(UiText::tr("UTF-8 log (*.log)"));
+        dialog.setLabelText(
+            QFileDialog::FileName,
+            UiText::tr("New file name\nServer output may contain sensitive information."));
+        dialog.selectFile("session-" + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss") +
+                          ".log");
+        while (dialog.exec() == QDialog::Accepted) {
+            auto path = logPath(dialog.selectedFiles().value(0));
+            if (path.isEmpty() || !sameTarget(state.id, core->state().id))
+                break;
+            if (QFileInfo::exists(path)) {
+                QMessageBox::warning(this, UiText::tr("File already exists"),
+                                     UiText::tr("Choose another file name."));
+                continue;
+            }
+            saving = core->save(rs(path));
+            notice = saving ? UiText::tr("Saving log") : UiText::tr("Could not start saving");
+            wake();
+            break;
+        }
+        term->setFocus();
+    }
+    void showPrevious() {
+        QDialog dialog(this);
+        dialog.setWindowTitle(address() + UiText::tr(" · Previous output"));
+        QVBoxLayout layout(&dialog);
+        QPlainTextEdit view;
+        view.setReadOnly(true);
+        auto text = qs(core->previous());
+        view.setPlainText(
+            text.isEmpty() ? UiText::tr("Preparing the previous output. Try again shortly.") : text);
+        layout.addWidget(&view);
+        dialog.resize(800, 540);
+        dialog.exec();
+    }
+    void authenticate(const State &s) {
+        if (s.phase == Phase::HostKey) {
+            QDialog d(this);
+            d.setWindowTitle(UiText::tr("Verify host key"));
+            QFormLayout form(&d);
+            form.addRow(UiText::tr("Destination"), new QLabel(address()));
+            auto fingerprint = new QLabel(qs(s.detail));
+            fingerprint->setTextFormat(Qt::PlainText);
+            fingerprint->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            form.addRow(fingerprint);
+            form.addRow(new QLabel(
+                UiText::tr("Verify the fingerprint through a separate channel before accepting.")));
+            auto box = buttons(d, form);
+            box->button(QDialogButtonBox::Ok)->setText(UiText::tr("Save key and connect"));
+            box->button(QDialogButtonBox::Cancel)->setDefault(true);
+            prompt = &d;
+            if (d.exec() == QDialog::Accepted)
+                core->approve(s.id);
+            else
+                core->stop(s.id);
+            prompt = nullptr;
+        } else {
+            SignIn d(this, address());
+            prompt = &d;
+            if (d.exec() != QDialog::Accepted || !d.sendLogin(*core, s.id))
+                core->stop(s.id);
+            prompt = nullptr;
+        }
+        wake();
+    }
+    void retranslate() {
+        captions.refresh();
+        updateLabel();
+        if (inspection)
+            inspection->retranslate();
+        files->retranslate(core->state(), fileAddress());
+        if (term->phase == Phase::Closed) {
+            notice = translatedMessage(qs(core->state().detail));
+            footer->setToolTip(notice);
+        } else if (!saving) {
+            notice.clear();
+        }
+    }
+    void updateLabel() {
+        switch (term->phase) {
+        case Phase::Idle:
+            label = UiText::tr("Idle");
+            break;
+        case Phase::Connecting:
+            label = UiText::tr("Connecting");
+            break;
+        case Phase::HostKey:
+            label = UiText::tr("Verify key");
+            break;
+        case Phase::Login:
+            label = UiText::tr("Awaiting sign-in");
+            break;
+        case Phase::Online:
+            label = UiText::tr("Connected");
+
+            break;
+        case Phase::Closed:
+            label = UiText::tr("Disconnected ") + closedTime;
+            break;
+        }
+        if (inspection)
+            inspection->updateSession(label, qs(core->peer_ip()), qs(core->account()));
+    }
+    bool sync(Book &book) {
+        auto result = qs(core->save_result());
+        if (!result.isEmpty()) {
+            saving = false;
+            notice = translatedMessage(result);
+        }
+        auto s = core->state();
+        bool changed = s.phase != term->phase || !sameTarget(s.id, term->id);
+        if (s.reached_shell && !sameTarget(recorded, s.id)) {
+            recorded = s.id;
+            if (!book.change(BookOp::Visit, rs(host), port))
+                notice = UiText::tr("Could not record this connection");
+        }
+        if (changed) {
+            if (prompt)
+                prompt->reject();
+            term->transition(s);
+            files->bind(s, fileAddress());
+            footer->setVisible(s.phase == Phase::Closed);
+            if (s.phase == Phase::Closed)
+                closedTime = QTime::currentTime().toString();
+            updateLabel();
+            if (s.phase == Phase::Closed) {
+                notice = translatedMessage(qs(s.detail));
+                footer->setToolTip(notice);
+                if (qs(s.detail).startsWith("HOST KEY CHANGED")) {
+                    auto box = new QMessageBox(QMessageBox::Critical, UiText::tr("Host key mismatch"),
+                                               address() + "\n" + notice, QMessageBox::Ok, this);
+                    box->setAttribute(Qt::WA_DeleteOnClose);
+                    box->setTextFormat(Qt::PlainText);
+                    box->open();
+                }
+            }
+        }
+        if (!changed && inspection && s.phase == Phase::Connecting)
+            inspection->updateSession(label, qs(core->peer_ip()), qs(core->account()));
+        if (s.phase == Phase::Online)
+            files->refresh();
+        if (core->screen_changed())
+            term->dirty(false);
+        return changed;
+    }
+};

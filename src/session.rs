@@ -1,0 +1,394 @@
+use crate::{
+    ffi::{self, Frame, Modes, Phase, State, Token},
+    ssh::Russh,
+    terminal::{Screen, Size},
+};
+use alacritty_terminal::term::TermMode;
+use std::{
+    future::Future,
+    io::Write,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
+use tokio::{
+    runtime::Runtime,
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
+};
+use zeroize::Zeroizing;
+
+pub enum LoginMethod {
+    Password(Zeroizing<String>),
+    PrivateKey {
+        key: Zeroizing<String>,
+        from_file: bool,
+        passphrase: Zeroizing<String>,
+    },
+}
+pub type Credentials = (Zeroizing<String>, LoginMethod);
+pub type Outcome = Result<(), String>;
+pub trait Engine: Send + 'static {
+    fn run(self, connection: Connection) -> impl Future<Output = Outcome> + Send;
+}
+pub struct Connection {
+    pub host: String,
+    pub port: u16,
+    pub keys: PathBuf,
+    pub link: Arc<Link>,
+    pub input: mpsc::Receiver<Vec<u8>>,
+    pub size: watch::Receiver<Size>,
+}
+pub enum Reply {
+    Key(oneshot::Sender<()>),
+    Login(oneshot::Sender<Credentials>),
+}
+struct Progress {
+    state: State,
+    pending: Option<Reply>,
+    peer: Option<std::net::IpAddr>,
+    account: Zeroizing<String>,
+}
+pub struct Link {
+    pub remote: crate::files::Remote,
+    dirty: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    pub(crate) changed: tokio::sync::Notify,
+    prior: Mutex<Option<(Arc<Link>, String)>>,
+    status: Mutex<Progress>,
+    pub screen: Mutex<Screen>,
+}
+impl Link {
+    fn new(id: Token, size: Size, tx: Option<mpsc::Sender<Vec<u8>>>) -> Self {
+        Self {
+            #[cfg(test)]
+            changed: Default::default(),
+            remote: Default::default(),
+            dirty: Default::default(),
+            prior: Default::default(),
+            status: Mutex::new(Progress {
+                state: State {
+                    id,
+                    phase: Phase::Idle,
+                    reached_shell: false,
+                    detail: String::new(),
+                },
+                pending: None,
+                peer: None,
+                account: Default::default(),
+            }),
+            screen: Mutex::new(Screen::new(size, tx)),
+        }
+    }
+    pub fn set_peer(&self, ip: std::net::IpAddr) {
+        if self.status.lock().unwrap().peer.replace(ip) != Some(ip) {
+            ffi::wake();
+        }
+    }
+    pub fn authenticated(&self, account: Zeroizing<String>) {
+        self.status.lock().unwrap().account = account;
+    }
+    pub fn publish(&self, phase: Phase, detail: String, pending: Option<Reply>) -> bool {
+        let mut p = self.status.lock().unwrap();
+        if p.state.phase == Phase::Closed {
+            return false;
+        }
+        p.state.phase = phase;
+        p.state.reached_shell |= phase == Phase::Online;
+        p.state.detail = detail;
+        p.pending = pending;
+        #[cfg(test)]
+        self.changed.notify_one();
+        ffi::wake();
+        true
+    }
+    pub fn close(&self, reason: String) {
+        self.publish(Phase::Closed, reason, None);
+    }
+    fn preserve_prior(&self) {
+        let mut prior = self.prior.lock().unwrap();
+        if let Some((old, marker)) = prior.take() {
+            old.preserve_prior();
+            let text = old.screen.lock().unwrap().record();
+            self.screen.lock().unwrap().remember(text, &marker);
+        }
+    }
+    pub fn feed(&self, data: &[u8]) {
+        self.screen.lock().unwrap().feed(data);
+        self.dirty.store(true, std::sync::atomic::Ordering::Release);
+        ffi::wake()
+    }
+    fn reply(&self, id: Token, phase: Phase) -> Option<Reply> {
+        let mut p = self.status.lock().unwrap();
+        if p.state.id != id || p.state.phase != phase {
+            return None;
+        }
+        p.state.phase = Phase::Connecting;
+        p.state.detail.clear();
+        p.pending.take()
+    }
+}
+pub struct SearchSource(Arc<Link>);
+impl SearchSource {
+    pub fn text(&self) -> String {
+        self.0.preserve_prior();
+        self.0.screen.lock().unwrap().record()
+    }
+}
+
+pub struct Core {
+    root: PathBuf,
+    pub(crate) link: Arc<Link>,
+    size: watch::Sender<Size>,
+    tx: mpsc::Sender<Vec<u8>>,
+    task: Option<JoinHandle<()>>,
+    runtime: Arc<Runtime>,
+    saved: Arc<Mutex<String>>,
+    endpoint: Option<(String, u16)>,
+}
+fn shared_runtime() -> Arc<Runtime> {
+    thread_local! {
+        static WORKERS: std::cell::RefCell<std::sync::Weak<Runtime>> = const {std::cell::RefCell::new(std::sync::Weak::new())};
+    }
+    WORKERS.with_borrow_mut(|slot| {
+        if let Some(rt) = slot.upgrade() {
+            return rt;
+        }
+        let rt = Arc::new(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap(),
+        );
+        *slot = Arc::downgrade(&rt);
+        rt
+    })
+}
+pub fn new_core(root: String) -> Box<Core> {
+    let size = Size(80, 24);
+    Box::new(Core {
+        root: root.into(),
+        link: Arc::new(Link::new(Token::default(), size, None)),
+        size: watch::channel(size).0,
+        tx: mpsc::channel(1).0,
+        task: None,
+        runtime: shared_runtime(),
+        saved: Default::default(),
+        endpoint: None,
+    })
+}
+impl Core {
+    pub fn screen_changed(&self) -> bool {
+        self.link
+            .dirty
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
+    }
+    pub fn state(&self) -> State {
+        self.link.status.lock().unwrap().state.clone()
+    }
+    pub fn peer_ip(&self) -> String {
+        self.link
+            .status
+            .lock()
+            .unwrap()
+            .peer
+            .map(|ip| ip.to_string())
+            .unwrap_or_default()
+    }
+    pub fn account(&self) -> String {
+        self.link.status.lock().unwrap().account.to_string()
+    }
+    pub fn start(&mut self, host: String, port: u16, again: bool, stamp: String) -> bool {
+        self.launch(Russh, host, port, again, stamp)
+    }
+    fn launch(
+        &mut self,
+        engine: impl Engine,
+        host: String,
+        port: u16,
+        again: bool,
+        stamp: String,
+    ) -> bool {
+        let state = self.state();
+        if !matches!(state.phase, Phase::Idle | Phase::Closed)
+            || host.is_empty()
+            || port == 0
+            || host.len() > 253
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b".-_:".contains(&b))
+        {
+            return false;
+        }
+        let id = if again {
+            if self.endpoint.as_ref() != Some(&(host.clone(), port)) {
+                return false;
+            }
+            Token {
+                attempt: state.id.attempt + 1,
+                ..state.id
+            }
+        } else {
+            Token {
+                session: {
+                    static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                    IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                },
+                attempt: 1,
+            }
+        };
+        self.endpoint = Some((host.clone(), port));
+        let (tx, input) = mpsc::channel(128);
+        let size = self.size.subscribe();
+        let link = Arc::new(Link::new(id, *size.borrow(), Some(tx.clone())));
+        if let Ok(ip) = host.parse() {
+            link.set_peer(ip);
+        }
+        let old = std::mem::replace(&mut self.link, link.clone());
+        self.tx = tx;
+        link.publish(Phase::Connecting, String::new(), None);
+        let keys = self.root.join("hosts");
+        if again {
+            *link.prior.lock().unwrap() = Some((old, format!("{stamp} [{host}]:{port}")));
+        }
+        self.task = Some(self.runtime.spawn(async move {
+            link.preserve_prior();
+            let result = engine
+                .run(Connection {
+                    host,
+                    port,
+                    keys,
+                    link: link.clone(),
+                    input,
+                    size,
+                })
+                .await;
+            link.close(result.err().unwrap_or_else(|| "Remote shell ended".into()));
+        }));
+        true
+    }
+    pub fn approve(&self, id: Token) -> bool {
+        match self.link.reply(id, Phase::HostKey) {
+            Some(Reply::Key(tx)) => tx.send(()).is_ok(),
+            _ => false,
+        }
+    }
+    pub fn login(&self, id: Token, user: String, password: String) -> bool {
+        self.submit_login(id, user, LoginMethod::Password(Zeroizing::new(password)))
+    }
+    pub fn login_key(
+        &self,
+        id: Token,
+        user: String,
+        key: String,
+        from_file: bool,
+        passphrase: String,
+    ) -> bool {
+        self.submit_login(
+            id,
+            user,
+            LoginMethod::PrivateKey {
+                key: Zeroizing::new(key),
+                from_file,
+                passphrase: Zeroizing::new(passphrase),
+            },
+        )
+    }
+    fn submit_login(&self, id: Token, user: String, method: LoginMethod) -> bool {
+        let creds = (Zeroizing::new(user), method);
+        match self.link.reply(id, Phase::Login) {
+            Some(Reply::Login(tx)) => tx.send(creds).is_ok(),
+            _ => false,
+        }
+    }
+    pub fn stop(&mut self, id: Token) {
+        if self.state().id != id {
+            return;
+        }
+        self.link.close("Cancelled / disconnected locally".into());
+        if let Some(task) = self.task.take() {
+            task.abort()
+        }
+    }
+    pub fn input(&self, id: Token, data: Vec<u8>) -> bool {
+        let p = self.link.status.lock().unwrap();
+        p.state.id == id
+            && p.state.phase == Phase::Online
+            && data.len() <= 65536
+            && self.tx.try_send(data).is_ok()
+    }
+    pub fn resize(&mut self, cols: u32, rows: u32) {
+        let size = Size(cols.clamp(2, 500), rows.clamp(1, 250));
+        if *self.size.borrow() != size {
+            self.link.screen.lock().unwrap().resize(size);
+            self.size.send_replace(size);
+        }
+    }
+    pub fn scroll(&self, delta: i32) {
+        self.link.screen.lock().unwrap().scroll(delta)
+    }
+    pub fn frame(&self) -> Frame {
+        self.link.screen.lock().unwrap().snapshot()
+    }
+    pub fn modes(&self) -> Modes {
+        let m = self.link.screen.lock().unwrap().mode();
+        Modes {
+            paste: m.contains(TermMode::BRACKETED_PASTE),
+            mouse: m.intersects(TermMode::MOUSE_MODE),
+            sgr: m.contains(TermMode::SGR_MOUSE),
+            app_cursor: m.contains(TermMode::APP_CURSOR),
+        }
+    }
+    pub fn search_source(&self) -> Box<SearchSource> {
+        Box::new(SearchSource(self.link.clone()))
+    }
+    pub fn previous(&self) -> String {
+        self.link.screen.lock().unwrap().previous()
+    }
+    pub fn save(&self, path: String) -> bool {
+        let mut status = self.saved.lock().unwrap();
+        if !status.is_empty() {
+            return false;
+        }
+        *status = "busy".into();
+        let saved = self.saved.clone();
+        let link = self.link.clone();
+        self.runtime.spawn_blocking(move || {
+            link.preserve_prior();
+            let text = link.screen.lock().unwrap().record();
+            let result = (|| -> std::io::Result<()> {
+                let path = PathBuf::from(path);
+                let dir = path
+                    .parent()
+                    .ok_or_else(|| std::io::Error::other("Invalid path"))?;
+                let mut f = tempfile::NamedTempFile::new_in(dir)?;
+                f.write_all(text.as_bytes())?;
+                f.as_file().sync_all()?;
+                f.persist_noclobber(path)?;
+                Ok(())
+            })();
+            *saved.lock().unwrap() = if result.is_ok() {
+                "Saved UTF-8".into()
+            } else {
+                "Save failed. Choose a new, writable filename.".into()
+            };
+            ffi::wake()
+        });
+        true
+    }
+    pub fn save_result(&self) -> String {
+        let mut result = self.saved.lock().unwrap();
+        if *result == "busy" {
+            return String::new();
+        }
+        std::mem::take(&mut *result)
+    }
+}
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.stop(self.state().id)
+    }
+}
+
+#[cfg(test)]
+mod tests;

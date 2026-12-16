@@ -1,0 +1,108 @@
+QMenuBar, QToolBar, QStatusBar {
+    background: #1b2634;
+    border: none;
+}
+QMenuBar::item { padding: 4px 9px; }
+QMenuBar::item:selected, QMenu::item:selected { background: #30475b; }
+QToolBar {
+    border-bottom: 1px solid #354657;
+    padding: 3px;
+    spacing: 2px;
+}
+QToolBar::separator { background: #405162; width: 1px; margin: 5px 4px; }
+QToolBar QToolButton, QToolButton#dock {
+    border: none;
+    padding: 5px 6px;
+    border-radius: 3px;
+}
+QToolBar QToolButton:enabled:hover,
+QToolButton#dock:hover, QToolBar QToolButton:focus, #fileActions QToolButton:focus,
+QToolButton#dock:focus { background: #30475b; }
+QToolBar QToolButton:pressed, QToolButton#dock:pressed {
+    background: #27546a;
+}
+QToolButton#connect { color: #69dfbf; }
+QStatusBar {
+    border-top: 1px solid #2c3d50;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
+                                stop:0 #223145, stop:0.4 #1b2634);
+}
+QStatusBar QLabel#systemStats { border: none; border-right: 1px solid #33475c; }
+QLineEdit#remotePath {
+    background: #121925;
+    color: #dceaf7;
+    border: 1px solid #405162;
+    border-radius: 2px;
+    padding: 2px 6px;
+    min-height: 18px;
+}
+QLineEdit#remotePath:focus { border: 1px solid #69dfbf; }
+QStatusBar::item { border: none; }
+QStatusBar QLabel { color: #bccbd9; padding: 3px 7px; }
+QLabel#endpoint { color: #69dfbf; }
+
+QSplitter#workspace::handle, QSplitter#sidebar::handle, QSplitter#panes::handle { background: #d2d7dd; }
+QTabWidget::pane { border: none; }
+QTabBar::tab {
+    color: #9dafc2;
+    background: #1b2634;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 6px 13px;
+    min-height: 19px;
+}
+QTabBar::tab:hover { color: white; background: #26394d; }
+QTabBar::tab:selected {
+    background: #121925;
+    color: #edf6ff;
+    border-bottom: 2px solid #69dfbf;
+}
+QTabBar::tab:focus { color: #69dfbf; }
+QTabBar#sessionTabs::tab { background: transparent; color: #d7e3ef; }
+QTabBar#sessionTabs::tab:selected { color: white; }
+QTabBar#sessionTabs::tab:hover { background: rgba(255, 255, 255, 18); }
+
+QStackedWidget#files, #sessions QListWidget, QTreeWidget#remote {
+    background: #151f2b;
+    border: none;
+}
+#sessions QListWidget::item, QTreeWidget#remote::item { padding: 4px 8px; }
+#sessions QListWidget::item:hover, QTreeWidget#remote::item:hover { background: #202f40; }
+#sessions QListWidget::item:selected, QTreeWidget#remote::item:selected {
+    background: #263f50;
+    color: #eef7ff;
+}
+QTreeWidget#remote QHeaderView::section {
+    background: #1b2634;
+    color: #afc2d5;
+    padding: 4px 8px;
+    border: none;
+    border-bottom: 1px solid #354657;
+}
+QLabel#location {
+    color: #69dfbf;
+    font-weight: bold;
+    background: qlineargradient(x1:0, y1:0, x2:0, y2:1, stop:0 #21414a, stop:1 #1b3540);
+    border-left: 3px solid #69dfbf;
+    border-bottom: 1px solid #34525c;
+    border-radius: 0;
+    padding: 6px 10px;
+}
+QToolBar#fileActions { border-bottom: none; }
+#fileActions QToolButton {
+    background: #223246;
+    border: 1px solid #405162;
+    border-radius: 2px;
+    padding: 5px 8px;
+}
+#fileActions QToolButton#qt_toolbar_ext_button { padding: 0; border: none; background: #9dafc2; }
+#fileActions QToolButton:enabled:hover { background: #30475b; }
+#fileActions QToolButton:pressed { background: #27546a; }
+#fileActions QToolButton:disabled {
+    background: #1b2634;
+    color: #5a6b7d;
+    border-color: #2c3d50;
+}
+QLabel#emptyHint { color: #9dafc2; padding: 14px; }
+QStackedWidget#terminal { background: #121925; }
+QLabel#prompt { color: #69dfbf; }

@@ -1,0 +1,256 @@
+use crate::{
+    ffi::Phase,
+    session::{Connection, Engine, Link, LoginMethod, Outcome, Reply},
+    trust::{Decision, Trust},
+};
+use russh::{
+    Channel, ChannelMsg, client,
+    keys::{HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate, decode_secret_key},
+};
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::oneshot, time::timeout};
+use zeroize::Zeroizing;
+
+pub struct Russh;
+pub(crate) struct Verifier {
+    trust: Trust,
+    link: Arc<Link>,
+}
+
+impl client::Handler for Verifier {
+    type Error = russh::Error;
+    async fn check_server_key(
+        &mut self,
+        key: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let PublicKeyOrCertificate::PublicKey { key, .. } = key else {
+            self.link.close("Host certificates are unsupported".into());
+            return Ok(false);
+        };
+        let fp = key.fingerprint(HashAlg::Sha256).to_string();
+        match self.trust.inspect(&fp) {
+            Ok(Decision::Match) => return Ok(true),
+            Ok(Decision::Unknown) => {
+                let (tx, rx) = oneshot::channel();
+                if !self.link.publish(
+                    Phase::HostKey,
+                    format!("{}\n{fp}", key.algorithm()),
+                    Some(Reply::Key(tx)),
+                ) || rx.await.is_err()
+                {
+                    return Ok(false);
+                }
+                if self.trust.approve(&fp).is_ok() {
+                    return Ok(true);
+                }
+                self.link
+                    .close("Could not save host trust. Connection stopped.".into());
+            }
+            Ok(Decision::Mismatch(old)) => self
+                .link
+                .close(format!("HOST KEY CHANGED\nStored: {old}\nReceived: {fp}")),
+            Err(_) => self.link.close("Could not read trusted key".into()),
+        }
+        Ok(false)
+    }
+}
+
+async fn accepted(channel: &mut Channel<client::Msg>, link: &Link) -> Outcome {
+    loop {
+        match channel.wait().await {
+            Some(ChannelMsg::Success) => return Ok(()),
+            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                link.feed(&data)
+            }
+            Some(ChannelMsg::Close | ChannelMsg::Eof | ChannelMsg::Failure) | None => {
+                return Err("PTY or shell request rejected".into());
+            }
+            _ => {}
+        }
+    }
+}
+
+fn read_key(
+    key: Zeroizing<String>,
+    from_file: bool,
+    passphrase: Zeroizing<String>,
+) -> Result<russh::keys::PrivateKey, &'static str> {
+    use std::{fs, io::Read};
+    const LIMIT: usize = 1024 * 1024;
+    const INVALID: &str = "Check the private key format and passphrase.";
+    const UNREADABLE: &str = "Could not read the private key file.";
+    let text = if from_file {
+        let path = std::path::Path::new(key.as_str());
+        if !path.is_absolute() || !path.is_file() {
+            return Err(UNREADABLE);
+        }
+        let file = fs::File::open(path).map_err(|_| UNREADABLE)?;
+        let mut data = Zeroizing::new(String::new());
+        file.take((LIMIT + 1) as u64)
+            .read_to_string(&mut data)
+            .map_err(|_| UNREADABLE)?;
+        data
+    } else {
+        key
+    };
+    if text.len() > LIMIT {
+        return Err("Private key exceeds 1 MiB.");
+    }
+    let password = (!passphrase.is_empty()).then_some(passphrase.as_str());
+    decode_secret_key(text.trim(), password).map_err(|_| INVALID)
+}
+
+async fn authenticate(
+    session: &mut client::Handle<Verifier>,
+    user: &str,
+    method: LoginMethod,
+) -> Outcome {
+    let (result, rejected) = match method {
+        LoginMethod::Password(password) => (
+            session.authenticate_password(user, password.as_str()).await,
+            "Password rejected",
+        ),
+        LoginMethod::PrivateKey {
+            key,
+            from_file,
+            passphrase,
+        } => {
+            let private = tokio::task::spawn_blocking(move || read_key(key, from_file, passphrase))
+                .await
+                .map_err(|_| "Authentication error")??;
+            let hash = if private.algorithm().is_rsa() {
+                session
+                    .best_supported_rsa_hash()
+                    .await
+                    .map_err(|_| "Authentication error")?
+                    .flatten()
+            } else {
+                None
+            };
+            let signing = PrivateKeyWithHashAlg::new(Arc::new(private), hash);
+            (
+                session.authenticate_publickey(user, signing).await,
+                "Public key rejected",
+            )
+        }
+    };
+    if result.map_err(|_| "Authentication error")?.success() {
+        Ok(())
+    } else {
+        Err(rejected.into())
+    }
+}
+
+impl Engine for Russh {
+    async fn run(self, c: Connection) -> Outcome {
+        let Connection {
+            host,
+            port,
+            keys,
+            link,
+            mut input,
+            mut size,
+        } = c;
+        let config = client::Config {
+            keepalive_interval: Some(Duration::from_secs(15)),
+            keepalive_max: 3,
+            ..Default::default()
+        };
+        let handler = Verifier {
+            trust: Trust::new(keys, &host, port),
+            link: link.clone(),
+        };
+        let mut session = timeout(Duration::from_secs(90), async {
+            let mut peers = tokio::net::lookup_host((host.as_str(), port)).await?;
+            let mut peer = peers.next().ok_or(russh::Error::Disconnect)?;
+            let socket = loop {
+                link.set_peer(peer.ip());
+                match tokio::net::TcpStream::connect(peer).await {
+                    Ok(socket) => break socket,
+                    Err(error) => peer = peers.next().ok_or(error)?,
+                }
+            };
+            link.set_peer(socket.peer_addr()?.ip());
+            if config.nodelay {
+                let _ = socket.set_nodelay(true);
+            }
+            client::connect_stream(Arc::new(config), socket, handler).await
+        })
+        .await
+        .map_err(|_| "Connection or host confirmation timed out")?
+        .map_err(|_| "SSH connection or negotiation failed")?;
+        let (tx, rx) = oneshot::channel();
+        if !link.publish(Phase::Login, String::new(), Some(Reply::Login(tx))) {
+            return Ok(());
+        }
+        let (user, method) = tokio::select! {
+            creds=rx=>creds.map_err(|_|"Login cancelled")?,
+            _=&mut session=>return Err("Disconnected before authentication".into())
+        };
+        timeout(
+            Duration::from_secs(30),
+            authenticate(&mut session, &user, method),
+        )
+        .await
+        .map_err(|_| "Authentication timed out")??;
+        link.authenticated(user);
+        let channel = timeout(Duration::from_secs(30), async {
+            let mut channel = session
+                .channel_open_session()
+                .await
+                .map_err(|_| "Channel unavailable")?;
+            let initial = *size.borrow_and_update();
+            channel
+                .request_pty(true, "xterm-256color", initial.0, initial.1, 0, 0, &[])
+                .await
+                .map_err(|_| "PTY unavailable")?;
+            accepted(&mut channel, &link).await?;
+            channel
+                .request_shell(true)
+                .await
+                .map_err(|_| "Shell unavailable")?;
+            accepted(&mut channel, &link).await?;
+            Ok::<_, String>(channel)
+        })
+        .await
+        .map_err(|_| "PTY negotiation timed out")??;
+        link.publish(Phase::Online, String::new(), None);
+        let (mut reader, writer) = channel.split();
+        let write = async {
+            loop {
+                tokio::select! {
+                    msg=input.recv()=>match msg{
+                        Some(data)=>writer.data_bytes(data).await.map_err(|_|"Write failed")?,
+                        None=>return Ok::<(),String>(())
+                    },
+                    changed=size.changed()=>{
+                        changed.map_err(|_|"Session closed")?;
+                        let sz=*size.borrow_and_update();
+                        writer.window_change(sz.0,sz.1,0,0).await.map_err(|_|"PTY resize failed")?;
+                    }
+                }
+            }
+        };
+        let read = async {
+            while let Some(msg) = reader.wait().await {
+                match msg {
+                    ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+                        link.feed(&data)
+                    }
+                    ChannelMsg::Close | ChannelMsg::Eof => return Ok(()),
+                    _ => {}
+                }
+            }
+            Err("Connection lost".into())
+        };
+        tokio::select! {
+            result=write=>result,
+            result=read=>result,
+            _=crate::monitor::run(&session,&link)=>Err("Monitor stopped".into()),
+            _=crate::files::run(&session,&link)=>Err("File service stopped".into()),
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod openssh;

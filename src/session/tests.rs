@@ -1,0 +1,335 @@
+use super::*;
+use russh::{
+    Channel, ChannelId, Pty,
+    keys::{Algorithm, PrivateKey},
+    server::{self, Session},
+};
+use std::{
+    sync::atomic::{AtomicUsize, Ordering},
+    time::Duration,
+};
+
+#[test]
+fn cancel_is_scoped_and_final() {
+    let mut core = new_core(String::new());
+    let id = core.state().id;
+    let (tx, mut rx) = oneshot::channel();
+    core.link
+        .publish(Phase::Login, String::new(), Some(Reply::Login(tx)));
+    let other = Token {
+        session: 42,
+        attempt: 1,
+    };
+    core.stop(other);
+    assert_eq!(core.state().phase, Phase::Login);
+    assert!(!core.login(other, "guest".into(), "fake".into()));
+    assert!(!core.login_key(other, "guest".into(), "fake".into(), false, "".into()));
+    core.stop(id);
+    assert!(matches!(
+        rx.try_recv(),
+        Err(oneshot::error::TryRecvError::Closed)
+    ));
+    assert!(!core.login(id, "guest".into(), "fake".into()));
+    assert!(!core.link.publish(Phase::Online, String::new(), None));
+    assert!(!core.input(id, b"stale".to_vec()));
+}
+
+struct Echo(Arc<AtomicUsize>, russh::keys::PublicKey);
+impl server::Handler for Echo {
+    type Error = russh::Error;
+    async fn auth_password(&mut self, user: &str, pass: &str) -> Result<server::Auth, Self::Error> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(if user == "demo" && pass == "synthetic" {
+            server::Auth::Accept
+        } else {
+            server::Auth::reject()
+        })
+    }
+    async fn auth_publickey(
+        &mut self,
+        user: &str,
+        key: server::VerifiedPublicKey<'_>,
+    ) -> Result<server::Auth, Self::Error> {
+        Ok(if user == "demo" && key.public_key == &self.1 {
+            server::Auth::Accept
+        } else {
+            server::Auth::reject()
+        })
+    }
+    async fn channel_open_session(
+        &mut self,
+        _: Channel<server::Msg>,
+        reply: server::ChannelOpenHandle,
+        _: &mut Session,
+    ) -> Result<(), Self::Error> {
+        reply.accept().await;
+        Ok(())
+    }
+    async fn pty_request(
+        &mut self,
+        ch: ChannelId,
+        term: &str,
+        w: u32,
+        h: u32,
+        _: u32,
+        _: u32,
+        _: &[(Pty, u32)],
+        s: &mut Session,
+    ) -> Result<(), Self::Error> {
+        assert_eq!((term, w, h), ("xterm-256color", 80, 24));
+        s.channel_success(ch)
+    }
+    async fn shell_request(&mut self, ch: ChannelId, s: &mut Session) -> Result<(), Self::Error> {
+        s.channel_success(ch)
+    }
+    async fn exec_request(
+        &mut self,
+        ch: ChannelId,
+        _: &[u8],
+        s: &mut Session,
+    ) -> Result<(), Self::Error> {
+        s.channel_success(ch)?;
+        s.data(ch,b"cpu 1 0 0 1 0 0 0 0\ncpu 2 0 0 4 0 0 0 0\nMemTotal: 2048 kB\nMemAvailable: 1024 kB\nusers 2\n".to_vec())?;
+        s.eof(ch)?;
+        s.close(ch)
+    }
+    async fn subsystem_request(
+        &mut self,
+        ch: ChannelId,
+        _: &str,
+        s: &mut Session,
+    ) -> Result<(), Self::Error> {
+        s.channel_failure(ch)
+    }
+    async fn data(
+        &mut self,
+        ch: ChannelId,
+        data: &[u8],
+        s: &mut Session,
+    ) -> Result<(), Self::Error> {
+        s.data(ch, data.to_vec())?;
+        s.eof(ch)?;
+        s.close(ch)
+    }
+}
+
+fn reach(core: &Core, want: Phase) {
+    core.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(4), async {
+            loop {
+                let s = core.state();
+                if s.phase == want {
+                    return;
+                }
+                assert_ne!(s.phase, Phase::Closed, "{}", s.detail);
+                core.link.changed.notified().await;
+            }
+        })
+        .await
+        .expect("Expected SSH phase");
+    })
+}
+
+#[test]
+#[ignore = "binds a temporary IPv4 loopback port"]
+fn local_ssh() {
+    let root = tempfile::tempdir().unwrap();
+    let mut core = new_core(root.path().to_string_lossy().into_owned());
+    let sock = core
+        .runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let port = sock.local_addr().unwrap().port();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server_calls = calls.clone();
+    let login_key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
+    let public = login_key.public_key().clone();
+    let body = login_key
+        .to_openssh(russh::keys::ssh_key::LineEnding::CRLF)
+        .unwrap();
+    core.runtime.spawn(async move {
+        let config = || {
+            Arc::new(server::Config {
+                keys: vec![PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()],
+                auth_rejection_time: Duration::ZERO,
+                ..Default::default()
+            })
+        };
+        let first = config();
+        for i in 0..7 {
+            let (stream, _) = sock.accept().await.unwrap();
+            let server = Echo(server_calls.clone(), public.clone());
+            let cfg = if i == 6 { config() } else { first.clone() };
+            tokio::spawn(async move {
+                if let Ok(session) = server::run_stream(cfg, stream, server).await {
+                    let _ = session.await;
+                }
+            });
+        }
+    });
+    let begin = |core: &mut Core, again| {
+        assert!(core.start("127.0.0.1".into(), port, again, "test".into()));
+        core.state().id
+    };
+    let reject = begin(&mut core, false);
+    reach(&core, Phase::HostKey);
+    assert_eq!(core.peer_ip(), "127.0.0.1");
+    assert!(core.account().is_empty());
+    core.stop(reject);
+    let cancelled = begin(&mut core, true);
+    reach(&core, Phase::HostKey);
+    assert!(core.approve(cancelled));
+    reach(&core, Phase::Login);
+    core.stop(cancelled);
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    for attempt in 0..3 {
+        let id = begin(&mut core, true);
+        reach(&core, Phase::Login);
+        assert!(core.account().is_empty());
+        if attempt == 2 {
+            assert!(!core.login_key(
+                cancelled,
+                "demo".into(),
+                body.to_string(),
+                false,
+                String::new()
+            ));
+            assert!(core.login_key(id, "demo".into(), body.to_string(), false, String::new()));
+        } else {
+            assert!(core.login(id, "demo".into(), "synthetic".into()));
+        }
+        reach(&core, Phase::Online);
+        assert_eq!(core.account(), "demo");
+        core.set_active(true);
+        core.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while core.system().cpu != "25%" || core.panel(0).busy {
+                    core.link.changed.notified().await;
+                }
+            })
+            .await
+            .unwrap();
+        });
+        assert!(core.system().users == "2");
+        assert!(core.panel(0).message.contains("refused"));
+        assert!(!core.file_action(id, 0, ffi::FileOp::Home, String::new(), String::new()));
+        assert!(core.file_action(id, 0, ffi::FileOp::Refresh, String::new(), String::new()));
+        core.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(3), async {
+                while core.panel(0).busy {
+                    core.link.changed.notified().await;
+                }
+            })
+            .await
+            .unwrap();
+        });
+        assert!(core.panel(0).message.contains("refused"));
+        assert_eq!(core.frame().bytes, 0);
+        assert!(!core.input(cancelled, b"wrong".to_vec()));
+        assert!(core.input(id, "한글 확인".as_bytes().to_owned()));
+        reach(&core, Phase::Closed);
+        assert_eq!(core.peer_ip(), "127.0.0.1");
+        assert_eq!(core.account(), "demo");
+        assert!(!core.input(id, b"stale".to_vec()));
+    }
+    let id = begin(&mut core, true);
+    reach(&core, Phase::Login);
+    assert!(core.login_key(id, "other".into(), body.to_string(), false, String::new()));
+    reach(&core, Phase::Closed);
+    assert_eq!(core.state().detail, "Public key rejected");
+    begin(&mut core, true);
+    reach(&core, Phase::Closed);
+    assert!(core.state().detail.contains("HOST KEY CHANGED"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let file = root.path().join("test.log");
+    assert!(core.save(file.to_str().unwrap().into()));
+    drop(core);
+    let text = std::fs::read_to_string(file).unwrap();
+    assert_eq!(text.matches("한글 확인").count(), 3);
+    assert!(!text.contains("PRIVATE KEY"));
+    assert!(!text.contains("synthetic"));
+}
+
+#[test]
+fn immediate_cancel_keeps_earlier_output() {
+    let root = tempfile::tempdir().unwrap();
+    let mut core = new_core(root.path().to_string_lossy().into_owned());
+    struct Pending;
+    impl Engine for Pending {
+        async fn run(self, _: Connection) -> Outcome {
+            std::future::pending().await
+        }
+    }
+    assert!(core.launch(Pending, "demo".into(), 22, false, "t1".into()));
+    core.link.feed("원본".as_bytes());
+    core.stop(core.state().id);
+    assert!(core.launch(Pending, "demo".into(), 22, true, "t2".into()));
+    core.stop(core.state().id);
+    let path = root.path().join("log.txt");
+    assert!(core.save(path.to_string_lossy().into_owned()));
+    drop(core);
+    let saved = std::fs::read_to_string(path).unwrap();
+    assert!(saved.contains("원본"));
+    assert!(saved.contains("t2 [demo]:22"));
+}
+
+#[test]
+fn saving_never_replaces_existing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("existing.txt");
+    std::fs::write(&file, "existing").unwrap();
+    let core = new_core(dir.path().to_string_lossy().into_owned());
+    core.link.feed(b"new");
+    assert!(core.save(file.to_string_lossy().into_owned()));
+    drop(core);
+    assert_eq!(std::fs::read_to_string(file).unwrap(), "existing");
+}
+
+#[test]
+fn tab_identity_and_input_are_isolated() {
+    struct Pending;
+    impl Engine for Pending {
+        async fn run(self, _: Connection) -> Outcome {
+            std::future::pending().await
+        }
+    }
+    let mut a = new_core(String::new());
+    let mut b = new_core(String::new());
+    assert!(Arc::ptr_eq(&a.runtime, &b.runtime));
+    for tab in [&mut a, &mut b] {
+        assert!(tab.launch(Pending, "demo".into(), 22, false, String::new()));
+        tab.link.publish(Phase::Online, String::new(), None);
+    }
+    let first = a.state().id;
+    let second = b.state().id;
+    assert_ne!(first.session, second.session);
+    assert!(!b.input(first, b"wrong".to_vec()));
+    assert!(a.input(first, b"a".to_vec()));
+    a.stop(first);
+    assert_eq!(b.state().phase, Phase::Online);
+    assert!(b.input(second, b"b".to_vec()));
+}
+
+#[test]
+fn search_keeps_the_selected_sessions_visible_record() {
+    let mut core = new_core(String::new());
+    core.resize(8, 4);
+    core.link.feed(
+        b"first\r\nsecond\r\nthird\r\nfourth\r\n\x1b[31mClientError\x1b[0m\r\n\x1b[8mhidden\x1b[0m",
+    );
+    core.stop(core.state().id);
+    let original = core.search_source();
+    struct Pending;
+    impl Engine for Pending {
+        async fn run(self, _: Connection) -> Outcome {
+            std::future::pending().await
+        }
+    }
+    assert!(core.launch(Pending, "new".into(), 22, false, String::new()));
+    core.link.feed("다른 세션".as_bytes());
+    let text = original.text();
+    assert!(text.contains("first\n") && text.contains("ClientError"));
+    assert!(!text.contains("hidden") && !text.contains("다른 세션"));
+    assert_eq!(text, original.text());
+    assert_eq!(core.search_source().text(), "다른 세션\n");
+}

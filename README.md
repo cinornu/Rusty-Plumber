@@ -1,0 +1,144 @@
+# Rusty Plumber
+
+Windows x64용 다중 탭 SSH·SFTP 클라이언트 개발판이다. Rust와 Qt 6 Widgets를 한 실행 파일로 빌드한다. 현재 Linux에서 자동 검사를 수행했으며 Windows 인수 시험은 남아 있다.
+
+[사용법](USAGE.md) · [GPL-3.0-only](LICENSE) · [제3자 고지](THIRD_PARTY.md) · [아이콘 출처](assets/ICON.md)
+
+## 테스트용 빌드와 릴리스 빌드
+
+현재 Linux 개발 환경에서는 프로젝트 루트에서 [빌드 스크립트](scripts/build.sh)에 모드를 하나 지정한다. 두 모드는 `Cargo.lock`을 유지하고 별도 디렉터리에 컴파일한다. 앱과 테스트를 자동 실행하지 않는다.
+
+| 명령 | 컴파일 대상 | Linux 기본 실행 파일 |
+|---|---|---|
+| `sh scripts/build.sh test` | 개발용 앱과 Rust 테스트 바이너리 | `target/debug/rusty-plumber` |
+| `sh scripts/build.sh release` | 최적화된 배포용 앱 | `target/release/rusty-plumber` |
+
+빌드 후 Rust 테스트와 Qt 자체 검사는 `sh scripts/check.sh`로 실행한다. 릴리스 앱의 Qt 자체 검사만 실행하려면 `QT_QPA_PLATFORM=offscreen target/release/rusty-plumber --self-test`를 사용한다. 설치판, Portable ZIP 및 Qt 런타임 패키징은 별도 작업이다.
+
+두 스크립트 모두 프로젝트의 `.local-tools/`에 설치한 Cargo를 우선하고 `QMAKE` 기본값은 `qmake6`이다. 의존성이 캐시돼 있으면 명령 앞에 `CARGO_NET_OFFLINE=true`를 붙일 수 있다. 릴리스 모드는 `CARGO_BUILD_TARGET` 또는 Rust 호스트가 Linux x64 GNU나 Windows x64 MSVC인지 확인한다. Cargo 출력 경로나 빌드 타깃을 지정했다면 실행 파일 위치가 표와 다를 수 있다.
+
+## Windows x64 빌드
+
+[Windows 빌드 스크립트](scripts/build-windows.ps1)는 `x86_64-pc-windows-msvc`를 대상으로 한다. Linux에서는 스크립트 분기와 ZIP 구성을 모의 검사했다. Windows 실기 검증은 남아 있다.
+
+1. [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/)에서 C++ 데스크톱 개발, MSVC v143 x64와 Windows SDK를 설치한다. SDK의 rc.exe로 실행 파일에 아이콘을 삽입한다.
+2. [Rustup](https://rustup.rs/)과 [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)을 설치한다.
+3. [Qt 설치 관리자](https://www.qt.io/download-qt-installer-oss)에서 Qt 6.6 이상 MSVC 2022 64비트 키트를 설치한다. Core, Gui, Widgets, Concurrent, OpenGL, OpenGLWidgets와 qmake, moc, rcc, windeployqt, qwindows 및 qoffscreen 플러그인이 필요하다.
+4. **x64 Native Tools Command Prompt for VS 2022**에서 프로젝트 루트로 이동한다. 아래 QMAKE 경로는 설치 위치에 맞추고 빌드 모드 하나를 선택한다.
+
+```bat
+rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc"
+set "QMAKE=C:\Qt\6.10.2\msvc2022_64\bin\qmake.exe"
+pwsh -NoProfile -File scripts\build-windows.ps1 test
+pwsh -NoProfile -File scripts\build-windows.ps1 release
+```
+
+| 모드 | 실행하는 검사 | 결과 |
+|---|---|---|
+| test | Rust 기본 테스트와 패키지의 Qt 자체 검사 | `target/rusty-plumber-windows-x64-test.zip` |
+| release | 최적화 빌드와 패키지의 Qt 자체 검사 | `target/rusty-plumber-windows-x64-release.zip` |
+
+두 모드 모두 [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html)로 Qt 런타임을 수집한다. 패키지 사본에서 Qt 개발 폴더를 PATH에서 제외하고 offscreen 자체 검사가 성공해야 ZIP을 만든다. 수신 PC에는 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)이 필요하다. 압축을 풀고 `rusty-plumber.exe`를 실행한다. 설정은 사용자별로 저장된다. 설치판과 Portable 저장 모드는 후속 범위다.
+
+### GitHub Actions에서 빌드
+
+[Windows x64 워크플로](.github/workflows/windows.yml)가 기본 브랜치에 있는 저장소에서 **Actions → Windows x64 → Run workflow**로 들어가 `test` 또는 `release`를 고른다. Windows 2022 환경과 [Qt 설치 액션](https://github.com/jurplel/install-qt-action)을 사용한다. 성공한 실행의 **Artifacts**에서 [ZIP 파일](https://github.com/actions/upload-artifact)을 받는다. 자동 푸시·릴리스 게시 작업은 없다.
+
+별도 루프백 검사는 위 개발자 명령 창에서 Qt bin 폴더를 PATH에 추가한 후 `cargo test --locked --target x86_64-pc-windows-msvc local_ssh -- --ignored`로 실행한다. 일회성 키와 임시 포트를 사용한다. 실제 Windows 드롭과 한글 IME는 기본 플랫폼에서 별도로 시험한다.
+
+## 현재 개발 환경에서 빠른 검사
+
+공통 화면은 Qt Fusion과 [팔레트 및 도구 아이콘](ui/theme.h), [Qt 스타일시트](assets/workspace.qss)를 사용한다. 스타일시트는 Qt 리소스로 포함되므로 변경 후 다시 빌드한다. `--self-test`에서 패널 크기 조절과 분할선의 드래그 영역을 확인하고, 100% 배율에서는 가로·세로 경계선의 색과 두께도 검사한다.
+
+탭의 연결 상태 점검과 세션 정보는 시스템의 ICMP `ping`을 사용한다. Windows에서는 시스템 디렉터리의 `PING.EXE`, Linux에서는 `/usr/bin/ping` 또는 `/bin/ping`을 사용한다. Arch 계열에서 누락됐다면 `sudo pacman -S --needed iputils`로 설치한다. 기본 검사는 합성 응답을 사용한다. 실제 루프백 측정은 빌드 후 `QT_QPA_PLATFORM=offscreen RP_TEST_PING=1 target/debug/rusty-plumber --self-test`로 확인한다. Windows에서는 `set RP_TEST_PING=1` 후 `rusty-plumber.exe --self-test`를 실행한다. ICMP가 허용된 환경이 필요하다.
+
+CachyOS x86_64 GNU/Linux, glibc, Qt 6.12.1, GCC 16.2.1, LLD, Rust 1.100.1에서 확인했다. Arch 계열에서 별도 설치가 필요하면 `sudo pacman -S --needed base-devel qt6-base lld rustup` 후 `rustup toolchain install stable --component rustfmt`를 사용한다. C++ 정리에는 선택적으로 clang 패키지의 clang-format을 쓴다.
+
+```sh
+sh scripts/check.sh
+sh scripts/check.sh loopback
+sh scripts/check.sh sftp
+sh scripts/check.sh openssh
+sh scripts/check.sh fish
+sh scripts/check.sh run
+sh scripts/check.sh run --cpu
+```
+
+첫 명령은 Rust 포맷, 단위 검사, Qt offscreen 검사를 한 번에 수행한다. 이 작업 폴더에 설치한 `.local-tools/`가 있으면 해당 Rustup과 Cargo를 사용한다. 다른 복사본에서는 시스템 PATH의 도구를 사용한다. 최초 의존성 다운로드 후에는 `CARGO_NET_OFFLINE=true sh scripts/check.sh`로 재검사할 수 있다. Qt 라이브러리 확인은 `ldd target/debug/rusty-plumber`로 수행한다. Linux 정식 이식 검수는 별도로 진행한다.
+
+`loopback`은 임시 포트에서 합성 SSH 서버와 통신한다. `sftp`는 Linux에서 OpenSSH의 sftp-server를 임시 디렉터리와 로컬 소켓 쌍으로 실행한다. Arch 계열은 `sudo pacman -S --needed openssh`로 설치할 수 있다. sshd 서비스 시작이나 실계정은 필요 없다. 소켓이 제한된 셸에서는 통합 검사를 실행할 수 없다.
+
+`openssh`는 일반 사용자로 실행한다. 로컬 `/usr/bin/sshd -i`를 소켓 쌍에만 연결하고 임시 키와 임시 SFTP 디렉터리로 승인, 목록, 받기, 보내기를 검사한다. 시스템 SSH 설정과 사용자 인증 파일을 수정하지 않는다. 저장소 상위 디렉터리의 쓰기 권한이 넓으면 OpenSSH가 임시 키 파일을 거절할 수 있다. `fish`는 Linux에서 fish의 사용자 설정을 읽지 않고 상태 명령을 검증한다. Arch 계열에서는 `sudo pacman -S --needed openssh fish`로 두 검사 도구를 설치할 수 있다.
+
+### 화면 분할 검사
+
+- Qt 6 Widgets의 `QSplitter`와 기존 세션 위젯을 사용한다. 추가 의존성은 없다. [분할 사용법](USAGE.md#터미널-나란히-보기)에 따라 같은 창에서 두 탭을 분할한다.
+- `sh scripts/check.sh`에서 좌우·상하 분할, 비율 변경, 포커스와 전송 표시, 세 번째 영역 추가·종료, 해제와 창 이동을 검사한다. 같은 창의 변경 두 건이 한 번에 처리되고 숨긴 탭의 프레임 요청 수는 늘지 않는지 확인한다.
+- Windows 실기에서는 두 시험 서버를 사용해 셸 PID·작업 경로·출력, 전송과 붙여넣기 대상을 확인한다. 프레임 수는 기본 상한에서 60초 동안 창 단위로 측정한다. 각 영역의 갱신 횟수를 합산하면 같은 프레임을 중복 집계할 수 있다.
+
+### 파일 패널과 기록 회귀 검사
+
+- `CARGO_NET_OFFLINE=true sh scripts/check.sh`로 Rust 기본 검사와 Qt offscreen 검사를 실행한다. 접속 기록의 호스트·포트별 아이콘과 시각, 파일 패널 제목 표시줄의 위아래 여백, 실행 비트가 없는 `.sh`의 아이콘, 9pt 목록과 2배율 아이콘, 경로를 편집한 상태에서 새로고침과 Esc 복원, 한영 전환을 확인한다. 추가 배율 검사는 `QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=1.5 target/debug/rusty-plumber --self-test`로 실행한다.
+- 같은 Qt 검사에서 세션 탭의 `[입력한 호스트:포트]` 표시가 분리·복귀 후 유지되는지 확인한다. 파일 도구 모음은 아이콘 5개의 순서, 아이콘 전용 표시, 한영 도움말과 SFTP 실패 시 다시 연결 전환을 검사한다. 아이콘은 [기존 Qt 그리기 코드](ui/theme.h)로 만들며 추가 패키지가 필요 없다.
+- `sh scripts/check.sh sftp`는 임시 홈에서 한글·공백 상대 경로와 절대 경로, 실행 권한 비트, 일반 파일·없는 폴더·링크 진입 거부, 경로 실패 후 목록 버전 보존과 파일 왕복을 검사한다. 접근 금지 폴더 검사는 로컬 계정에서 실제로 폴더 열기가 거부될 때 실행한다.
+- 수동으로는 서로 다른 두 서버에서 경로 편집 후 탭을 바꿨다 돌아오고, 전송 중 다른 탭에서 탐색해 원래 전송의 서버와 경로가 유지되는지 확인한다. 좁은 창에서 도구 모음 끝의 펼침 메뉴와 진행 표시도 확인한다.
+
+## 번역과 아이콘
+
+기본 언어는 한국어다. 영어 원문은 Qt UI 코드에 있고 한국어 카탈로그 [ko.ts](i18n/ko.ts)와 컴파일된 [ko.qm](i18n/ko.qm)을 함께 관리한다. Qt의 QTranslator와 Qt Linguist를 사용하며 앱 번역과 PNG는 [app.qrc](assets/app.qrc)를 통해 내장한다. Qt 표준 대화상자 번역은 배포본의 Qt translations 폴더에 `qtbase_ko.qm`도 포함한다. 운영체제가 제공하는 파일 선택기 등은 시스템 언어를 따를 수 있다.
+
+1. 새 UI 문구는 `UiText::tr`로 표시하고 기존 창에서 유지할 항목은 `QT_TRANSLATE_NOOP`와 `Captions`로 등록한다. Rust가 반환하는 고정 메시지는 [core.h](i18n/core.h)에 같은 영어 원문을 추가한다. 호스트명, 경로, 사용자 데이터는 번역 키에서 분리한다.
+2. 카탈로그 갱신에는 Qt 6.12.1의 Linguist, lupdate, lcheck, lrelease를 사용했다. Arch 계열은 `sudo pacman -S --needed qt6-tools qt6-translations`로 설치한다. 저장소에 .qm이 포함되므로 일반 빌드에는 번역 도구가 필요 없다.
+3. 새 언어를 추가할 때는 `ko.ts`를 Qt Linguist에서 해당 언어 코드의 TS 파일로 저장하고 대상 언어와 번역을 바꾼다. [scripts/translations.sh](scripts/translations.sh)를 `sh scripts/translations.sh`로 실행해 추출·검사·컴파일한다. 미완료 문구가 나오면 번역 후 다시 실행한다. 새 .qm을 app.qrc의 `i18n/<언어 코드>.qm`으로 등록하면 언어 목록에 자동으로 포함된다.
+4. [아이콘 원본과 생성 기록](assets/ICON.md)을 참고한다. Windows MSVC 빌드는 [app.rc](assets/app.rc)의 ICO를 실행 파일에 넣는다. Linux 데스크톱 메뉴에 설치할 때는 실행 파일을 PATH에 두고 [desktop 항목](assets/rusty-plumber.desktop)을 applications 폴더에, [PNG](assets/rusty-plumber.png)를 icons/hicolor/256x256/apps 폴더에 256픽셀로 변환해 배치한다. 개발 빌드 자체는 사용자 데스크톱 설정을 바꾸지 않는다.
+
+## 세션 검색과 렌더링 확인
+
+`sh scripts/check.sh`에서 기록의 탭 격리, 줄바꿈 복원, 숨김 문자 제외, 대소문자와 특수문자 처리, 종료 후 검색 창과 설정 항목을 검사한다. 수동 확인 시 두 탭에서 서로 다른 합성 로그를 출력하고 **보기 → 세션 검색**으로 선택한 탭의 결과만 나오는지 확인한다. 설정 창의 CPU 복귀 사유, OpenGL 장치 이름과 FPS 상한은 실제 가속 환경에서도 대조한다.
+
+## SSH 로그인 검사
+
+호스트 키 검증 후 계정명과 비밀번호 또는 개인 키로 인증한다. `russh`의 `key-encryption` 기능을 사용한다. 개인 키 파일 읽기와 암호 해제는 Rust 작업 스레드에서 수행한다. 키 형식, 암호 또는 서버 승인 오류가 발생하면 다른 방식으로 자동 재시도하지 않는다.
+
+- Qt offscreen 검사는 계정·암호 위치 유지, SSH 키 영역 펼치기와 접기, 파일명 표시, 여러 줄 입력·붙여넣기, 눈 버튼의 표시와 숨김, 가린 본문 복사 차단과 키 암호 초기화를 확인한다.
+- `loopback`은 합성 서버에서 비밀번호와 개인 키 본문을 시험한다. `openssh`는 현재 로컬 계정명과 임시로 만든 암호화된 Ed25519 키 및 임시 `authorized_keys`로 잘못된 키 암호와 정상 로그인, SFTP를 검사한다.
+- Windows에서는 키 파일 선택 창에서 한글과 공백이 들어간 경로를 시험한다. 시험용 키를 붙여넣고 전환·취소·재접속한 뒤 이전 비밀값이 다시 사용되지 않는지 확인한다.
+
+## 전용 창과 파일 전송 확인
+
+기본 Qt 검사에는 전용 창 분리·복귀, 마지막 탭의 창 재사용, 종료 후 Enter로 탭을 닫을 때 기본 창 유지와 분리 창만 닫기, 업로드 확인과 취소, 세션이 없을 때 GPU 상태 표시가 포함된다. 실제 GPU와 창 관리자가 있는 Linux 데스크톱에서는 빌드 후 `RP_TEST_GL=1 target/debug/rusty-plumber --self-test`로 터미널의 첫 프레임과 창 이동 전후의 장치 이름을 확인한다. Windows에서는 명령 프롬프트에서 `set RP_TEST_GL=1`을 실행하고 `rusty-plumber.exe --self-test`로 확인한다. 이 추가 검사는 실제 GPU를 사용할 수 있어야 하며 offscreen 모드에서는 실행하지 않는다.
+
+수동 검사에서는 두 탭 중 하나를 바탕화면으로 분리하고, 원래 창으로 끌어 넣은 뒤 세션과 전송 상태를 비교한다. 마지막 탭을 뗐다가 **원래 창으로**를 눌러 빈 창이 남지 않는지 확인한다. 한글과 공백이 포함된 파일을 원격 루트와 일반 폴더로 각각 끌어 놓고 확인창의 경로와 취소 결과를 확인한다. 원격 일반 파일을 탐색기로 끌어 내릴 때는 임시 다운로드 완료 전과 후에 각각 마우스 버튼을 놓아 본다. 같은 파일을 다시 끌기, 취소, 탭 전환, 임시 사본 정리와 왕복 SHA-256 일치를 확인한다.
+
+## 터미널 글꼴
+
+[네이버 D2Coding 1.4.0](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0) 일반판의 Regular와 Bold를 담은 TTC와 [OFL 원문](assets/D2Coding/OFL.txt)을 실행 파일에 포함한다. Rust의 include_bytes!와 Qt의 애플리케이션 글꼴 등록을 사용한다. 별도 설치가 필요 없다. 배포 파일, 검증 해시, 고지 사항은 [THIRD_PARTY.md](THIRD_PARTY.md)에 기록했다.
+
+## 의존성 관리
+
+정확한 버전은 [Cargo.lock](Cargo.lock)에 고정했다. Qt는 동적 연결한다. 주요 채택 구성과 출처는 다음과 같다.
+
+| 구성 | 개발판 버전과 라이선스 | 용도 |
+|---|---|---|
+| [KDAB CXX-Qt](https://github.com/KDAB/cxx-qt), [CXX](https://github.com/dtolnay/cxx) | 0.10.0, 1.0.206 · MIT 또는 Apache-2.0 | Qt 빌드와 타입 경계 |
+| [Qt](https://doc.qt.io/qt-6/licensing.html) | 6.12.1 사용 · 모듈별 LGPL/GPL 또는 상용 조건 검토 | 창, 입력, 렌더링, Qt Concurrent 백그라운드 검색 |
+| [russh-sftp](https://github.com/AspectUnk/russh-sftp) | 4.0.0 · Apache-2.0 | 별도 SSH 채널에서 원격 파일 조회와 전송 |
+| [rusqlite](https://github.com/rusqlite/rusqlite) | 0.44.0 · MIT | 접속 기록과 즐겨찾기. bundled 기능으로 SQLite 빌드 |
+| [russh](https://github.com/warp-tech/russh), [ring](https://github.com/briansmith/ring) | 0.66.1 · Apache-2.0, 0.17.14 · Apache-2.0 및 ISC | SSH, ring 백엔드 하나 |
+| [alacritty_terminal](https://github.com/alacritty/alacritty) | 0.26.0 · Apache-2.0 | VT 해석과 격자 |
+| [Tokio](https://github.com/tokio-rs/tokio) | 1.54.2 · MIT | 비동기 작업 |
+| [serde](https://serde.rs/), [serde_json](https://github.com/serde-rs/json), [toml](https://github.com/toml-rs/toml) | 1.0.230, 1.0.157, 1.2.3 · MIT 또는 Apache-2.0 | 설정 직렬화 |
+| [sha2](https://github.com/RustCrypto/hashes), [tempfile](https://github.com/Stebalien/tempfile), [zeroize](https://github.com/RustCrypto/utils), [rand](https://github.com/rust-random/rand) | 0.10.9, 3.27.0, 1.9.2, 0.10.5 · MIT 또는 Apache-2.0 | 대상 식별, 안전한 파일 생성, 인증 버퍼 정리, 전송 임시 이름과 시험 키 |
+
+`cargo tree --locked -e features`로 엔진과 백엔드를, `cargo metadata --locked --format-version 1`로 전이 의존성과 라이선스를 대조한다. 배포 전에 [RustSec](https://rustsec.org/) 공지와 Qt 보안 공지를 확인한다. 자동 검사가 필요하면 별도 도구를 `cargo install cargo-audit --locked`로 설치한 뒤 `cargo audit`를 실행한다. 변경 시 잠금 파일 차이를 검토하고 같은 검사와 Windows 실기 시험을 반복한다.
+
+## 라이선스와 소스 묶음
+
+프로젝트에는 [GNU GPL 3.0 전용](LICENSE)을 적용한다. 제3자 구성 요소별 출처와 이용 조건은 [제3자 고지](THIRD_PARTY.md)에서 확인한다. 고지 생성에는 Python 3.10 이상 표준 라이브러리와 Cargo가 필요하다. Arch 계열에서는 `sudo pacman -S --needed python`으로 Python을 설치할 수 있다.
+
+- 의존성 변경 후 `python3 scripts/notices.py`로 내장 고지를 갱신하고 앱을 다시 빌드한다.
+- `python3 scripts/notices.py --check`로 잠금 파일의 의존성과 고지를 대조한다.
+- `python3 scripts/notices.py --archive`로 프로젝트와 Cargo 의존성 소스를 `target/rusty-plumber-source.tar.gz`에 묶는다. 압축을 풀고 `rusty-plumber` 폴더에서 `cargo build --release --offline --locked`로 빌드한다. Rust, C++ 도구와 Qt 개발 환경은 별도로 준비한다.
+
+이 묶음에는 Qt 소스와 런타임이 없다. 바이너리 배포 전에는 실제 사용한 Qt 버전, 모듈, 플러그인의 원본과 고지 및 재배포 조건을 별도로 확인한다.

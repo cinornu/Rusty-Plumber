@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Rusty Plumber
+Comment=SSH terminal and SFTP client
+Comment[ko]=SSH 터미널 및 SFTP 클라이언트
+Exec=rusty-plumber
+Icon=rusty-plumber
+Terminal=false
+Categories=Network;RemoteAccess;
