@@ -441,7 +441,7 @@
     </message>
     <message>
         <source>The host and port are stored with this key, separately from history.</source>
-        <translation>서버 관리자에게 키 변경 여부를 확인하세요. 정상적인 교체가 확인되면 보안 → 호스트 키 관리에서 이전 지문을 삭제하고 다시 연결하세요.</translation>
+        <translation>호스트와 포트는 접속 기록과 별도로 이 키와 함께 저장됩니다.</translation>
     </message>
     <message>
         <source>%1  %2  ·  Connection failed
@@ -455,7 +455,7 @@
     </message>
     <message>
         <source>Verify the change with the server administrator. For a confirmed replacement, delete the old fingerprint under Security → Host keys and reconnect.</source>
-        <translation>로그인 전에 서버 키 신뢰 정보가 변경되었습니다. 다시 연결해 지문을 확인하세요.</translation>
+        <translation>서버 관리자에게 키 변경 여부를 확인하세요. 정상적인 교체가 확인되면 보안 → 호스트 키 관리에서 이전 지문을 삭제하고 다시 연결하세요.</translation>
     </message>
     <message>
         <source>Signed in, but the account could not be saved.</source>
@@ -466,8 +466,8 @@
         <translation>SSH 일회성 로그인</translation>
     </message>
     <message>
-        <source>Cannot update saved accounts. Check for duplicate accounts, another open copy or a folder without write access.</source>
-        <translation>저장된 계정을 변경할 수 없습니다. 중복 계정, 다른 실행 중인 앱 또는 폴더 쓰기 권한을 확인하세요.</translation>
+        <source>Could not confirm account changes. Check the saved accounts, other running copies and folder permissions.</source>
+        <translation>계정 변경을 확인하지 못했습니다. 저장된 계정 목록, 다른 실행 창과 폴더 권한을 확인하세요.</translation>
     </message>
     <message>
         <source>Windows lock notifications are unavailable. Use manual sign-in.</source>
@@ -522,8 +522,8 @@
         <translation>마스터 비밀번호가 틀렸거나 계정 파일이 손상되었습니다.</translation>
     </message>
     <message>
-        <source>Account file changed or could not be saved. Try again.</source>
-        <translation>계정 파일이 변경되었거나 저장하지 못했습니다. 다시 시도하세요.</translation>
+        <source>Account changes could not be confirmed. Reopen saved accounts to check.</source>
+        <translation>계정 변경을 확인하지 못했습니다. 저장된 계정을 다시 열어 확인하세요.</translation>
     </message>
     <message>
         <source>Cannot open the account file. Close other copies and check folder permissions.</source>
@@ -1251,7 +1251,7 @@ Received: %2</source>
     </message>
     <message>
         <source>Host trust changed before sign-in. Reconnect and verify the host key.</source>
-        <translation>조회</translation>
+        <translation>로그인 전에 서버 키 신뢰 정보가 변경되었습니다. 다시 연결해 지문을 확인하세요.</translation>
     </message>
     <message>
         <source>Connection or host confirmation timed out</source>
@@ -1431,55 +1431,55 @@ Received: %2</source>
     </message>
     <message>
         <source>Look up</source>
-        <translation>호스트 키 삭제</translation>
+        <translation>조회</translation>
     </message>
     <message>
         <source>Delete host key</source>
-        <translation>호스트 키 불러오는 중…</translation>
+        <translation>호스트 키 삭제</translation>
     </message>
     <message>
         <source>Loading host keys…</source>
-        <translation>호스트 키 폴더를 읽을 수 없습니다.</translation>
+        <translation>호스트 키 불러오는 중…</translation>
     </message>
     <message>
         <source>Cannot read the host key folder.</source>
-        <translation>주소를 확인할 수 없거나 읽지 못한 키가 %1개 있습니다. 이전 키는 호스트와 포트로 조회하세요.</translation>
+        <translation>호스트 키 폴더를 읽을 수 없습니다.</translation>
     </message>
     <message>
         <source>%1 unidentified or unreadable keys. Look up older entries by host and port.</source>
-        <translation>목록에서 서버를 선택하거나 호스트와 포트를 입력하세요.</translation>
+        <translation>주소를 확인할 수 없거나 읽지 못한 키가 %1개 있습니다. 이전 키는 호스트와 포트로 조회하세요.</translation>
     </message>
     <message>
         <source>Select a server or enter a host and port.</source>
-        <translation>저장된 호스트 키가 없습니다.</translation>
+        <translation>목록에서 서버를 선택하거나 호스트와 포트를 입력하세요.</translation>
     </message>
     <message>
         <source>No saved host keys.</source>
-        <translation>이 대상에 저장된 호스트 키가 없습니다.</translation>
+        <translation>저장된 호스트 키가 없습니다.</translation>
     </message>
     <message>
         <source>No host key saved for this destination.</source>
-        <translation>호스트, 포트와 호스트 키 파일을 확인하세요.</translation>
+        <translation>이 대상에 저장된 호스트 키가 없습니다.</translation>
     </message>
     <message>
         <source>Check the host, port and host key file.</source>
-        <translation>이 호스트 키를 삭제할까요?</translation>
+        <translation>호스트, 포트와 호스트 키 파일을 확인하세요.</translation>
     </message>
     <message>
         <source>Delete this host key?</source>
-        <translation>기존 세션과 저장 계정은 유지됩니다. 다음 연결에서 새 지문을 별도 경로로 확인하세요.</translation>
+        <translation>이 호스트 키를 삭제할까요?</translation>
     </message>
     <message>
         <source>Existing sessions and saved accounts will remain. Verify the new fingerprint independently on the next connection.</source>
-        <translation>호스트 키를 삭제할 수 없습니다. 지문이 변경되었거나 파일에 접근할 수 없습니다.</translation>
+        <translation>기존 세션과 저장 계정은 유지됩니다. 다음 연결에서 새 지문을 별도 경로로 확인하세요.</translation>
     </message>
     <message>
-        <source>Cannot delete the host key. Check for a changed fingerprint or a file access error.</source>
-        <translation>SHA-256 지문</translation>
+        <source>Could not confirm host key deletion. Check the key list and folder permissions before reconnecting.</source>
+        <translation>호스트 키 삭제를 확인하지 못했습니다. 재접속 전에 키 목록과 폴더 권한을 확인하세요.</translation>
     </message>
     <message>
         <source>SHA-256 fingerprint</source>
-        <translation>호스트와 포트는 접속 기록과 별도로 이 키와 함께 저장됩니다.</translation>
+        <translation>SHA-256 지문</translation>
     </message>
     <message>
         <source>Workspace saved %1</source>

@@ -112,18 +112,18 @@ impl Trust {
         }
         let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
         tmp.write_all(fingerprint.as_bytes())?;
-        tmp.as_file().sync_all()?;
         let metadata = self.path.with_extension("json");
         let mut address = tempfile::NamedTempFile::new_in(&self.dir)?;
         serde_json::to_writer(&mut address, &self.address)?;
-        address.as_file().sync_all()?;
-        address.persist(&metadata)?;
-        if let Err(err) = tmp.persist_noclobber(&self.path) {
-            let _ = fs::remove_file(metadata);
-            if err.error.kind() != io::ErrorKind::AlreadyExists
+        crate::storage::publish(address, &metadata, false)?;
+        if let Err(err) = crate::storage::publish(tmp, &self.path, true) {
+            if matches!(self.stored(), Ok(None)) {
+                let _ = crate::storage::remove(&metadata);
+            }
+            if err.kind() != io::ErrorKind::AlreadyExists
                 || !matches!(self.inspect(fingerprint)?, Decision::Match)
             {
-                return Err(err.error);
+                return Err(err);
             }
         }
         Ok(())
@@ -133,11 +133,11 @@ impl Trust {
         if !matches!(self.inspect(expected)?, Decision::Match) {
             return Err(io::Error::other("Host key changed"));
         }
-        match fs::remove_file(self.path.with_extension("json")) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+        crate::storage::remove(&self.path)?;
+        match crate::storage::remove(&self.path.with_extension("json")) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
         }
-        fs::remove_file(&self.path)
     }
 }
 
@@ -283,6 +283,19 @@ mod tests {
         assert!(!key.path.exists() && !key.path.with_extension("json").exists());
         assert!(matches!(second.inspect(&fp(2)).unwrap(), Decision::Match));
         assert_eq!(host_keys(root, Sites::default()).unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn failed_address_cleanup_does_not_leave_a_trusted_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let key = Trust::new(dir.path().to_owned(), "demo.example", 22);
+        key.approve(&fp(1)).unwrap();
+        let metadata = key.path.with_extension("json");
+        fs::remove_file(&metadata).unwrap();
+        fs::create_dir(&metadata).unwrap();
+        assert!(key.forget(&fp(1)).is_err());
+        assert!(metadata.is_dir());
+        assert!(matches!(key.inspect(&fp(1)).unwrap(), Decision::Unknown));
     }
 
     #[test]

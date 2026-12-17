@@ -260,8 +260,15 @@ class Window final : public QMainWindow {
             target->showNormal();
         target->raise();
         target->activateWindow();
-        if (pages.isEmpty())
-            close();
+        if (pages.isEmpty()) {
+            desk.opened.removeOne(this);
+            for (auto other : desk.opened)
+                if (other->origin == this)
+                    other->origin = target;
+            desk.changed();
+            hide();
+            deleteLater();
+        }
     }
     Window *detach(int index, QPoint point) {
         auto p = pages.value(index);
@@ -680,7 +687,8 @@ class Window final : public QMainWindow {
             auto old = p->notice;
             if (p->sync(*desk.book, recordHistory)) {
                 desk.changed();
-                if (p == current() &&
+                if (p == current() && isActiveWindow() && !focusWidget() &&
+                    !QApplication::activeModalWidget() &&
                     (p->term->phase == Phase::Online || p->term->phase == Phase::Closed))
                     p->term->setFocus();
             }

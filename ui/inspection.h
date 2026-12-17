@@ -51,7 +51,7 @@ class SessionInspection final : public QDialog {
     QProcess ping{this};
     QTimer next, limit;
     int sent = 0, received = 0;
-    bool unavailable = false, expired = false;
+    bool unavailable = true, expired = false, obsolete = false;
     std::optional<PingReply> reply;
 
     void display() {
@@ -66,6 +66,9 @@ class SessionInspection final : public QDialog {
             UiText::tr("Sent %1 · Received %2 · Lost %3").arg(sent).arg(received).arg(sent - received));
     }
     void probe() {
+        if (target.isEmpty())
+            return;
+        obsolete = false;
         expired = false;
 #ifdef Q_OS_WIN
         ping.setArguments({"-n", "1", "-w", "2000", target});
@@ -141,6 +144,10 @@ class SessionInspection final : public QDialog {
             if (error != QProcess::FailedToStart)
                 return;
             limit.stop();
+            if (obsolete) {
+                probe();
+                return;
+            }
             unavailable = true;
             display();
         });
@@ -148,8 +155,9 @@ class SessionInspection final : public QDialog {
             limit.stop();
             const auto output = ping.readAllStandardOutput();
             ping.readAllStandardError();
-            if (target != ping.arguments().last()) {
-                next.start(0);
+            if (obsolete) {
+                if (!target.isEmpty())
+                    next.start(0);
                 return;
             }
             reply = code == 0 && !expired ? parsePingReply(output) : std::nullopt;
@@ -166,21 +174,22 @@ class SessionInspection final : public QDialog {
         phase.setText(text);
         if (details)
             user.setText(account.isEmpty() ? "—" : account);
-        if (address.isEmpty()) {
-            ip.setText("—");
-            unavailable = true;
-            display();
-        } else if (target != address) {
+        ip.setText(address.isEmpty() ? "—" : siteAddress(address, port));
+        if (target != address) {
             target = address;
-            ip.setText(siteAddress(address, port));
             sent = received = 0;
             reply.reset();
             next.stop();
-            unavailable = false;
-            display();
+            limit.stop();
+            unavailable = target.isEmpty();
             if (ping.state() == QProcess::NotRunning)
                 probe();
+            else {
+                obsolete = true;
+                ping.kill();
+            }
         }
+        display();
     }
     void retranslate() {
         captions.refresh();

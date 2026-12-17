@@ -39,8 +39,8 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
     }
     void failure(QWidget *parent) {
         QMessageBox::warning(parent, UiText::tr("Saved accounts"),
-                             UiText::tr("Cannot update saved accounts. Check for duplicate accounts, "
-                                        "another open copy or a folder without write access."));
+                             UiText::tr("Could not confirm account changes. Check the saved accounts, "
+                                        "other running copies and folder permissions."));
     }
     bool master(QWidget *parent, bool change) {
         if (!available) {
@@ -164,8 +164,8 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                         d.accept();
                         return;
                     } else {
-                        status.setText(
-                            UiText::tr("Account file changed or could not be saved. Try again."));
+                        status.setText(UiText::tr(
+                            "Account changes could not be confirmed. Reopen saved accounts to check."));
                     }
                     for (auto edit : {&current, &next, &repeat})
                         edit->setEnabled(true);

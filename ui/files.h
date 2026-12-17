@@ -368,15 +368,17 @@ class FilePanel final : public QWidget {
         column->addLayout(bottom);
         reset();
     }
-    void reset() {
+    void reset(bool keepEditor = false) {
         clearExport();
         dragStatus = nullptr;
         tree->clear();
         revision = 0;
         path.clear();
         enabled = navigating = false;
-        editor->clear();
-        editor->setEnabled(false);
+        if (!keepEditor)
+            editor->clear();
+        editor->setReadOnly(keepEditor);
+        editor->setEnabled(keepEditor);
         transferring = false;
         actions->setEnabled(false);
         setRetryMode(false);
@@ -391,8 +393,9 @@ class FilePanel final : public QWidget {
         where->setText(full);
     }
     void bind(const State &s, QString address) {
-        if (s.id.session != id.session || s.id.attempt != id.attempt || s.phase != Phase::Online)
-            reset();
+        const bool same = s.id.session == id.session && s.id.attempt == id.attempt;
+        if (!same || s.phase != Phase::Online)
+            reset(s.phase == Phase::Closed && same && window()->focusWidget() == editor);
         id = s.id;
         endpoint = address;
         setConnection(s.phase == Phase::Closed ? UiText::tr("SFTP disconnected")
@@ -447,6 +450,7 @@ class FilePanel final : public QWidget {
             navigating = false;
             editor->setText(path);
         }
+        editor->setReadOnly(false);
         editor->setEnabled(enabled);
         actions->setEnabled(!p.busy);
         setConnection(!path.isEmpty() ? UiText::tr("SFTP connected")

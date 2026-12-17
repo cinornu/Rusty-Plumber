@@ -87,8 +87,8 @@ class HostKeyDialog final : public QDialog {
             return;
         if (!forget_host_key(rs(root), rs(name), number, rs(expected)))
             QMessageBox::warning(this, windowTitle(),
-                                 UiText::tr("Cannot delete the host key. Check for a changed "
-                                            "fingerprint or a file access error."));
+                                 UiText::tr("Could not confirm host key deletion. Check the key "
+                                            "list and folder permissions before reconnecting."));
         host.clear();
         refresh();
     }

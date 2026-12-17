@@ -8,6 +8,7 @@ use recovery::{Recovery, open_recovery};
 mod session;
 mod settings;
 mod ssh;
+mod storage;
 mod terminal;
 mod trust;
 use trust::{forget_host_key, host_fingerprint, host_keys};

@@ -263,7 +263,9 @@ inline bool Window::check() {
             }
             list->setCurrentItem(list->topLevelItem(0));
             checked = value->text().toLatin1() == fp && value->isReadOnly() && port->value() == 2222 &&
-                      remove->isEnabled();
+                      remove->isEnabled() && lookup->text() == "조회" &&
+                      remove->text() == "호스트 키 삭제" &&
+                      list->headerItem()->text(1) == "SHA-256 지문";
             port->setValue(22);
             checked &= !remove->isEnabled() && value->text().isEmpty();
             port->setValue(2222);
@@ -279,6 +281,8 @@ inline bool Window::check() {
                     }
                     checked &= confirm->text().contains("[key.example:2222]") &&
                                confirm->text().contains(QString::fromLatin1(fp)) &&
+                               confirm->text().contains("이 호스트 키를 삭제할까요?") &&
+                               confirm->informativeText().contains("기존 세션과 저장 계정은 유지") &&
                                confirm->defaultButton() == confirm->button(QMessageBox::No);
                     confirm->button(button)->click();
                 };
@@ -407,18 +411,36 @@ inline bool Window::check() {
     if (qEnvironmentVariableIntValue("RP_TEST_PING") == 1) {
         auto info = new SessionInspection(this, "localhost", 22, true);
         QEventLoop loop;
-        connect(info->findChild<QProcess *>(), &QProcess::finished, &loop, &QEventLoop::quit);
+        auto process = info->findChild<QProcess *>();
+        auto latency = info->findChild<QLabel *>("latency");
+        connect(process, &QProcess::finished, &loop, [&] {
+            if (latency->text().endsWith(" ms"))
+                loop.quit();
+        });
         QTimer::singleShot(3500, &loop, &QEventLoop::quit);
         info->updateSession("연결됨", "127.0.0.1", "demo");
         info->show();
         loop.exec();
-        const auto ping = info->findChild<QLabel *>("latency")->text();
+        const auto ping = latency->text();
         std::fprintf(stderr, "Loopback ping %s\n", qPrintable(ping));
         if (!ping.endsWith(" ms"))
             return uiCheckFailed(__LINE__);
         qApp->processEvents();
         if (info->findChild<QLabel *>("latency")->width() < info->fontMetrics().horizontalAdvance(ping))
             return uiCheckFailed(__LINE__);
+        info->updateSession("대기", {}, {});
+        if (latency->text().endsWith(" ms"))
+            return uiCheckFailed(__LINE__);
+        for (auto address : {"127.0.0.1", "127.0.0.2"}) {
+            info->updateSession("연결 중", "127.0.0.1", {});
+            info->updateSession("대기", {}, {});
+            info->updateSession("연결 중", address, {});
+            QTimer::singleShot(3500, &loop, &QEventLoop::quit);
+            loop.exec();
+            if (process->arguments().last() != address || !latency->text().endsWith(" ms"))
+                return uiCheckFailed(__LINE__);
+            info->updateSession("대기", {}, {});
+        }
         info->close();
     }
     const auto linuxPing = parsePingReply("64 bytes from ::1: icmp_seq=1 ttl=64 time=0.042 ms");
@@ -1320,8 +1342,30 @@ inline bool Window::check() {
         return uiCheckFailed(__LINE__);
     }
     bool choseLog = false;
+    if (QGuiApplication::platformName() == "offscreen") {
+        activateWindow();
+        qApp->processEvents();
+        first->files->bind(first->core->state(), {});
+        first->files->displayPanel(panel);
+        pathEdit->setText("/draft");
+        pathEdit->setFocus();
+        if (!pathEdit->hasFocus())
+            return uiCheckFailed(__LINE__);
+    }
     first->core->stop(first->term->id);
     sync();
+    if (QGuiApplication::platformName() == "offscreen") {
+        if (!pathEdit->hasFocus() || !pathEdit->isReadOnly() || pathEdit->text() != "/draft")
+            return uiCheckFailed(__LINE__);
+        for (auto code : {Qt::Key_S, Qt::Key_Return}) {
+            QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier);
+            QApplication::sendEvent(QApplication::focusWidget(), &press);
+        }
+        QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
+        if (current() != first || first->saving)
+            return uiCheckFailed(__LINE__);
+        first->term->setFocus();
+    }
     if (!search->isEnabled())
         return uiCheckFailed(__LINE__);
     bool searched = false;
@@ -1420,6 +1464,39 @@ inline bool Window::check() {
             else
                 dialog->reject();
         };
+        for (bool toFloating : {true, false}) {
+            auto session = make();
+            QPointer<Window> source = new Window(session);
+            source->show();
+            auto a = new Page(session.root, "alpha.example", 22, cfg);
+            auto b = new Page(session.root, "beta.example", 22, cfg);
+            a->core->restore_tab(rs(a->host), a->port);
+            const auto token = a->core->state().id;
+            source->adopt(a);
+            source->adopt(b);
+            source->adopt(new Page(session.root, "third.example", 22, cfg));
+            auto extra = source->detach(2, position);
+            auto target = source->detach(1, position);
+            target->setFloating(toFloating);
+            int questions = 0;
+            dialogs.inspect = [&](QDialog *dialog) {
+                ++questions;
+                dialog->reject();
+            };
+            source->returnTab(0, target);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            if (source || questions || session.quitting || session.capture().size() != 2 ||
+                target->floating || target->current() != a || target->pages.size() != 2 ||
+                !sameTarget(a->core->state().id, token) || extra->origin != target)
+                return uiCheckFailed(__LINE__);
+            dialogs.inspect = [&](QDialog *dialog) {
+                ++questions;
+                yes(dialog);
+            };
+            if (!target->close() || questions != 1 || !session.quitting || extra->isVisible())
+                return uiCheckFailed(__LINE__);
+            QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        }
         {
             auto session = make();
             Window main(session);

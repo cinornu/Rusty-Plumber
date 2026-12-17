@@ -142,13 +142,7 @@ impl Opened {
         for bytes in [FORMAT, &self.salt, &nonce, &encrypted] {
             tmp.write_all(bytes).ok()?;
         }
-        tmp.as_file().sync_all().ok()?;
-        if create {
-            tmp.persist_noclobber(path).ok()?;
-        } else {
-            tmp.persist(path).ok()?;
-        }
-        Some(())
+        crate::storage::publish(tmp, path, create).ok()
     }
 }
 pub struct MasterJob {
@@ -226,7 +220,7 @@ impl Vault {
         let Some(_guard) = exclusive(&self.path) else {
             return false;
         };
-        fs::remove_file(&self.path).is_ok()
+        crate::storage::remove(&self.path).is_ok()
     }
     pub fn prepare_master(
         &self,
@@ -272,6 +266,7 @@ impl Vault {
         if (create || self.unlocked())
             && opened.write(&self.path, &opened.accounts, create).is_none()
         {
+            self.lock_accounts();
             return false;
         }
         self.opened = Some(opened);
@@ -452,6 +447,7 @@ impl Vault {
             accounts.push(account);
         }
         if opened.write(&self.path, &accounts, false).is_none() {
+            self.lock_accounts();
             return false;
         }
         opened.accounts = accounts;
@@ -478,6 +474,20 @@ mod tests {
             automatic: true,
         }
     }
+    #[test]
+    fn failed_delete_locks_vault_and_preserves_original() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = new_vault(dir.path().to_string_lossy().into_owned());
+        assert!(master(&mut v, "", "test phrase"));
+        assert!(v.replace(0, Some(entry())));
+        let original = v.path.clone();
+        let bytes = fs::read(&original).unwrap();
+        v.path = original.join("unwritable");
+        assert!(!v.delete_account(1));
+        assert!(!v.unlocked() && v.profiles().is_empty());
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+    }
+
     #[test]
     fn sealed_file_unlock_change_and_reset() {
         let dir = tempfile::tempdir().unwrap();

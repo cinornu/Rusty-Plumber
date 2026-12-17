@@ -83,6 +83,8 @@ sh scripts/check.sh run --cpu
 
 첫 명령은 Rust 포맷, 단위 검사, Qt offscreen 검사를 한 번에 수행한다. 이 작업 폴더에 설치한 `.local-tools/`가 있으면 해당 Rustup과 Cargo를 사용한다. 다른 복사본에서는 시스템 PATH의 도구를 사용한다. 최초 의존성 다운로드 후에는 `CARGO_NET_OFFLINE=true sh scripts/check.sh`로 재검사할 수 있다. Qt 라이브러리 확인은 `ldd target/debug/rusty-plumber`로 수행한다. Linux 정식 이식 검수는 별도로 진행한다.
 
+네 가지 통합 검사 모드는 각각 해당 바이너리의 테스트 이름 전체를 지정해 한 건만 실행한다. 지정한 테스트의 성공과 통과 건수 1을 모두 확인한다. 0건이거나 다른 이름이 실행되면 실패한다. 테스트 이름을 변경할 때는 `cargo test --locked --bin rusty-plumber -- --ignored --list` 결과를 [검사 스크립트](scripts/check.sh)와 대조한다.
+
 `loopback`은 임시 포트에서 합성 SSH 서버와 통신한다. `sftp`는 Linux에서 OpenSSH의 sftp-server를 임시 디렉터리와 로컬 소켓 쌍으로 실행한다. Arch 계열은 `sudo pacman -S --needed openssh`로 설치할 수 있다. sshd 서비스 시작이나 실계정은 필요 없다. 소켓이 제한된 셸에서는 통합 검사를 실행할 수 없다.
 
 `openssh`는 일반 사용자로 실행한다. 로컬 `/usr/bin/sshd -i`를 소켓 쌍에만 연결하고 임시 키와 임시 SFTP 디렉터리로 승인, 목록, 받기, 보내기를 검사한다. 시스템 SSH 설정과 사용자 인증 파일을 수정하지 않는다. 저장소 상위 디렉터리의 쓰기 권한이 넓으면 OpenSSH가 임시 키 파일을 거절할 수 있다. `fish`는 Linux에서 fish의 사용자 설정을 읽지 않고 상태 명령을 검증한다. Arch 계열에서는 `sudo pacman -S --needed openssh fish`로 두 검사 도구를 설치할 수 있다.
@@ -121,6 +123,12 @@ sh scripts/check.sh run --cpu
 - Qt offscreen 검사는 계정·암호 위치 유지, SSH 키 영역 펼치기와 접기, 파일명 표시, 여러 줄 입력·붙여넣기, 눈 버튼의 표시와 숨김, 가린 본문 복사 차단과 키 암호 초기화를 확인한다.
 - `loopback`은 합성 서버에서 비밀번호와 개인 키 본문을 시험한다. `openssh`는 현재 로컬 계정명과 임시로 만든 암호화된 Ed25519 키 및 임시 `authorized_keys`로 잘못된 키 암호와 정상 로그인, SFTP를 검사한다.
 - Windows에서는 키 파일 선택 창에서 한글과 공백이 들어간 경로를 시험한다. 시험용 키를 붙여넣고 전환·취소·재접속한 뒤 이전 비밀값이 다시 사용되지 않는지 확인한다.
+
+### 창 이동과 저장 안정성 검사
+
+- Qt offscreen 검사에서 마지막 탭을 일반 창과 분리 창으로 이동하고 빈 원본만 사라지는지 확인한다. 이동 뒤 기본 창의 X는 전체 종료를 한 번 확인해야 한다. 원격 경로에 포커스가 있을 때 연결 종료 직후 S·Enter가 터미널로 넘어가지 않는지도 검사한다. `RP_TEST_PING=1`은 주소를 지웠다가 같은 주소 또는 다른 루프백 주소로 바꾼 뒤 새 측정값을 확인한다.
+- [저장 처리](src/storage.rs)는 호스트 키와 계정 파일에 적용한다. Linux는 파일과 [상위 디렉터리를 동기화](https://man7.org/linux/man-pages/man2/fsync.2.html)한다. Windows는 기존 의존성 windows-sys 0.61.2의 [MoveFileExW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw)를 WRITE_THROUGH로 호출한다. 삭제 시 같은 디렉터리의 임시 이름으로 먼저 이동한 뒤 제거한다. 그 사이 강제 종료되면 앱이 읽지 않는 임시 파일이 남을 수 있다.
+- `cargo test --locked`는 임시 폴더에서 한글 경로, 생성 충돌, 교체와 삭제, 주소 정리 실패 후 지문 철회, 계정 기록 실패 시 재잠금을 확인한다. 실제 전원 차단 내구성은 별도 시험이 필요하다. Windows 실기에서는 테스트 전용 설정 폴더에서 계정 삭제·초기화와 지문 철회 후 재시작해 확인한다.
 
 ### 접속 오류와 빈 세션 그림 검사
 
