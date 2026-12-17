@@ -112,6 +112,12 @@ QToolBar#fileActions { border-bottom: none; }
 }
 QLabel#emptyHint { color: #9dafc2; padding: 14px; }
 QStackedWidget#terminal { background: #121925; }
+QLabel#connectionFailure {
+    background: #301f2a;
+    color: #ffcbcb;
+    border-left: 3px solid #ff8182;
+    padding: 9px 12px;
+}
 QLabel#prompt { color: #69dfbf; }
 
 QPushButton#resetMaster, QPushButton#resetYes {

@@ -444,6 +444,12 @@
         <translation>서버 관리자에게 키 변경 여부를 확인하세요. 정상적인 교체가 확인되면 보안 → 호스트 키 관리에서 이전 지문을 삭제하고 다시 연결하세요.</translation>
     </message>
     <message>
+        <source>%1  %2  ·  Connection failed
+%3</source>
+        <translation>%1  %2  ·  접속 실패
+%3</translation>
+    </message>
+    <message>
         <source>Disconnected (restored)</source>
         <translation>연결 끊김 (복원됨)</translation>
     </message>
@@ -776,10 +782,6 @@
         <translation>ASCII 아트</translation>
     </message>
     <message>
-        <source>Welcome screen art · Plain UTF-8 text up to 64 KiB</source>
-        <translation>빈 세션 화면에 표시할 그림 · UTF-8 일반 텍스트 최대 64 KiB</translation>
-    </message>
-    <message>
         <source>Load text file</source>
         <translation>텍스트 파일 불러오기</translation>
     </message>
@@ -788,8 +790,12 @@
         <translation>초기화</translation>
     </message>
     <message>
-        <source>Choose plain UTF-8 text up to 64 KiB.</source>
-        <translation>64 KiB 이하의 UTF-8 일반 텍스트를 사용하세요.</translation>
+        <source>UTF-8 up to 64 KiB · ANSI colors or Fastfetch $1–$9</source>
+        <translation>UTF-8 최대 64 KiB · ANSI 색상 또는 Fastfetch $1–$9</translation>
+    </message>
+    <message>
+        <source>Use UTF-8 up to 64 KiB. Only ANSI color and bold codes are allowed.</source>
+        <translation>UTF-8 텍스트를 64 KiB 이내로 입력하세요. ANSI 제어 코드는 색상과 굵게만 허용됩니다.</translation>
     </message>
     <message>
         <source>Rusty Plumber · First run</source>
@@ -1156,6 +1162,62 @@
         <translation>SFTP 홈 목록 조회 실패 · 경로와 권한을 확인하세요</translation>
     </message>
     <message>
+        <source>TCP connection refused</source>
+        <translation>서버가 TCP 연결을 거부했습니다.</translation>
+    </message>
+    <message>
+        <source>TCP connection timed out</source>
+        <translation>TCP 연결 시간이 초과되었습니다.</translation>
+    </message>
+    <message>
+        <source>Host unreachable</source>
+        <translation>호스트에 도달할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Network unreachable</source>
+        <translation>네트워크에 도달할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Connection closed by peer</source>
+        <translation>상대방이 연결을 종료했습니다.</translation>
+    </message>
+    <message>
+        <source>Network access denied</source>
+        <translation>네트워크 접근이 거부되었습니다.</translation>
+    </message>
+    <message>
+        <source>TCP connection failed</source>
+        <translation>TCP 연결에 실패했습니다.</translation>
+    </message>
+    <message>
+        <source>Invalid SSH version or server banner</source>
+        <translation>SSH 버전 또는 서버 식별 문자열이 올바르지 않습니다.</translation>
+    </message>
+    <message>
+        <source>No compatible SSH algorithms</source>
+        <translation>서버와 호환되는 SSH 알고리즘이 없습니다.</translation>
+    </message>
+    <message>
+        <source>SSH key exchange failed</source>
+        <translation>SSH 키 교환에 실패했습니다.</translation>
+    </message>
+    <message>
+        <source>Server signature verification failed</source>
+        <translation>서버 서명 검증에 실패했습니다.</translation>
+    </message>
+    <message>
+        <source>Host name lookup failed</source>
+        <translation>호스트 이름을 IP 주소로 변환할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>PTY request rejected</source>
+        <translation>서버가 가상 터미널(PTY) 요청을 거부했습니다.</translation>
+    </message>
+    <message>
+        <source>Shell request rejected</source>
+        <translation>서버가 셸 시작 요청을 거부했습니다.</translation>
+    </message>
+    <message>
         <source>Language</source>
         <translation>언어 / Language</translation>
     </message>
@@ -1190,10 +1252,6 @@ Received: %2</source>
     <message>
         <source>Host trust changed before sign-in. Reconnect and verify the host key.</source>
         <translation>조회</translation>
-    </message>
-    <message>
-        <source>PTY or shell request rejected</source>
-        <translation>서버가 PTY 또는 셸 요청을 거절했습니다</translation>
     </message>
     <message>
         <source>Connection or host confirmation timed out</source>

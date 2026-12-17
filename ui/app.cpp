@@ -1,4 +1,5 @@
 #include "page.h"
+#include "art.h"
 #include "layout.h"
 #include "theme.h"
 #include "search.h"
@@ -94,7 +95,8 @@ class Window final : public QMainWindow {
     QPointer<Window> origin;
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
-    QLabel *stats, *status, *prompt, *recoveryStatus;
+    QLabel *stats, *status, *recoveryStatus;
+    WelcomeArt *prompt;
     QScrollArea *artView;
     Page *current() const { return pages.value(ui.tabs->currentIndex()); }
     QAction *action(const char *text, Tool icon, std::function<void()> handler) {
@@ -644,11 +646,7 @@ class Window final : public QMainWindow {
         if (settings != desk.settings) {
             settings = desk.settings;
             const auto art = desk.config["welcome_art"].toString();
-            prompt->setFont(
-                QFont("D2Coding", art.isEmpty() ? 25 : 10, art.isEmpty() ? QFont::Bold : QFont::Normal));
-            prompt->setAlignment(Qt::AlignLeft | Qt::AlignTop);
-            prompt->setText(art.isEmpty() ? ">_" : art);
-            prompt->resize(prompt->sizeHint());
+            prompt->apply(art);
             artView->setMaximumHeight(prompt->height() + 16);
             const bool useGpu = desk.config["gpu"].toBool();
             if (useGpu && !gpuWindowSurface) {
@@ -801,12 +799,10 @@ class Window final : public QMainWindow {
         connect(lock, &QAction::triggered, this, [this] { desk.accounts.lock(); });
         auto welcome = new QWidget;
         auto intro = new QVBoxLayout(welcome);
-        prompt = new QLabel;
+        prompt = new WelcomeArt;
         prompt->setTextFormat(Qt::PlainText);
         prompt->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         prompt->setObjectName("prompt");
-        prompt->setFont(QFont("D2Coding", 25, QFont::Bold));
-        prompt->setAlignment(Qt::AlignCenter);
         auto hint = captions.bind(
             new QLabel, QT_TRANSLATE_NOOP(
                             "UiText", "Select Connect or double-click an item in connection history."));
@@ -1075,8 +1071,7 @@ int32_t run_ui(bool test, bool safe) {
     if (families.contains("Pretendard Variable"))
         uiFont.setFamily("Pretendard Variable");
     uiFont.setPointSize(11);
-    uiFont.setStyleStrategy(QFont::PreferAntialias);
-    uiFont.setHintingPreference(QFont::PreferVerticalHinting);
+    Theme::smooth(uiFont);
     app.setFont(uiFont);
     applyWorkspaceTheme(app);
     QObject::connect(&app, &QGuiApplication::focusWindowChanged, &app, [] { wake(); });

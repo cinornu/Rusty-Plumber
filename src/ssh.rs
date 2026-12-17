@@ -59,7 +59,32 @@ impl client::Handler for Verifier {
     }
 }
 
-async fn accepted(channel: &mut Channel<client::Msg>, link: &Link) -> Outcome {
+fn socket_failure(error: &std::io::Error) -> &'static str {
+    use std::io::ErrorKind::*;
+    match error.kind() {
+        ConnectionRefused => "TCP connection refused",
+        TimedOut => "TCP connection timed out",
+        HostUnreachable => "Host unreachable",
+        NetworkUnreachable => "Network unreachable",
+        ConnectionReset | ConnectionAborted | UnexpectedEof => "Connection closed by peer",
+        PermissionDenied => "Network access denied",
+        _ => "TCP connection failed",
+    }
+}
+fn handshake_failure(error: russh::Error) -> &'static str {
+    use russh::Error::*;
+    match error {
+        Version => "Invalid SSH version or server banner",
+        NoCommonAlgo { .. } | UnknownAlgo => "No compatible SSH algorithms",
+        Kex | KexInit => "SSH key exchange failed",
+        WrongServerSig => "Server signature verification failed",
+        HUP | Disconnect => "Connection closed by peer",
+        IO(e) => socket_failure(&e),
+        _ => "SSH connection or negotiation failed",
+    }
+}
+
+async fn accepted(channel: &mut Channel<client::Msg>, link: &Link, rejected: &str) -> Outcome {
     loop {
         match channel.wait().await {
             Some(ChannelMsg::Success) => return Ok(()),
@@ -67,7 +92,7 @@ async fn accepted(channel: &mut Channel<client::Msg>, link: &Link) -> Outcome {
                 link.feed(&data)
             }
             Some(ChannelMsg::Close | ChannelMsg::Eof | ChannelMsg::Failure) | None => {
-                return Err("PTY or shell request rejected".into());
+                return Err(rejected.into());
             }
             _ => {}
         }
@@ -166,24 +191,27 @@ impl Engine for Russh {
             link: link.clone(),
         };
         let mut session = timeout(Duration::from_secs(90), async {
-            let mut peers = tokio::net::lookup_host((host.as_str(), port)).await?;
-            let mut peer = peers.next().ok_or(russh::Error::Disconnect)?;
+            let mut peers = tokio::net::lookup_host((host.as_str(), port))
+                .await
+                .map_err(|_| "Host name lookup failed")?;
+            let mut peer = peers.next().ok_or("Host name lookup failed")?;
             let socket = loop {
                 link.set_peer(peer.ip());
                 match tokio::net::TcpStream::connect(peer).await {
                     Ok(socket) => break socket,
-                    Err(error) => peer = peers.next().ok_or(error)?,
+                    Err(error) => peer = peers.next().ok_or_else(|| socket_failure(&error))?,
                 }
             };
-            link.set_peer(socket.peer_addr()?.ip());
+            link.set_peer(socket.peer_addr().map_err(|e| socket_failure(&e))?.ip());
             if config.nodelay {
                 let _ = socket.set_nodelay(true);
             }
-            client::connect_stream(Arc::new(config), socket, handler).await
+            client::connect_stream(Arc::new(config), socket, handler)
+                .await
+                .map_err(handshake_failure)
         })
         .await
-        .map_err(|_| "Connection or host confirmation timed out")?
-        .map_err(|_| "SSH connection or negotiation failed")?;
+        .map_err(|_| "Connection or host confirmation timed out")??;
         let (tx, rx) = oneshot::channel();
         if !link.publish(Phase::Login, String::new(), Some(Reply::Login(tx))) {
             return Ok(());
@@ -214,12 +242,12 @@ impl Engine for Russh {
                 .request_pty(true, "xterm-256color", initial.0, initial.1, 0, 0, &[])
                 .await
                 .map_err(|_| "PTY unavailable")?;
-            accepted(&mut channel, &link).await?;
+            accepted(&mut channel, &link, "PTY request rejected").await?;
             channel
                 .request_shell(true)
                 .await
                 .map_err(|_| "Shell unavailable")?;
-            accepted(&mut channel, &link).await?;
+            accepted(&mut channel, &link, "Shell request rejected").await?;
             Ok::<_, String>(channel)
         })
         .await

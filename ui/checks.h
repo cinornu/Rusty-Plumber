@@ -105,9 +105,57 @@ inline bool Window::check() {
         terminalKey(Qt::Key_Left, Qt::ControlModifier, true) != "\x1b[1;5D" ||
         terminalKey(Qt::Key_Home, {}, true) != "\x1bOH" ||
         terminalKey(Qt::Key_Backtab, {}, false) != "\x1b[Z" || !validArt("  /\\\n  <한>") ||
-        validArt(QString(65537, 'a')) || validArt("\x1b[31m") ||
+        validArt(QString(65537, 'a')) || validArt("\x1b[2J") || !validArt("\x1b[31mA\x1b[0m") ||
         windowFlags().testFlag(Qt::FramelessWindowHint))
         return uiCheckFailed(__LINE__);
+    {
+        QDialog d;
+        d.resize(320, 160);
+        d.ensurePolished();
+        QPushButton button("ok", &d);
+        button.setGeometry(120, 4, 60, 24);
+        QLabel label("Heading", &d);
+        label.setGeometry(10, 4, 80, 24);
+        if (!WorkspaceStyle::dragArea(&d, {5, 5}) || !WorkspaceStyle::dragArea(&d, {30, 14}) ||
+            WorkspaceStyle::dragArea(&d, {145, 14}) || WorkspaceStyle::dragArea(&d, {10, 42}))
+            return uiCheckFailed(__LINE__);
+        label.setTextInteractionFlags(Qt::TextSelectableByMouse);
+        if (WorkspaceStyle::dragArea(&d, {30, 14}))
+            return uiCheckFailed(__LINE__);
+        WelcomeArt sample;
+        sample.setTextFormat(Qt::PlainText);
+        sample.apply("\x1b[38;2;217;79;112m⣿⣿\x1b[0m$3<test>");
+        if (sample.text() != "⣿⣿<test>" || sample.textFormat() != Qt::PlainText)
+            return uiCheckFailed(__LINE__);
+        auto image = sample.grab().toImage();
+        bool rose = false;
+        for (int y = 0; y < image.height(); ++y)
+            for (int x = 0; x < image.width(); ++x)
+                rose |= image.pixelColor(x, y) == QColor("#d94f70");
+        if (!rose)
+            return uiCheckFailed(__LINE__);
+        const auto path = qEnvironmentVariable("RP_TEST_ART");
+        if (!path.isEmpty()) {
+            QPlainTextEdit editor;
+            if (!loadArtFile(path, editor))
+                return uiCheckFailed(__LINE__);
+            sample.apply(editor.toPlainText());
+            if (sample.text().isEmpty() || sample.text().contains(QChar(27)))
+                return uiCheckFailed(__LINE__);
+            std::fprintf(stderr, "PASS art file, %lld lines, %d x %d\n",
+                         static_cast<long long>(sample.text().trimmed().count('\n') + 1), sample.width(),
+                         sample.height());
+            const auto output = qEnvironmentVariable("RP_TEST_ART_PREVIEW");
+            if (!output.isEmpty()) {
+                QFile picture(output);
+                if (sample.width() * devicePixelRatioF() > 4096 ||
+                    sample.height() * devicePixelRatioF() > 4096 ||
+                    !picture.open(QIODevice::WriteOnly | QIODevice::NewOnly) ||
+                    !sample.grab().save(&picture, "PNG"))
+                    return uiCheckFailed(__LINE__);
+            }
+        }
+    }
     if (qEnvironmentVariable("QT_SCALE_FACTOR", "1") == "1") {
         auto &access = desk.accounts;
         bool checked = false;
@@ -321,6 +369,21 @@ inline bool Window::check() {
     auto second = new Page(desk.root, "192.0.2.1", 2222, config);
     adopt(first);
     adopt(second);
+    State rejected{{1, 1}, Phase::Closed, rs("TCP connection refused"), false, true};
+    second->showFailure(rejected);
+    if (second->failure->isHidden() || !second->failure->text().contains("접속 실패") ||
+        !second->failure->text().contains("TCP 연결을 거부") ||
+        !second->failure->text().contains(second->address()))
+        return uiCheckFailed(__LINE__);
+    second->showFailure(second->core->state());
+    if (!second->failure->isHidden() || !second->failure->text().isEmpty())
+        return uiCheckFailed(__LINE__);
+#ifdef Q_OS_WIN
+    for (auto widget : QList<QWidget *>{this, ui.tabs, ui.history, second->term,
+                                        second->files->findChild<QTreeWidget *>("remote")})
+        if (!widget || !(widget->font().styleStrategy() & QFont::NoSubpixelAntialias))
+            return uiCheckFailed(__LINE__);
+#endif
     if (!wheelKeepsTab(ui.tabs) || current() != second || ui.files->currentWidget() != second->files)
         return uiCheckFailed(__LINE__);
     if (siteAddress("2001:db8::1", 2200) != "[[2001:db8::1]:2200]" ||
@@ -844,7 +907,7 @@ inline bool Window::check() {
             return uiCheckFailed(__LINE__);
     }
     Token id{1, 3};
-    State s{id, Phase::Online, {}, true};
+    State s{id, Phase::Online, {}, true, false};
     if (!pasteAllowed(s, id, true, true) || pasteAllowed(s, {2, 3}, true, true) ||
         pasteAllowed(s, {1, 2}, true, true) || pasteAllowed(s, id, false, true) ||
         pasteAllowed(s, id, true, false)) {

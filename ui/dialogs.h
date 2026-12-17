@@ -2,6 +2,7 @@
 #include "rp/src/main.cxx.h"
 #include <QtWidgets>
 #include "gpu.h"
+#include "theme.h"
 #include "i18n.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
@@ -106,22 +107,37 @@ inline void addCloseButton(QDialog &dialog, QVBoxLayout &layout) {
 }
 
 inline bool validArt(const QString &text) {
-    if (text.toUtf8().size() > 65536)
+    try {
+        parse_art(text.toStdString());
+        return true;
+    } catch (const std::exception &) {
         return false;
-    for (auto ch : text)
-        if (ch.category() == QChar::Other_Control && ch != '\n' && ch != '\t')
-            return false;
-    return true;
+    }
 }
 
+inline bool loadArtFile(const QString &path, QPlainTextEdit &text) {
+    QFile file(path);
+    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly))
+        return false;
+    const auto data = file.read(65537);
+    QStringDecoder decode(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
+    QString decoded = decode(data);
+    decoded.replace("\r\n", "\n");
+    if (file.error() != QFile::NoError || data.size() > 65536 || decode.hasError() || !validArt(decoded))
+        return false;
+    text.setPlainText(decoded);
+    return true;
+}
 inline void editWelcomeArt(QWidget *parent, QString &art) {
     QDialog editor(parent);
     editor.setWindowTitle(UiText::tr("ASCII art"));
     QVBoxLayout layout(&editor);
-    layout.addWidget(new QLabel(UiText::tr("Welcome screen art · Plain UTF-8 text up to 64 KiB")));
+    layout.addWidget(new QLabel(UiText::tr("UTF-8 up to 64 KiB · ANSI colors or Fastfetch $1–$9")));
     QPlainTextEdit text;
     text.setObjectName("artText");
-    text.setFont(QFont("D2Coding", 10));
+    QFont artFont("D2Coding", 10);
+    Theme::smooth(artFont);
+    text.setFont(artFont);
     text.setLineWrapMode(QPlainTextEdit::NoWrap);
     text.setPlainText(art);
     layout.addWidget(&text);
@@ -133,27 +149,19 @@ inline void editWelcomeArt(QWidget *parent, QString &art) {
         auto path = chooseLocalPath(&editor, UiText::tr("Load text file"));
         if (path.isEmpty())
             return;
-        QFile file(path);
-        if (QFileInfo(path).isFile() && file.open(QIODevice::ReadOnly)) {
-            const auto data = file.read(65537);
-            QStringDecoder decode(QStringDecoder::Utf8, QStringConverter::Flag::Stateless);
-            const QString decoded = decode(data);
-            const auto cleaned = QString(decoded).replace("\r\n", "\n");
-            if (file.error() == QFile::NoError && data.size() <= 65536 && !decode.hasError() &&
-                validArt(cleaned)) {
-                text.setPlainText(cleaned);
-                return;
-            }
-        }
-        QMessageBox::warning(&editor, editor.windowTitle(),
-                             UiText::tr("Choose plain UTF-8 text up to 64 KiB."));
+        if (loadArtFile(path, text))
+            return;
+        QMessageBox::warning(
+            &editor, editor.windowTitle(),
+            UiText::tr("Use UTF-8 up to 64 KiB. Only ANSI color and bold codes are allowed."));
     });
     QObject::connect(&actions, &QDialogButtonBox::accepted, &editor, [&] {
         if (validArt(text.toPlainText()))
             editor.accept();
         else
-            QMessageBox::warning(&editor, editor.windowTitle(),
-                                 UiText::tr("Choose plain UTF-8 text up to 64 KiB."));
+            QMessageBox::warning(
+                &editor, editor.windowTitle(),
+                UiText::tr("Use UTF-8 up to 64 KiB. Only ANSI color and bold codes are allowed."));
     });
     QObject::connect(&actions, &QDialogButtonBox::rejected, &editor, &QDialog::reject);
     layout.addWidget(&actions);

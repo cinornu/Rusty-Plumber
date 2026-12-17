@@ -13,7 +13,7 @@ mod trust;
 use trust::{forget_host_key, host_fingerprint, host_keys};
 mod vault;
 use session::{Core, SearchSource, new_core};
-use settings::{load_settings, store_settings};
+use settings::{load_settings, parse_art, store_settings};
 use vault::{MasterJob, Vault, new_vault};
 
 #[cxx_qt::bridge]
@@ -38,6 +38,7 @@ mod ffi {
         phase: Phase,
         detail: String,
         reached_shell: bool,
+        failed: bool,
     }
     #[derive(Clone, Default)]
     struct Site {
@@ -102,6 +103,12 @@ mod ffi {
         complete: bool,
         done: u64,
         total: u64,
+    }
+    struct ArtSpan {
+        text: String,
+        fg: u32,
+        bg: u32,
+        bold: bool,
     }
     struct Glyph {
         x: i32,
@@ -244,6 +251,7 @@ mod ffi {
         fn read_workspace(self: &Recovery) -> Result<String>;
         fn save_workspace(self: &mut Recovery, data: String, clean: bool) -> Result<i64>;
         fn clear_workspace(self: &mut Recovery) -> Result<()>;
+        fn parse_art(text: &str) -> Result<Vec<ArtSpan>>;
         fn load_settings(root: String) -> Result<String>;
         fn store_settings(root: String, data: String) -> Result<()>;
         fn default_fps() -> u32;

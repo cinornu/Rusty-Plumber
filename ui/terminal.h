@@ -82,22 +82,7 @@ class Terminal final : public QWidget {
         int i = g.y * columns + g.x;
         return i + (g.wide ? 1 : 0) >= qMin(anchor, tip) && i <= qMax(anchor, tip);
     }
-    QColor color(uint n) const {
-        if (n > 0xffffff)
-            return QColor::fromRgb(n);
-        if (n < 16)
-            return QColor::fromRgb(Theme::ansi[n]);
-        if (n < 232) {
-            auto c = [](int i) { return i ? 55 + i * 40 : 0; };
-            int v = n - 16;
-            return QColor(c(v / 36), c(v / 6 % 6), c(v % 6));
-        }
-        if (n < 256) {
-            int v = 8 + (n - 232) * 10;
-            return QColor(v, v, v);
-        }
-        return (n == 257) == light ? Theme::paper : Theme::ink;
-    }
+    QColor color(uint n) const { return Theme::color(n, light); }
     void draw(QPainter &p, const QRegion &region = {}) {
         ++paints;
         p.setRenderHint(QPainter::TextAntialiasing);
@@ -425,8 +410,7 @@ class Terminal final : public QWidget {
         if (!families.contains(fallback) && installed.contains(fallback))
             families.append(fallback);
         f.setFamilies(families);
-        f.setStyleStrategy(QFont::PreferAntialias);
-        f.setHintingPreference(QFont::PreferVerticalHinting);
+        Theme::smooth(f);
         f.setPointSize(cfg["size"].toInt());
         setFont(f);
         if (!cfg["gpu"].toBool()) {

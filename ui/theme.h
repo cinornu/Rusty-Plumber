@@ -7,17 +7,83 @@ inline constexpr QRgb ansi[] = {0x182032, 0xd85656, 0x37ab79, 0xd99b27, 0x528ae1
                                 0x8db7ff, 0xe399f4, 0x72daeb, 0xf6f8ff};
 inline const QColor paper("#f6f8fc"), ink("#121925"), selection("#285699"), caret("#205386"),
     accent("#69dfbf"), star("#ffcf59");
+inline QColor color(uint n, bool light) {
+    if (n > 0xffffff)
+        return QColor::fromRgb(n);
+    if (n < 16)
+        return QColor::fromRgb(ansi[n]);
+    if (n < 232) {
+        auto c = [](int i) { return i ? 55 + i * 40 : 0; };
+        int v = n - 16;
+        return QColor(c(v / 36), c(v / 6 % 6), c(v % 6));
+    }
+    if (n < 256) {
+        int v = 8 + (n - 232) * 10;
+        return QColor(v, v, v);
+    }
+    return (n == 257) == light ? paper : ink;
+}
+inline void smooth(QFont &font) {
+#ifdef Q_OS_WIN
+    font.setStyleStrategy(QFont::StyleStrategy(QFont::PreferAntialias | QFont::NoSubpixelAntialias));
+    font.setHintingPreference(QFont::PreferNoHinting);
+#else
+    font.setStyleStrategy(QFont::PreferAntialias);
+    font.setHintingPreference(QFont::PreferVerticalHinting);
+#endif
+}
 } // namespace Theme
 
 class WorkspaceStyle final : public QProxyStyle {
+    QPointer<QDialog> moving;
+    QPoint offset;
+
+    bool eventFilter(QObject *object, QEvent *event) override {
+        auto dialog = qobject_cast<QDialog *>(object);
+        if (!dialog)
+            return QProxyStyle::eventFilter(object, event);
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::LeftButton && dragArea(dialog, mouse->position().toPoint())) {
+                moving.clear();
+                if (!dialog->windowHandle() || !dialog->windowHandle()->startSystemMove()) {
+                    moving = dialog;
+                    offset = mouse->globalPosition().toPoint() - dialog->frameGeometry().topLeft();
+                }
+                return true;
+            }
+        } else if (moving == dialog) {
+            if (event->type() == QEvent::MouseMove) {
+                auto mouse = static_cast<QMouseEvent *>(event);
+                if (mouse->buttons().testFlag(Qt::LeftButton)) {
+                    dialog->move(mouse->globalPosition().toPoint() - offset);
+                    return true;
+                }
+                moving.clear();
+            } else if (event->type() == QEvent::MouseButtonRelease || event->type() == QEvent::Hide)
+                moving.clear();
+        }
+        return QProxyStyle::eventFilter(object, event);
+    }
+
   public:
     WorkspaceStyle() : QProxyStyle("Fusion") {}
+    static bool dragArea(QDialog *dialog, QPoint pos) {
+        if (!dialog->windowFlags().testFlag(Qt::FramelessWindowHint) || !dialog->rect().contains(pos) ||
+            pos.y() >= 32 || qobject_cast<QFileDialog *>(dialog))
+            return false;
+        auto child = dialog->childAt(pos);
+        auto label = qobject_cast<QLabel *>(child);
+        return !child || (label && !(label->textInteractionFlags() & Qt::TextSelectableByMouse) &&
+                          !label->openExternalLinks());
+    }
     void polish(QWidget *widget) override {
         if (auto dialog = qobject_cast<QDialog *>(widget);
             dialog && !qobject_cast<QFileDialog *>(dialog)) {
             if (auto message = qobject_cast<QMessageBox *>(dialog))
                 message->setOption(QMessageBox::Option::DontUseNativeDialog);
             dialog->setWindowFlag(Qt::FramelessWindowHint);
+            dialog->installEventFilter(this);
         }
         QProxyStyle::polish(widget);
     }

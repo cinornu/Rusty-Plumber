@@ -50,6 +50,87 @@ impl Default for Settings {
         }
     }
 }
+pub fn parse_art(text: &str) -> io::Result<Vec<crate::ffi::ArtSpan>> {
+    use crate::ffi::ArtSpan;
+    let invalid = || io::Error::other("Invalid welcome art");
+    if text.len() > 65536 {
+        return Err(invalid());
+    }
+    let (mut fg, mut bg, mut bold) = (256, 257, false);
+    let mut spans: Vec<ArtSpan> = Vec::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            let rest = chars.as_str().strip_prefix('[').ok_or_else(invalid)?;
+            let (codes, rest) = rest.split_once('m').ok_or_else(invalid)?;
+            if codes.len() > 64 || !codes.bytes().all(|b| b.is_ascii_digit() || b == b';') {
+                return Err(invalid());
+            }
+            let mut codes = codes.split(';').map(|s| {
+                if s.is_empty() {
+                    Some(0)
+                } else {
+                    s.parse::<u8>().ok().map(u32::from)
+                }
+            });
+            while let Some(code) = codes.next() {
+                let code = code.ok_or_else(invalid)?;
+                match code {
+                    0 => (fg, bg, bold) = (256, 257, false),
+                    1 | 22 => bold = code == 1,
+                    30..=37 => fg = code - 30,
+                    90..=97 => fg = code - 90 + 8,
+                    39 => fg = 256,
+                    40..=47 => bg = code - 40,
+                    100..=107 => bg = code - 100 + 8,
+                    49 => bg = 257,
+                    38 | 48 => {
+                        let mut next = || codes.next().flatten().ok_or_else(invalid);
+                        let color = match next()? {
+                            5 => next()?,
+                            2 => 0xff000000 | (next()? << 16) | (next()? << 8) | next()?,
+                            _ => return Err(invalid()),
+                        };
+                        if code == 38 { fg = color } else { bg = color }
+                    }
+                    _ => return Err(invalid()),
+                }
+            }
+            chars = rest.chars();
+            continue;
+        }
+        if c == '$' {
+            match chars.clone().next() {
+                Some(n @ '1'..='9') => {
+                    chars.next();
+                    fg = n as u32 - '0' as u32;
+                    continue;
+                }
+                Some('$') => {
+                    chars.next();
+                }
+                _ => {}
+            }
+        }
+        if c.is_control() && !matches!(c, '\n' | '\t') {
+            return Err(invalid());
+        }
+        if spans
+            .last()
+            .is_none_or(|s| (s.fg, s.bg, s.bold) != (fg, bg, bold))
+        {
+            spans.push(ArtSpan {
+                text: String::new(),
+                fg,
+                bg,
+                bold,
+            });
+        }
+        spans.last_mut().unwrap().text.push(c);
+    }
+    Ok(spans)
+}
+
 impl Settings {
     fn validate(&self) -> io::Result<()> {
         if self.schema != 1
@@ -57,11 +138,7 @@ impl Settings {
             || !(4..=16).contains(&self.archive_mib)
             || self.workspace_mode > 3
             || self.lock_minutes > 1440
-            || self.welcome_art.len() > 65536
-            || self
-                .welcome_art
-                .chars()
-                .any(|c| c.is_control() && !matches!(c, '\t' | '\n'))
+            || parse_art(&self.welcome_art).is_err()
             || !matches!(self.fps, 30 | 60 | 120)
             || !(6..=48).contains(&self.size)
             || !(0..=3).contains(&self.right)
@@ -117,7 +194,7 @@ fn defaults_and_roundtrip() {
     s.archive_mib = 17;
     assert!(s.validate().is_err());
     s.archive_mib = 16;
-    s.welcome_art = "  /\\  한글\n  ~~".into();
+    s.welcome_art = "  /\\  한글\n  \x1b[38;2;217;79;112m~~\x1b[0m".into();
     s.fallback_font = "Test fallback".into();
     s.language = "en".into();
     s.size = 11;
@@ -126,4 +203,24 @@ fn defaults_and_roundtrip() {
     let data = serde_json::to_string(&s).unwrap();
     store_settings(path.clone(), data.clone()).unwrap();
     assert_eq!(load_settings(path).unwrap(), data);
+}
+
+#[test]
+fn welcome_art_only_interprets_color_sequences() {
+    let spans = parse_art("  \x1b[38;2;217;79;112m⢀⡴\x1b[0m\n$3+$$1\x1b[48;5;202;1;91mA").unwrap();
+    assert_eq!(spans.len(), 5);
+    assert_eq!(spans[1].fg, 0xffd94f70);
+    assert_eq!(spans[2].fg, 256);
+    assert_eq!(spans[3].text, "+$1");
+    assert_eq!((spans[4].fg, spans[4].bg, spans[4].bold), (9, 202, true));
+    for invalid in [
+        "\x1b[2J",
+        "\x1b]52;c;test\u{7}",
+        "\x1b[38;2;999;0;0m",
+        "\x1b[38;5m",
+        "\x1b[31",
+        "\u{9b}31m",
+    ] {
+        assert!(parse_art(invalid).is_err());
+    }
 }

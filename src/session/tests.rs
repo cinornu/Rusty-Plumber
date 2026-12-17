@@ -278,6 +278,12 @@ fn local_ssh() {
     assert!(core.login_key(id, "other".into(), body.to_string(), false, String::new()));
     reach(&core, Phase::Closed);
     assert_eq!(core.state().detail, "Public key rejected");
+    assert!(core.state().failed);
+    assert!(
+        core.search_source()
+            .text()
+            .contains("[SSH] Public key rejected")
+    );
     begin(&mut core, true);
     reach(&core, Phase::Closed);
     assert!(core.state().detail.contains("HOST KEY CHANGED"));
@@ -334,6 +340,9 @@ fn local_ssh() {
     drop(core);
     let text = std::fs::read_to_string(file).unwrap();
     assert_eq!(text.matches("한글 확인").count(), 3);
+    assert_eq!(text.matches("[SSH] Public key rejected").count(), 1);
+    assert!(text.contains("[SSH] HOST KEY CHANGED"));
+    assert!(!text.contains("Cancelled / disconnected locally"));
     assert!(!text.contains("PRIVATE KEY"));
     assert!(!text.contains("synthetic"));
 }
@@ -491,4 +500,22 @@ fn account_choices_require_verified_key_and_current_attempt() {
     let (locked, _rx) = make("host.example", 22, "test-key");
     assert!(!v.use_account(&locked, id, choices[0].id));
     assert!(locked.login(id, "manual".into(), "sample".into()));
+}
+
+#[test]
+fn early_failure_stays_in_record_once() {
+    let core = new_core(String::new());
+    core.link.publish(Phase::Connecting, String::new(), None);
+    core.link.close("TCP connection refused".into());
+    core.link
+        .close("SSH connection or negotiation failed".into());
+    assert!(core.state().failed);
+    assert_eq!(
+        core.search_source().text().trim(),
+        "[SSH] TCP connection refused"
+    );
+    let mut cancelled = new_core(String::new());
+    cancelled.stop(cancelled.state().id);
+    assert!(!cancelled.state().failed);
+    assert!(cancelled.search_source().text().trim().is_empty());
 }

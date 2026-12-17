@@ -29,7 +29,7 @@ class Page final : public QWidget {
     rust::Box<Core> core;
     Terminal *term;
     FilePanel *files;
-    QLabel *heading;
+    QLabel *heading, *failure;
     QWidget *footer;
     QDialog *prompt = nullptr;
     Accounts *accounts = nullptr;
@@ -88,6 +88,13 @@ class Page final : public QWidget {
         files = new FilePanel(*core);
         files->setParent(this);
         files->hide();
+        failure = new QLabel;
+        failure->setObjectName("connectionFailure");
+        failure->setTextFormat(Qt::PlainText);
+        failure->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        failure->setWordWrap(true);
+        failure->hide();
+        layout->addWidget(failure);
         layout->addWidget(term, 1);
         heading->setFocusProxy(term);
         term->endpoint = address();
@@ -243,6 +250,14 @@ class Page final : public QWidget {
         }
         wake();
     }
+    void showFailure(const State &s) {
+        failure->setVisible(s.failed);
+        if (s.failed)
+            failure->setText(UiText::tr("%1  %2  ·  Connection failed\n%3")
+                                 .arg(closedTime, address(), translatedMessage(qs(s.detail))));
+        else
+            failure->clear();
+    }
     void retranslate() {
         captions.refresh();
         updateLabel();
@@ -250,7 +265,9 @@ class Page final : public QWidget {
             inspection->retranslate();
         files->retranslate(core->state(), fileAddress());
         if (term->phase == Phase::Closed) {
-            notice = translatedMessage(qs(core->state().detail));
+            auto s = core->state();
+            showFailure(s);
+            notice = translatedMessage(qs(s.detail));
             footer->setToolTip(notice);
         } else if (!saving) {
             notice.clear();
@@ -308,6 +325,7 @@ class Page final : public QWidget {
             if (s.phase == Phase::Closed)
                 closedTime = QTime::currentTime().toString();
             updateLabel();
+            showFailure(s);
             if (s.phase == Phase::Closed) {
                 notice = translatedMessage(qs(s.detail));
                 footer->setToolTip(notice);

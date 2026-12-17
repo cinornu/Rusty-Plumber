@@ -71,6 +71,7 @@ impl Link {
                     id,
                     phase: Phase::Idle,
                     reached_shell: false,
+                    failed: false,
                     detail: String::new(),
                 },
                 pending: None,
@@ -102,6 +103,12 @@ impl Link {
         }
         p.state.phase = phase;
         p.state.reached_shell |= phase == Phase::Online;
+        p.state.failed = phase == Phase::Closed
+            && !p.state.reached_shell
+            && !matches!(
+                detail.as_str(),
+                "" | "Cancelled / disconnected locally" | "Login cancelled"
+            );
         p.state.detail = detail;
         p.pending = pending;
         #[cfg(test)]
@@ -112,11 +119,21 @@ impl Link {
     pub fn close(&self, reason: String) {
         self.publish(Phase::Closed, reason, None);
     }
+    fn record(&self) -> String {
+        let state = self.status.lock().unwrap().state.clone();
+        let mut text = self.screen.lock().unwrap().record();
+        if state.failed {
+            text.push_str("[SSH] ");
+            text.push_str(&state.detail);
+            text.push('\n');
+        }
+        text
+    }
     fn preserve_prior(&self) {
         let mut prior = self.prior.lock().unwrap();
         if let Some((old, marker)) = prior.take() {
             old.preserve_prior();
-            let text = old.screen.lock().unwrap().record();
+            let text = old.record();
             self.screen.lock().unwrap().remember(text, &marker);
         }
     }
@@ -139,7 +156,7 @@ pub struct SearchSource(Arc<Link>);
 impl SearchSource {
     pub fn text(&self) -> String {
         self.0.preserve_prior();
-        self.0.screen.lock().unwrap().record()
+        self.0.record()
     }
 }
 
@@ -392,7 +409,7 @@ impl Core {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                 || -> std::io::Result<()> {
                     link.preserve_prior();
-                    let text = link.screen.lock().unwrap().record();
+                    let text = link.record();
                     let path = PathBuf::from(path);
                     let dir = path
                         .parent()
