@@ -35,12 +35,15 @@ function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler) {
     $compression = Get-Item -Path "$env:SystemRoot/Microsoft.NET/assembly/GAC_MSIL/System.IO.Compression/v4.0_*/System.IO.Compression.dll" -ErrorAction SilentlyContinue |
         Select-Object -First 1 -ExpandProperty FullName
     if (!$compression) { $compression = 'System.IO.Compression.dll' }
+    # .NET Framework의 csc.exe가 혼합된 경로 구분자를 잘못 해석하므로 Windows 경로로 통일한다.
+    $source = Join-Path $PSScriptRoot 'windows-launcher.cs'
+    $icon = Join-Path $root 'assets\rusty-plumber.ico'
     Push-Location -LiteralPath $work
     try {
         Invoke-Checked $Compiler @('/nologo','/target:winexe','/platform:x64','/optimize+',
             '/codepage:65001',"/reference:$compression",'/out:launcher.exe',
             '/resource:package.zip,package.zip','/resource:files.sha256,files.sha256',
-            "/win32icon:$root/assets/rusty-plumber.ico","$root/scripts/windows-launcher.cs")
+            "/win32icon:$icon",$source)
         $env:RP_PACKAGE_TEST_ROOT = Join-Path $work 'cache'
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
         $env:QT_PLUGIN_PATH = $null
