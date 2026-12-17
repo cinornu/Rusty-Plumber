@@ -10,6 +10,7 @@ mod settings;
 mod ssh;
 mod storage;
 mod terminal;
+use terminal::history_bytes;
 mod trust;
 use trust::{forget_host_key, host_fingerprint, host_keys};
 mod vault;
@@ -100,10 +101,15 @@ mod ffi {
         entries: Vec<Entry>,
         message: String,
         busy: bool,
+        stale: bool,
         transfer: bool,
         complete: bool,
         done: u64,
         total: u64,
+    }
+    struct HistoryPage {
+        text: String,
+        pages: u32,
     }
     struct ArtSpan {
         text: String,
@@ -200,6 +206,7 @@ mod ffi {
             automatic: bool,
         ) -> bool;
         fn delete_account(self: &mut Vault, id: u64) -> bool;
+        fn history_bytes(cols: u32, rows: u32, history: u32, archive_mib: u32) -> u64;
         fn app_version() -> &'static str;
         type Book;
         fn open_book(root: String) -> Box<Book>;
@@ -244,7 +251,7 @@ mod ffi {
         type SearchSource;
         fn search_source(self: &Core) -> Box<SearchSource>;
         fn text(self: &SearchSource) -> String;
-        fn previous(self: &Core) -> String;
+        fn previous(self: &Core, index: u32) -> HistoryPage;
         fn save(self: &Core, path: String) -> bool;
         fn save_result(self: &Core) -> String;
         type Recovery;

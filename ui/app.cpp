@@ -96,7 +96,8 @@ class Window final : public QMainWindow {
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
     QLabel *stats, *status, *recoveryStatus;
-    WelcomeArt *prompt;
+    QLabel *prompt;
+    WelcomeArt *artwork;
     QScrollArea *artView;
     Page *current() const { return pages.value(ui.tabs->currentIndex()); }
     QAction *action(const char *text, Tool icon, std::function<void()> handler) {
@@ -123,6 +124,8 @@ class Window final : public QMainWindow {
             h = target.text().trimmed();
             p = number.value();
         }
+        if (!desk.confirmMemory(this, ui.pages->size()))
+            return;
         auto page = new Page(desk.root, h, p, desk.config);
         if (!page->start(false)) {
             delete page;
@@ -652,10 +655,12 @@ class Window final : public QMainWindow {
         updateBook();
         if (settings != desk.settings) {
             settings = desk.settings;
-            const auto art = desk.config["welcome_art"].toString();
-            prompt->apply(art);
-            artView->setMaximumHeight(prompt->height() + 16);
-            const bool useGpu = desk.config["gpu"].toBool();
+            if (desk.config["show_image"].toBool())
+                artwork->apply({}, desk.config["welcome_image"].toString());
+            else
+                artwork->apply(desk.config["welcome_art"].toString());
+            artwork->setVisible(!artwork->size().isEmpty());
+            const bool useGpu = gpuRequested(desk.config);
             if (useGpu && !gpuWindowSurface) {
                 gpuWindowSurface = new QOpenGLWidget(this);
                 gpuWindowSurface->hide();
@@ -779,11 +784,6 @@ class Window final : public QMainWindow {
         prefs->setObjectName("preferences");
         ui = buildLayout(*this, captions,
                          {add, reconnect, stop, save, search, previous, favorite, prefs});
-        auto sessionMenu = menuBar()->actions().first()->menu();
-        sessionMenu->addSeparator();
-        auto discard = captions.bind(sessionMenu->addAction(QString()),
-                                     QT_TRANSLATE_NOOP("UiText", "Delete saved workspace"));
-        connect(discard, &QAction::triggered, this, [this] { desk.discard(this); });
         auto security = captions.bind(menuBar()->addMenu(QString()),
                                       QT_TRANSLATE_NOOP("UiText", "Security"), "title");
         auto keys =
@@ -807,7 +807,11 @@ class Window final : public QMainWindow {
         connect(lock, &QAction::triggered, this, [this] { desk.accounts.lock(); });
         auto welcome = new QWidget;
         auto intro = new QVBoxLayout(welcome);
-        prompt = new WelcomeArt;
+        prompt = new QLabel(">_");
+        QFont promptFont("D2Coding", 25, QFont::Bold);
+        Theme::smooth(promptFont);
+        prompt->setFont(promptFont);
+        prompt->setAlignment(Qt::AlignCenter);
         prompt->setTextFormat(Qt::PlainText);
         prompt->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         prompt->setObjectName("prompt");
@@ -821,16 +825,17 @@ class Window final : public QMainWindow {
             label->setWordWrap(true);
             label->setAlignment(Qt::AlignCenter);
         }
-        intro->addStretch();
+        artwork = new WelcomeArt;
+        artwork->setTextFormat(Qt::PlainText);
         artView = new QScrollArea;
         artView->setFrameShape(QFrame::NoFrame);
         artView->setAlignment(Qt::AlignCenter);
-        artView->setWidget(prompt);
-        artView->setSizeAdjustPolicy(QAbstractScrollArea::AdjustToContents);
-        artView->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
-        intro->addWidget(artView);
+        artView->setWidget(artwork);
+        artView->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+        intro->addWidget(artView, 1);
+        intro->addWidget(prompt);
         intro->addWidget(hint);
-        intro->addStretch();
+        intro->addStretch(1);
         ui.pages->addWidget(welcome);
         ui.files->addWidget(home);
         connect(ui.tabs, &QTabBar::currentChanged, this, [this] { selectPage(); });
@@ -1063,6 +1068,7 @@ int32_t run_ui(bool test, bool safe) {
     app.installNativeEventFilter(&copyInput);
 #endif
     app.setProperty("selfTest", test);
+    app.setProperty("forceCpu", safe);
     app.setApplicationName("RustyPlumber");
     const auto version = app_version();
     app.setApplicationVersion(QString::fromUtf8(version.data(), version.size()));
@@ -1105,8 +1111,6 @@ int32_t run_ui(bool test, bool safe) {
     languages.select(cfg["language"].toString());
     if (!test && !cfg["complete"].toBool() && !configure(nullptr, root, cfg, {}))
         return 0;
-    if (safe)
-        cfg["gpu"] = false;
     languages.select(cfg["language"].toString());
     Accounts accounts(root, cfg["lock_minutes"].toInt());
     Workspace desk{root, cfg, open_book(rs(root)), languages, accounts};
@@ -1116,6 +1120,7 @@ int32_t run_ui(bool test, bool safe) {
         app.processEvents();
         return window.check() ? 0 : 1;
     }
+    accounts.startupLogin();
     auto window = new Window(desk);
     window->setAttribute(Qt::WA_DeleteOnClose);
     desk.initialize();

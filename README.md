@@ -136,11 +136,18 @@ sh scripts/check.sh run --cpu
 - `RP_TEST_ART`에 UTF-8 그림 경로를 지정하고 `--self-test`를 실행하면 [불러오기](ui/dialogs.h)와 [화면 표시](ui/art.h)를 검사한다. 선택적으로 `RP_TEST_ART_PREVIEW`에 아직 없는 파일 경로를 주면 미리보기 PNG도 저장한다. 각 변은 최대 4,096픽셀이다.
 - [Fastfetch 로고 형식](https://github.com/fastfetch-cli/fastfetch/wiki/Logo-options)의 색상 자리표시자와 ANSI SGR 색상 코드를 [설정 검증기](src/settings.rs)에서 처리한다. 외부 명령을 호출하지 않는다. 그림 원본은 포함하지 않는다.
 
+### 설정과 세션 보호 검사
+
+- `sh scripts/check.sh`에서 설정 다섯 탭과 휠 차단, 프레임 제한 표시와 숫자 값, 기존 설정 호환성, ASCII와 투명 PNG 전환 및 `>_` 위치를 검사한다. [빈 화면 설정](USAGE.md#빈-세션-화면)의 이미지는 Qt 이미지 리더로 읽고 256×256 안에 맞춘 PNG를 Base64로 저장한다. 별도 의존성은 없다. Windows 배포본에서도 JPEG 플러그인과 PNG·BMP 로드를 확인한다.
+- `memory_warning_mib`의 기본값은 1024다. 셀과 행 크기, 화면과 스크롤, 재접속 기록을 합산한 예상값을 쓴다. 모의 복원을 거절한 뒤 다음 실행에서 원래 배치가 열리는지 확인한다. 이전 기록은 UTF-8 경계에서 페이지를 나누며, 모든 페이지를 이었을 때 원본과 같은지 검사한다.
+- [russh-sftp 4의 목록 조회](https://docs.rs/russh-sftp/4.0.0/src/russh_sftp/client/session.rs.html)는 결과를 모아 반환한다. 목록을 수신하는 동안 바이트 수와 전체 시간을 제한하고, 반환된 항목 수를 검사한다. 모의 서버로 무응답·계속되는 응답·10,001개 항목을 시험한다. `sh scripts/check.sh sftp`에서는 4 MiB보다 큰 파일을 로컬 OpenSSH SFTP 서버와 왕복한다.
+- Windows 한글 입력기에서 [조합 확정](https://doc.qt.io/qt-6/qinputmethod.html#commit) 뒤 Tab과 붙여넣기 순서, 포커스 이동 시 미확정 글자 취소를 확인한다. `RP_TEST_GL=1` 자체 검사는 GPU 실패 후 같은 설정을 재적용해도 재시도하지 않는지, 끄고 다시 켜면 같은 세션으로 화면을 그리는지 확인한다.
+
 ### 작업 공간 복구 검사
 
 [사용법](USAGE.md#작업-공간-복구)에 따라 임시 설정 폴더와 합성 주소만 사용한다. `settings.toml`의 `workspace_mode`는 0 꺼짐, 1 비정상 종료 시에만, 2 시작 시 확인, 3 정상 종료 후 자동 복원이다. [Qt 배치 처리](ui/recovery.h)에서 연속 변경을 모으고 30초마다 누락된 변경을 확인한다. [Rust 저장소](src/recovery.rs)는 `data/recovery/current.json`과 `previous.json`을 관리한다. 버전과 SHA-256은 파일 손상 확인용이다. 주소와 배치는 암호화되지 않는다.
 
-- `sh scripts/check.sh`로 기존 설정의 기본값, 손상된 최신 파일과 이전 세대, 동시 쓰기 방지, 분리 창과 분할 탭의 복원, 복구 보류와 개별 닫기, 기록 제외 및 복구본 삭제를 확인한다. `sh scripts/check.sh loopback`에서 복원한 탭을 수동 재접속하여 호스트 키 승인 전 인증이 중단되는지 확인한다.
+- `sh scripts/check.sh`로 기존 설정의 기본값, 손상된 최신 파일과 이전 세대, 동시 쓰기 방지, 분리 창과 분할 탭의 복원, 복구 보류와 개별 닫기, 서버 기록 해제 시 배치 정리를 확인한다. `sh scripts/check.sh loopback`에서 복원한 탭을 수동 재접속하여 호스트 키 승인 전 인증이 중단되는지 확인한다.
 - Windows 실기에서는 분리 창을 두 번째 모니터로 옮긴 뒤 기본 창의 X로 종료하고 모니터를 제거한다. 정상 재실행과 시험 VM의 강제 종료를 구분해 복원 시각, 탭 수, 화면 범위, 재접속 전 네트워크 동작을 확인한다. 파일 쓰기 실패와 전원 차단 시험은 별도로 진행한다.
 
 ### 접속 프로필 검사
@@ -159,7 +166,7 @@ sh scripts/check.sh run --cpu
 
 [사용법](USAGE.md#마스터-비밀번호와-저장-계정)에 따라 가짜 계정만 사용한다. `settings.toml`에는 유휴 잠금 시간만 추가되며, 접속 이력과 별도인 `accounts.rpv`에 로그인 정보를 암호화한다. [Rust 구현](src/vault.rs)은 Argon2id와 AES-256-GCM을 사용한다. [RFC 9106 제4절](https://www.rfc-editor.org/rfc/rfc9106.html#section-4)의 두 번째 권장 구성으로 메모리 64 MiB, 반복 3회, 레인 4개를 사용한다. 마스터 비밀번호 설정·변경 시 새 16바이트 salt를 생성하고 저장할 때마다 새 12바이트 nonce를 생성한다. 파일 형식과 고정 매개변수를 인증하며, 변경 내용을 임시 파일에 암호화한 뒤 교체한다.
 
-- `sh scripts/check.sh`로 잘못된 마스터 비밀번호, 변경·삭제, 변조와 동시 쓰기 거부, 서버 키·포트별 격리, 다중 계정 선택과 잠금을 검사한다. 기본 배율 Qt 자체 검사에서는 마스터 비밀번호 생성, 잠금과 초기화 확인을 임시 폴더에서 진행한다.
+- `sh scripts/check.sh`로 잘못된 마스터 비밀번호, 변경·삭제, 변조와 동시 쓰기 거부, 서버 키·포트별 격리, 다중 계정 선택과 잠금을 검사한다. 기본 배율 Qt 자체 검사에서는 마스터 비밀번호 생성, 시작 로그인과 취소, 잠금과 초기화 확인을 임시 폴더에서 진행한다.
 - `sh scripts/check.sh loopback`은 호스트 키 검증 뒤 비밀번호를 저장하고 재접속할 때 사용한다. 키 불일치로 거부한 시도에는 저장된 정보를 사용하지 않는지 확인한다.
 - Windows 빌드는 SDK의 Wtsapi32를 링크한다. [세션 알림 등록](https://learn.microsoft.com/en-us/windows/win32/api/wtsapi32/nf-wtsapi32-wtsregistersessionnotification) 후 [화면 잠금 이벤트](https://learn.microsoft.com/en-us/windows/win32/termserv/wm-wtssession-change)를 처리한다. test와 release에서 계정 관리 창을 열고 Windows를 잠근 후 돌아와 재인증과 열린 셸 유지를 확인한다. 설정에서 1분으로 바꿔 입력 없이 서버 출력만 있을 때도 잠기는지 검사한다.
 

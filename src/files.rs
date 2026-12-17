@@ -10,15 +10,17 @@ use russh_sftp::{
 };
 use std::{
     path::{Path, PathBuf},
+    pin::Pin,
     sync::{
-        Mutex,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
+    task::{Context, Poll, ready},
     time::{Duration, Instant},
 };
 use tokio::{
     fs,
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     sync::{Notify, watch},
     time::timeout,
 };
@@ -27,6 +29,87 @@ type Result<T> = std::result::Result<T, &'static str>;
 const FAILED: &str = "File access failed. Check the path, permissions and connection.";
 const COLLISION: &str = "The name is already in use or the file could not be created.";
 const CANCELLED: &str = "Transfer canceled";
+const LARGE: &str = "Folder listing too large. Open a smaller folder by path.";
+const SLOW: &str = "SFTP request timed out. Refresh to check the remote state.";
+const LIST_BYTES: usize = 4 * 1024 * 1024;
+const LIST_ENTRIES: usize = 10000;
+const LIST_TIME: Duration = Duration::from_secs(30);
+
+struct Meter<R> {
+    reader: R,
+    remaining: Arc<AtomicUsize>,
+}
+impl<R: AsyncRead + Unpin> AsyncRead for Meter<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        ready!(Pin::new(&mut self.reader).poll_read(cx, buf))?;
+        let n = buf.filled().len() - before;
+        let budget = self.remaining.load(Ordering::Acquire);
+        if budget != usize::MAX {
+            if n >= budget {
+                self.remaining.store(0, Ordering::Release);
+                buf.set_filled(before);
+                return Poll::Ready(Err(std::io::Error::other(LARGE)));
+            }
+            self.remaining.store(budget - n, Ordering::Release);
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+struct Sftp {
+    client: SftpSession,
+    remaining: Arc<AtomicUsize>,
+}
+impl Sftp {
+    async fn new(stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static) -> Result<Self> {
+        let remaining = Arc::new(AtomicUsize::new(usize::MAX));
+        let (reader, writer) = tokio::io::split(stream);
+        let input = Meter {
+            reader,
+            remaining: remaining.clone(),
+        };
+        let client = SftpSession::new(tokio::io::join(input, writer))
+            .await
+            .map_err(|_| "SFTP initialization failed")?;
+        Ok(Self { client, remaining })
+    }
+}
+
+async fn request<T>(
+    operation: impl Future<Output = std::result::Result<T, SftpError>>,
+) -> Result<T> {
+    timeout(LIST_TIME, operation)
+        .await
+        .map_err(|_| SLOW)?
+        .map_err(request_error)
+}
+
+async fn progress<T>(operation: impl Future<Output = std::io::Result<T>>) -> Result<T> {
+    timeout(LIST_TIME, operation)
+        .await
+        .map_err(|_| SLOW)?
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::TimedOut {
+                SLOW
+            } else {
+                FAILED
+            }
+        })
+}
+
+fn request_error(error: SftpError) -> &'static str {
+    if matches!(error, SftpError::Timeout) {
+        SLOW
+    } else {
+        FAILED
+    }
+}
+
 struct Request {
     op: FileOp,
     path: String,
@@ -106,6 +189,7 @@ impl Core {
             message: p.message.clone(),
             filename: p.filename.clone(),
             busy: p.busy,
+            stale: p.stale,
             transfer: p.transfer,
             complete: p.complete,
             done: p.done,
@@ -136,7 +220,11 @@ impl Core {
             r.cancel.store(true, Ordering::Release);
             return true;
         }
-        if p.busy || (p.path.is_empty() && op != FileOp::Refresh) {
+        if p.busy
+            || ((p.stale || p.path.is_empty())
+                && op != FileOp::Refresh
+                && !(op == FileOp::Navigate && name.starts_with('/')))
+        {
             return false;
         }
         if op == FileOp::Navigate && !safe_path_text(&name) {
@@ -201,7 +289,7 @@ impl Core {
             _ => "Loading folder".into(),
         };
         r.cancel.store(false, Ordering::Release);
-        if !p.path.is_empty() {
+        if !p.path.is_empty() || op == FileOp::Navigate {
             *r.pending.lock().unwrap() = Some(Request {
                 op,
                 path: p.path.clone(),
@@ -215,14 +303,47 @@ impl Core {
         true
     }
 }
-async fn listing(s: &SftpSession, r: &Remote, path: &str) -> Result<()> {
-    let path = s.canonicalize(path).await.map_err(|_| FAILED)?;
-    if !path.starts_with('/') || !safe_path_text(&path) {
-        return Err(FAILED);
+async fn listing(s: &Sftp, r: &Remote, path: &str) -> Result<()> {
+    list_with_limits(s, r, path, LIST_TIME, LIST_BYTES).await
+}
+
+async fn list_with_limits(
+    s: &Sftp,
+    r: &Remote,
+    path: &str,
+    duration: Duration,
+    bytes: usize,
+) -> Result<()> {
+    s.remaining.store(bytes + 1, Ordering::Release);
+    let result = timeout(duration, async {
+        let path = s.client.canonicalize(path).await.map_err(request_error)?;
+        if !path.starts_with('/') || !safe_path_text(&path) {
+            return Err(FAILED);
+        }
+        let files = s
+            .client
+            .read_dir(path.as_str())
+            .await
+            .map_err(request_error)?;
+        Ok((path, files))
+    })
+    .await
+    .unwrap_or(Err(SLOW));
+    if s.remaining.load(Ordering::Acquire) == 0 {
+        return Err(LARGE);
     }
-    let files = s.read_dir(path.as_str()).await.map_err(|_| FAILED)?;
+    if matches!(result, Err(SLOW)) {
+        s.remaining.store(0, Ordering::Release);
+        return Err(SLOW);
+    }
+    s.remaining.store(usize::MAX, Ordering::Release);
+    let (path, files) = result?;
     let mut entries = vec![];
-    for item in files {
+    for (index, item) in files.enumerate() {
+        if index >= LIST_ENTRIES {
+            s.remaining.store(0, Ordering::Release);
+            return Err(LARGE);
+        }
         let name = item.file_name();
         if !component(&name) {
             continue;
@@ -244,6 +365,7 @@ async fn listing(s: &SftpSession, r: &Remote, path: &str) -> Result<()> {
     });
     let mut p = r.panel.lock().unwrap();
     p.path = path;
+    p.stale = false;
     p.revision += 1;
     p.entries = entries;
     Ok(())
@@ -267,14 +389,14 @@ async fn copy(
         if r.cancel.load(Ordering::Acquire) {
             return Err(CANCELLED);
         }
-        let n = src.read(&mut buf).await.map_err(|_| FAILED)?;
+        let n = progress(src.read(&mut buf)).await?;
         if n == 0 {
             break;
         }
         if n as u64 > total - done {
             return Err("Source size changed during transfer");
         }
-        dst.write_all(&buf[..n]).await.map_err(|_| FAILED)?;
+        progress(dst.write_all(&buf[..n])).await?;
         done += n as u64;
         if done == total || last.elapsed() >= Duration::from_millis(80) {
             r.panel.lock().unwrap().done = done;
@@ -285,7 +407,7 @@ async fn copy(
     if done != total {
         return Err("Source size changed during transfer");
     }
-    dst.flush().await.map_err(|_| FAILED)?;
+    progress(dst.flush()).await?;
     if r.cancel.load(Ordering::Acquire) {
         return Err(CANCELLED);
     }
@@ -298,11 +420,11 @@ async fn download(
     folder: &Path,
     name: &str,
 ) -> Result<()> {
-    let attrs = s.symlink_metadata(remote).await.map_err(|_| FAILED)?;
+    let attrs = request(s.symlink_metadata(remote)).await?;
     if !attrs.file_type().is_file() {
         return Err(FAILED);
     }
-    let src = s.open(remote).await.map_err(|_| FAILED)?;
+    let src = request(s.open(remote)).await?;
     let dir = fs::canonicalize(folder).await.map_err(|_| FAILED)?;
     let dest = dir.join(name);
     if fs::try_exists(&dest).await.map_err(|_| FAILED)? {
@@ -336,39 +458,43 @@ async fn upload(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Res
         &req.path,
         &format!(".rp-{:032x}.part", rand::random::<u128>()),
     );
-    let mut out = s
-        .open_with_flags_and_attributes(
-            tmp.as_str(),
-            OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
-            FileAttributes {
-                permissions: Some(0o600),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|_| FAILED)?;
+    let mut out = request(s.open_with_flags_and_attributes(
+        tmp.as_str(),
+        OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+        FileAttributes {
+            permissions: Some(0o600),
+            ..Default::default()
+        },
+    ))
+    .await?;
     let result = async {
         copy(r, file, &mut out, size).await?;
-        out.shutdown().await.map_err(|_| FAILED)?;
+        progress(out.shutdown()).await?;
         if r.cancel.load(Ordering::Acquire) {
             return Err(CANCELLED);
         }
         require_absent(s, target).await?;
-        s.rename(tmp.as_str(), target).await.map_err(|_| COLLISION)
+        request(s.rename(tmp.as_str(), target))
+            .await
+            .map_err(|e| if e == SLOW { SLOW } else { COLLISION })
     }
     .await;
     if result.is_err() {
         drop(out);
-        let _ = s.remove_file(tmp).await;
+        let _ = request(s.remove_file(tmp)).await;
     }
     result
 }
-async fn navigate(s: &SftpSession, r: &Remote, base: &str, input: &str) -> Result<()> {
+async fn navigate(s: &Sftp, r: &Remote, base: &str, input: &str) -> Result<()> {
     let mut path = if input.starts_with('/') {
         "/".to_owned()
     } else {
         base.to_owned()
     };
+    if input.len() > 4096 {
+        return Err(FAILED);
+    }
+    let deadline = tokio::time::Instant::now() + LIST_TIME;
     for part in input.split('/') {
         match part {
             "" | "." => continue,
@@ -377,39 +503,52 @@ async fn navigate(s: &SftpSession, r: &Remote, base: &str, input: &str) -> Resul
             }
             _ => {
                 path = child(&path, part);
-                let attrs = s
-                    .symlink_metadata(path.as_str())
-                    .await
-                    .map_err(|_| FAILED)?;
+                let attrs =
+                    tokio::time::timeout_at(deadline, s.client.symlink_metadata(path.as_str()))
+                        .await
+                        .map_err(|_| SLOW)?
+                        .map_err(request_error)?;
                 if !attrs.file_type().is_dir() {
                     return Err(FAILED);
                 }
             }
         }
     }
-    listing(s, r, &path).await
+    list_with_limits(
+        s,
+        r,
+        &path,
+        deadline.saturating_duration_since(tokio::time::Instant::now()),
+        LIST_BYTES,
+    )
+    .await
 }
 async fn require_absent(s: &SftpSession, target: &str) -> Result<()> {
-    match s.symlink_metadata(target).await {
+    match timeout(LIST_TIME, s.symlink_metadata(target))
+        .await
+        .map_err(|_| SLOW)?
+    {
         Err(SftpError::Status(e)) if e.status_code == StatusCode::NoSuchFile => Ok(()),
         Ok(_) => Err(COLLISION),
-        Err(_) => Err(FAILED),
+        Err(e) => Err(request_error(e)),
     }
 }
-async fn mutate(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Result<()> {
+async fn mutate(s: &Sftp, r: &Remote, req: &Request, target: &str) -> Result<()> {
     let (directory, new_name) = req.mutation.as_ref().ok_or(FAILED)?;
     if !component(&req.name)
-        || s.canonicalize(req.path.as_str())
+        || s.client
+            .canonicalize(req.path.as_str())
             .await
-            .map_err(|_| FAILED)?
+            .map_err(request_error)?
             != req.path
     {
         return Err(FAILED);
     }
     let kind = s
+        .client
         .symlink_metadata(target)
         .await
-        .map_err(|_| FAILED)?
+        .map_err(request_error)?
         .file_type();
     if (*directory && !kind.is_dir()) || (!*directory && !kind.is_file()) {
         return Err(FAILED);
@@ -419,14 +558,21 @@ async fn mutate(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Res
             return Err(FAILED);
         }
         let dest = child(&req.path, new_name);
-        require_absent(s, &dest).await?;
-        s.rename(target, dest.as_str()).await.map_err(|_| FAILED)?;
-    } else if *directory {
-        s.remove_dir(target)
+        require_absent(&s.client, &dest).await?;
+        s.client
+            .rename(target, dest.as_str())
             .await
-            .map_err(|_| "Cannot delete folder. Check that it is empty and writable.")?;
+            .map_err(request_error)?;
+    } else if *directory {
+        s.client
+            .remove_dir(target)
+            .await
+            .map_err(|error| match error {
+                SftpError::Timeout => SLOW,
+                _ => "Cannot delete folder. Check that it is empty and writable.",
+            })?;
     } else {
-        s.remove_file(target).await.map_err(|_| FAILED)?;
+        s.client.remove_file(target).await.map_err(request_error)?;
     }
     if listing(s, r, &req.path).await.is_err() {
         let mut p = r.panel.lock().unwrap();
@@ -436,13 +582,15 @@ async fn mutate(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Res
     }
     Ok(())
 }
-async fn execute(s: &SftpSession, r: &Remote, req: Request) -> Result<()> {
+async fn execute(s: &Sftp, r: &Remote, req: Request) -> Result<()> {
     let target = child(&req.path, &req.name);
     match req.op {
-        FileOp::Remove | FileOp::Rename => mutate(s, r, &req, &target).await,
-        FileOp::Download => download(s, r, &target, &req.local, &req.name).await,
+        FileOp::Remove | FileOp::Rename => timeout(LIST_TIME, mutate(s, r, &req, &target))
+            .await
+            .unwrap_or(Err(SLOW)),
+        FileOp::Download => download(&s.client, r, &target, &req.local, &req.name).await,
         FileOp::Upload => {
-            upload(s, r, &req, &target).await?;
+            upload(&s.client, r, &req, &target).await?;
             listing(s, r, &req.path)
                 .await
                 .map_err(|_| "Upload complete · Could not refresh folder")
@@ -454,7 +602,7 @@ async fn execute(s: &SftpSession, r: &Remote, req: Request) -> Result<()> {
         _ => Err(FAILED),
     }
 }
-async fn connect(session: &Handle<Verifier>) -> Result<SftpSession> {
+async fn connect(session: &Handle<Verifier>) -> Result<Sftp> {
     let mut ch = session
         .channel_open_session()
         .await
@@ -473,9 +621,7 @@ async fn connect(session: &Handle<Verifier>) -> Result<SftpSession> {
             _ => return Err("Unexpected response while requesting SFTP"),
         }
     }
-    SftpSession::new(ch.into_stream())
-        .await
-        .map_err(|_| "SFTP initialization failed")
+    Sftp::new(ch.into_stream()).await
 }
 fn finish(link: &Link, outcome: Result<()>) {
     let mut p = link.remote.panel.lock().unwrap();
@@ -493,27 +639,42 @@ fn finish(link: &Link, outcome: Result<()>) {
 }
 pub async fn run(session: &Handle<Verifier>, link: &Link) {
     let r = &link.remote;
-    let s = loop {
-        let opened = timeout(Duration::from_secs(12), connect(session))
-            .await
-            .unwrap_or(Err("SFTP connection timed out"));
-        let result = match opened {
-            Ok(s) => match listing(&s, r, ".").await {
-                Ok(()) => break s,
-                Err(_) => "Cannot list the SFTP home folder. Check the path and permissions.",
-            },
-            Err(reason) => reason,
-        };
-        finish(link, Err(result));
-        r.wake.notified().await;
-    };
-    finish(link, Ok(()));
+    let mut connection = None;
     loop {
-        r.wake.notified().await;
         let req = r.pending.lock().unwrap().take();
-        if let Some(req) = req {
-            finish(link, execute(&s, r, req).await)
+        let outcome = async {
+            if connection.is_none() {
+                connection = Some(
+                    timeout(Duration::from_secs(12), connect(session))
+                        .await
+                        .map_err(|_| "SFTP connection timed out")??,
+                );
+            }
+            let s = connection.as_ref().unwrap();
+            match req {
+                Some(req) => execute(s, r, req).await,
+                None => listing(s, r, ".").await.map_err(|reason| match reason {
+                    FAILED => "Cannot list the SFTP home folder. Check the path and permissions.",
+                    _ => reason,
+                }),
+            }
         }
+        .await;
+        if connection
+            .as_ref()
+            .is_some_and(|s| s.remaining.load(Ordering::Acquire) == 0)
+            || outcome == Err(SLOW)
+            || (outcome.is_err() && r.panel.lock().unwrap().path.is_empty())
+        {
+            connection = None;
+            let mut panel = r.panel.lock().unwrap();
+            if !panel.path.is_empty() && !panel.stale {
+                panel.revision += 1;
+            }
+            panel.stale = true;
+        }
+        finish(link, outcome);
+        r.wake.notified().await;
     }
 }
 #[cfg(test)]
@@ -599,6 +760,115 @@ mod tests {
         assert!(remote.cancel.load(Ordering::Acquire));
     }
     #[tokio::test]
+    async fn folder_limits_keep_the_last_complete_listing() {
+        use russh_sftp::{
+            protocol::{File, Handle, Name, SftpHandle},
+            server,
+        };
+        struct Directory(Option<usize>);
+        impl server::Handler for Directory {
+            type Error = StatusCode;
+            fn unimplemented(&self) -> StatusCode {
+                StatusCode::OpUnsupported
+            }
+            async fn realpath(
+                &mut self,
+                id: u32,
+                _: String,
+            ) -> std::result::Result<Name, StatusCode> {
+                Ok(Name {
+                    id,
+                    files: vec![File::dummy("/new")],
+                })
+            }
+            async fn opendir(
+                &mut self,
+                id: u32,
+                path: String,
+            ) -> std::result::Result<Handle, StatusCode> {
+                Ok(Handle {
+                    id,
+                    handle: path.into(),
+                })
+            }
+            async fn readdir(
+                &mut self,
+                id: u32,
+                _: SftpHandle,
+            ) -> std::result::Result<Name, StatusCode> {
+                let Some(n) = self.0 else {
+                    return std::future::pending().await;
+                };
+                if n == 0 {
+                    return Err(StatusCode::Eof);
+                }
+                let count = n.min(100);
+                self.0 = Some(n - count);
+                Ok(Name {
+                    id,
+                    files: (0..count)
+                        .map(|i| File::dummy(format!("entry-{}", n - i)))
+                        .collect(),
+                })
+            }
+            async fn close(
+                &mut self,
+                _: u32,
+                _: SftpHandle,
+            ) -> std::result::Result<russh_sftp::protocol::Status, StatusCode> {
+                Err(StatusCode::Ok)
+            }
+        }
+        let r = Remote::default();
+        for (count, remaining, expected) in [
+            (Some(120), LIST_BYTES, Ok(())),
+            (Some(usize::MAX), 4096, Err(LARGE)),
+            (Some(LIST_ENTRIES + 1), LIST_BYTES, Err(LARGE)),
+            (None, LIST_BYTES, Err(SLOW)),
+        ] {
+            let (client, server) = tokio::io::duplex(32768);
+            server::run(server, Directory(count)).await;
+            let s = Sftp::new(client).await.unwrap();
+            let limit = if count.is_none() {
+                Duration::from_millis(40)
+            } else {
+                Duration::from_secs(3)
+            };
+            assert_eq!(
+                list_with_limits(&s, &r, ".", limit, remaining).await,
+                expected
+            );
+            let p = r.panel.lock().unwrap();
+            assert_eq!((p.revision, p.entries.len()), (1, 120));
+            assert_eq!(p.path, "/new");
+        }
+    }
+
+    #[test]
+    fn stale_listing_only_allows_refresh_or_absolute_navigation() {
+        let core = crate::session::new_core(String::new());
+        let id = core.state().id;
+        core.link.publish(Phase::Online, String::new(), None);
+        let r = &core.link.remote;
+        *r.panel.lock().unwrap() = Panel {
+            stale: true,
+            path: "/old".into(),
+            entries: vec![Entry {
+                name: "file".into(),
+                regular: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let ask = |op, name: &str| core.file_action(id, 0, op, name.into(), String::new());
+        assert!(!ask(FileOp::Remove, "file"));
+        assert!(!ask(FileOp::Navigate, "relative"));
+        r.panel.lock().unwrap().path.clear();
+        assert!(ask(FileOp::Navigate, "/small"));
+        assert_eq!(r.pending.lock().unwrap().as_ref().unwrap().name, "/small");
+    }
+
+    #[tokio::test]
     async fn count_and_cancel() {
         let r = Remote::default();
         let data = vec![1u8; 70000];
@@ -638,7 +908,7 @@ async fn local_sftp() {
         .unwrap();
     local.set_nonblocking(true).unwrap();
     let stream = tokio::net::UnixStream::from_std(local).unwrap();
-    let s = SftpSession::new(stream).await.unwrap();
+    let s = Sftp::new(stream).await.unwrap();
     let r = Remote::default();
     listing(&s, &r, ".").await.unwrap();
     let path = r.panel.lock().unwrap().path.clone();
@@ -685,7 +955,10 @@ async fn local_sftp() {
     }
     execute(&s, &r, go(&nested, &path)).await.unwrap();
     assert_eq!(r.panel.lock().unwrap().path, path);
-    for (name, bytes) in [("한글 파일.bin", vec![42u8; 135000]), ("empty", vec![])] {
+    for (name, bytes) in [
+        ("한글 파일.bin", vec![42u8; LIST_BYTES + 135000]),
+        ("empty", vec![]),
+    ] {
         let file = source.path().join(name);
         fs::write(&file, &bytes).await.unwrap();
         let send = || Request {

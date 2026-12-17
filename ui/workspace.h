@@ -23,6 +23,7 @@ struct Workspace {
         if (store && !paused && !quitting && !changes.isActive())
             changes.start(900);
     }
+    bool confirmMemory(QWidget *parent, QSize area, const QJsonArray &layout = {}) const;
     QJsonArray capture() const;
     void restore(const QJsonArray &layout);
     void initialize();
@@ -30,5 +31,4 @@ struct Workspace {
     void report(const QString &message = {});
     void finishWrite();
     bool checkpoint(bool final);
-    void discard(Window *parent);
 };

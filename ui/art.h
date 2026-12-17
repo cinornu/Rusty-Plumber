@@ -47,17 +47,24 @@ class WelcomeArt final : public QLabel {
     }
 
   public:
-    void apply(const QString &art) {
+    void apply(const QString &art, const QString &image = {}) {
         runs.clear();
-        auto f = QFont("D2Coding", art.isEmpty() ? 25 : 10, art.isEmpty() ? QFont::Bold : QFont::Normal);
+        clear();
+        if (!image.isEmpty()) {
+            const auto picture = welcomePixmap(image);
+            if (!picture.isNull())
+                setPixmap(picture);
+            resize(picture.size());
+            return;
+        }
+        if (art.isEmpty()) {
+            resize(0, 0);
+            return;
+        }
+        QFont f("D2Coding", 10);
         Theme::smooth(f);
         setFont(f);
         setAlignment(Qt::AlignLeft | Qt::AlignTop);
-        if (art.isEmpty()) {
-            setText(">_");
-            resize(sizeHint());
-            return;
-        }
         const QFontMetricsF metrics(f);
         const qreal cell = metrics.horizontalAdvance('M'), height = metrics.height();
         qreal x = 0, y = 0, width = 0;

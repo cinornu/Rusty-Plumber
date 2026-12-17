@@ -318,7 +318,7 @@ class FilePanel final : public QWidget {
         captions.bind(editor, QT_TRANSLATE_NOOP("UiText", "Remote folder"), "placeholderText");
         connect(editor, &QLineEdit::textChanged, this, [this] { updateActions(); });
         connect(editor, &QLineEdit::returnPressed, this, [this] {
-            if (enabled && isVisible() && !editor->text().isEmpty())
+            if (editor->isEnabled() && !editor->isReadOnly() && isVisible() && !editor->text().isEmpty())
                 request(FileOp::Navigate, editor->text());
         });
         editor->installEventFilter(this);
@@ -445,18 +445,18 @@ class FilePanel final : public QWidget {
             }
             tree->setUpdatesEnabled(true);
         }
-        enabled = !p.busy && !path.isEmpty();
+        enabled = !p.busy && !p.stale && !path.isEmpty();
         if (!p.busy && navigating) {
             navigating = false;
             editor->setText(path);
         }
         editor->setReadOnly(false);
-        editor->setEnabled(enabled);
+        editor->setEnabled(enabled || (p.stale && !p.busy));
         actions->setEnabled(!p.busy);
-        setConnection(!path.isEmpty() ? UiText::tr("SFTP connected")
-                      : p.busy        ? UiText::tr("SFTP connecting")
-                                      : UiText::tr("SFTP connection failed"));
-        const bool retry = path.isEmpty() && !p.busy;
+        setConnection(!p.stale && !path.isEmpty() ? UiText::tr("SFTP connected")
+                      : p.busy                    ? UiText::tr("SFTP connecting")
+                                                  : UiText::tr("SFTP connection failed"));
+        const bool retry = (p.stale || path.isEmpty()) && !p.busy;
         setRetryMode(retry);
         updateActions();
         transferring = p.busy && p.transfer;

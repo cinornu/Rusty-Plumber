@@ -394,8 +394,8 @@ impl Core {
     pub fn search_source(&self) -> Box<SearchSource> {
         Box::new(SearchSource(self.link.clone()))
     }
-    pub fn previous(&self) -> String {
-        self.link.screen.lock().unwrap().previous()
+    pub fn previous(&self, index: u32) -> ffi::HistoryPage {
+        self.link.screen.lock().unwrap().previous(index)
     }
     pub fn save(&self, path: String) -> bool {
         let mut status = self.saved.lock().unwrap();

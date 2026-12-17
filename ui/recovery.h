@@ -1,6 +1,46 @@
 #pragma once
 #include "workspace.h"
 
+inline bool Workspace::confirmMemory(QWidget *parent, QSize area, const QJsonArray &layout) const {
+    const QFontMetricsF fm(Terminal::terminalFont(config));
+    const auto estimate = [&](QSize size) {
+        const int cols = qMax(2, int((size.width() - 12) / qMax(1.0, fm.horizontalAdvance('M'))));
+        const int rows = qMax(1, int((size.height() - 12) / (fm.height() + 2)));
+        return history_bytes(cols, rows, config["history_lines"].toInt(2048),
+                             config["archive_mib"].toInt(4));
+    };
+    quint64 bytes = 0;
+    for (auto w : opened)
+        for (auto page : w->pages)
+            bytes += page->term->historyEstimate(config);
+    if (layout.isEmpty())
+        bytes += estimate(area);
+    for (const auto value : layout) {
+        const auto w = value.toObject();
+        const auto rect = w["rect"].toArray();
+        QSize size(rect[2].toInt(), rect[3].toInt());
+        if (w["maximized"].toBool()) {
+            auto screen = QGuiApplication::screenAt(QPoint(rect[0].toInt(), rect[1].toInt()));
+            size = (screen ? screen : QGuiApplication::primaryScreen())->availableSize();
+        }
+        const auto right = w["outer"].toArray()[1].toInt();
+        if (right > 0 && !w["floating"].toBool() && !w["maximized"].toBool())
+            size.setWidth(right);
+        bytes += estimate(size) * w["tabs"].toArray().size();
+    }
+    constexpr quint64 mib = 1024 * 1024;
+    const auto limit = config["memory_warning_mib"].toInt(1024);
+    if (bytes <= mib * limit)
+        return true;
+    return QMessageBox::warning(
+               parent, UiText::tr("Terminal history memory"),
+               UiText::tr("Estimated memory with full history is %1 MiB across all windows. The warning "
+                          "threshold is %2 MiB. Continue without reducing existing history?")
+                   .arg((bytes + mib - 1) / mib)
+                   .arg(limit),
+               QMessageBox::Yes | QMessageBox::No, QMessageBox::No) == QMessageBox::Yes;
+}
+
 inline QJsonArray Workspace::capture() const {
     QList<Window *> included;
     for (auto w : opened)
@@ -225,22 +265,21 @@ inline void Workspace::initialize() {
                         .arg(tabs));
                 auto recover = question.addButton(UiText::tr("Restore"), QMessageBox::AcceptRole);
                 auto later = question.addButton(UiText::tr("Later"), QMessageBox::RejectRole);
-                auto erase = question.addButton(UiText::tr("Delete saved workspace"),
-                                                QMessageBox::DestructiveRole);
                 question.setDefaultButton(later);
                 question.exec();
-                if (question.clickedButton() == erase) {
-                    (*store)->clear_workspace();
-                    lastSaved = 0;
-                    layout = {};
-                } else if (question.clickedButton() != recover) {
+                if (question.clickedButton() != recover) {
                     report(UiText::tr("Recovery deferred. Saving paused."));
                     return;
                 }
             } else if (clean && mode() == 1)
                 layout = {};
-            if (!layout.isEmpty())
+            if (!layout.isEmpty()) {
+                if (!confirmMemory(nullptr, {}, layout)) {
+                    report(UiText::tr("Recovery deferred. Saving paused."));
+                    return;
+                }
                 restore(layout);
+            }
         }
         paused = false;
         periodic.start(30000);
@@ -282,25 +321,5 @@ inline void Workspace::reconfigure(bool wasEnabled) {
     } catch (const std::exception &) {
         paused = true;
         report(UiText::tr("Recovery unavailable. Check the files or another running instance."));
-    }
-}
-
-inline void Workspace::discard(Window *parent) {
-    if (QMessageBox::question(parent, UiText::tr("Delete saved workspace"),
-                              UiText::tr("Delete both layout copies and pause recovery until restart? "
-                                         "Open sessions will remain."),
-                              QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-        return;
-    finishWrite();
-    try {
-        if (!store)
-            store.emplace(open_recovery(rs(root)));
-        (*store)->clear_workspace();
-        written.clear();
-        lastSaved = 0;
-        paused = true;
-        report(UiText::tr("Workspace deleted. Saving paused."));
-    } catch (const std::exception &) {
-        report(UiText::tr("Could not delete the saved workspace."));
     }
 }

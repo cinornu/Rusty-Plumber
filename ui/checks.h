@@ -134,6 +134,37 @@ inline bool Window::check() {
                 rose |= image.pixelColor(x, y) == QColor("#d94f70");
         if (!rose)
             return uiCheckFailed(__LINE__);
+        QImage original(640, 320, QImage::Format_RGBA8888);
+        original.fill(QColor(12, 34, 56, 128));
+        const auto source = desk.root + "/sample.png";
+        if (!original.save(source))
+            return uiCheckFailed(__LINE__);
+        auto encoded = loadWelcomeImage(source);
+        if (encoded.isEmpty() || !welcomePixmap("bad").isNull())
+            return uiCheckFailed(__LINE__);
+        auto &settings = desk.config;
+        settings["welcome_image"] = encoded;
+        settings["welcome_art"] = "ASCII";
+        for (bool picture : {true, false}) {
+            settings["show_image"] = picture;
+            ++desk.settings;
+            sync();
+            qApp->processEvents();
+            auto center = artwork->mapTo(artView->viewport(), artwork->rect().center());
+            if (prompt->text() != ">_" || !prompt->isVisible() || !artwork->isVisible() ||
+                (center - artView->viewport()->rect().center()).manhattanLength() > 2 ||
+                artView->geometry().bottom() >= prompt->geometry().top() ||
+                (picture ? artwork->pixmap().size() != QSize(256, 128) ||
+                               artwork->pixmap().toImage().pixelColor(0, 0).alpha() != 128
+                         : artwork->text() != "ASCII" || !artwork->pixmap().isNull()))
+                return uiCheckFailed(__LINE__);
+        }
+        settings["welcome_image"] = "";
+        settings["welcome_art"] = "";
+        ++desk.settings;
+        sync();
+        if (!artwork->isHidden() || prompt->text() != ">_")
+            return uiCheckFailed(__LINE__);
         const auto path = qEnvironmentVariable("RP_TEST_ART");
         if (!path.isEmpty()) {
             QPlainTextEdit editor;
@@ -158,6 +189,7 @@ inline bool Window::check() {
     }
     if (qEnvironmentVariable("QT_SCALE_FACTOR", "1") == "1") {
         auto &access = desk.accounts;
+        access.startupLogin();
         bool checked = false;
         dialogs.inspect = [&](QDialog *d) {
             auto next = d->findChild<QLineEdit *>("newMaster");
@@ -177,6 +209,29 @@ inline bool Window::check() {
         };
         if (!access.unlock(this) || !checked || !access.vault->initialized())
             return uiCheckFailed(__LINE__);
+        access.lock();
+        for (bool signIn : {false, true}) {
+            checked = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto input = d->findChild<QLineEdit *>("currentMaster");
+                auto box = d->findChild<QDialogButtonBox *>();
+                QStringList visible;
+                for (auto button : d->findChildren<QPushButton *>())
+                    if (button->isVisible())
+                        visible << button->text();
+                if (!input || !box || input->echoMode() != QLineEdit::NoEcho || visible.size() != 2 ||
+                    !visible.contains("로그인") || !visible.contains("취소")) {
+                    d->reject();
+                    return;
+                }
+                checked = true;
+                input->setText("synthetic master");
+                box->button(signIn ? QDialogButtonBox::Ok : QDialogButtonBox::Cancel)->click();
+            };
+            access.startupLogin();
+            if (!checked || access.vault->unlocked() != signIn || !access.vault->initialized())
+                return uiCheckFailed(__LINE__);
+        }
         access.setMinutes(1);
         dialogs.inspect = [&](QDialog *d) {
             auto list = d->findChild<QTreeWidget *>();
@@ -516,6 +571,16 @@ inline bool Window::check() {
             return uiCheckFailed(__LINE__);
     bool settingsShown = false;
     dialogs.inspect = [&](QDialog *d) {
+        auto tabs = d->findChild<QTabWidget *>();
+        auto fps = d->findChild<QComboBox *>("fps");
+        if (!tabs || !fps || !wheelKeepsTab(tabs->tabBar())) {
+            d->reject();
+            return;
+        }
+        QStringList titles;
+        for (int i = 0; i < tabs->count(); ++i)
+            titles << tabs->tabText(i);
+        tabs->setCurrentIndex(1);
         QStringList fields;
         for (auto label : d->findChildren<QLabel *>())
             fields.append(label->text());
@@ -523,17 +588,24 @@ inline bool Window::check() {
         auto record = d->findChild<QCheckBox *>("recordHistory");
         auto lockMinutes = d->findChild<QSpinBox *>("lockMinutes");
         auto lines = d->findChild<QSpinBox *>("historyLines");
+        auto memory = d->findChild<QSpinBox *>("memoryWarningMiB");
         auto archive = d->findChild<QSpinBox *>("archiveMiB");
+        tabs->setCurrentIndex(3);
         if (editor)
             editor->clear();
-        settingsShown = record && record->isChecked() && lockMinutes && lockMinutes->value() == 0 &&
-                        lockMinutes->maximum() == 1440 && editor && dispatchCopyChord(editor, false) &&
-                        editor->keySequence() == QKeySequence("Ctrl+Shift+C") && lines &&
-                        lines->value() == 2048 && lines->maximum() == 8192 && archive &&
-                        archive->value() == 4 && archive->maximum() == 16 &&
-                        d->windowFlags().testFlag(Qt::FramelessWindowHint) &&
-                        fields.contains("OpenGL") && fields.contains("적용 GPU") &&
-                        fields.contains("Test GPU") && fields.contains("내부 상한 (FPS)");
+        settingsShown =
+            record && record->isChecked() && lockMinutes && lockMinutes->value() == 0 &&
+            lockMinutes->maximum() == 1440 && editor && dispatchCopyChord(editor, false) &&
+            editor->keySequence() == QKeySequence("Ctrl+Shift+C") && lines && lines->value() == 2048 &&
+            lines->maximum() == 8192 && archive && archive->value() == 4 && archive->maximum() == 16 &&
+            memory && memory->value() == 1024 && memory->minimum() == 64 && memory->maximum() == 65536 &&
+            d->windowFlags().testFlag(Qt::FramelessWindowHint) && fields.contains("OpenGL") &&
+            fields.contains("GPU") && fields.contains("Test GPU") && fields.contains("프레임 제한") &&
+            fields.contains("설정 파일 경로") && fields.contains("유휴 시 계정 잠금 (분)") &&
+            fields.contains("렌더러") && record->text() == "접속에 성공한 서버만 기록" &&
+            titles == QStringList{"일반", "장치", "모양", "단축키", "기타"} &&
+            fps->itemText(0) == "30 (절전)" && fps->currentText() == "60 (균형)" &&
+            fps->currentData().toInt() == 60 && fps->itemText(2) == "120";
         d->reject();
     };
     if (configure(this, desk.root, config, "OpenGL", "Test GPU") || !settingsShown)
@@ -551,6 +623,23 @@ inline bool Window::check() {
         keyTest.activateWindow();
         keyTest.setFocus();
         qApp->processEvents();
+        QString note;
+        keyTest.notice = [&](QString text) { note = text; };
+        QInputMethodEvent composing("한", {});
+        QApplication::sendEvent(&keyTest, &composing);
+        QKeyEvent tabPress(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QApplication::sendEvent(&keyTest, &tabPress);
+        if (!note.contains("조합"))
+            return uiCheckFailed(__LINE__);
+        note.clear();
+        QApplication::clipboard()->setText("test");
+        QKeyEvent pasteWhileComposing(QEvent::KeyPress, Qt::Key_Insert, Qt::ShiftModifier);
+        QApplication::sendEvent(&keyTest, &pasteWhileComposing);
+        if (!note.contains("조합"))
+            return uiCheckFailed(__LINE__);
+        keyTest.clearFocus();
+        keyTest.setFocus();
+        keyTest.notice = {};
         dialogs.inspect = [&](QDialog *d) {
             auto preview = d->findChild<QPlainTextEdit *>();
             confirmed = preview && preview->isReadOnly() && preview->toPlainText() == "first\nsecond\n";
@@ -582,12 +671,20 @@ inline bool Window::check() {
     term->apply(config);
     auto gpuConfig = config;
     gpuConfig["gpu"] = true;
+    const auto forced = qApp->property("forceCpu");
+    qApp->setProperty("forceCpu", true);
+    const bool bypass = gpuRequested(gpuConfig);
+    qApp->setProperty("forceCpu", forced);
+    if (bypass)
+        return uiCheckFailed(__LINE__);
     bool noSession = false;
     dialogs.inspect = [&](QDialog *d) {
+        if (auto tabs = d->findChild<QTabWidget *>())
+            tabs->setCurrentIndex(1);
         QStringList labels;
         for (auto label : d->findChildren<QLabel *>())
             labels.append(label->text());
-        noSession = labels.contains("감지한 장치") && !labels.contains("사용 안 함") &&
+        noSession = labels.contains("GPU") && !labels.contains("사용 안 함") &&
                     labels.join(' ').contains("OpenGL");
         d->reject();
     };
@@ -605,6 +702,8 @@ inline bool Window::check() {
                 d->reject();
                 return;
             }
+            if (auto tabs = d->findChild<QTabWidget *>())
+                tabs->setCurrentIndex(2);
             auto editArt = d->findChild<QPushButton *>("editArt");
             auto record = d->findChild<QCheckBox *>("recordHistory");
             if (!editArt || !record || record->isChecked() != (code == "en")) {
@@ -625,8 +724,8 @@ inline bool Window::check() {
         prefs->trigger();
         sync();
         auto stored = QJsonDocument::fromJson(qs(load_settings(rs(desk.root))).toUtf8()).object();
-        return prompt->textFormat() == Qt::PlainText &&
-               prompt->text() == (code == "en" ? "   <test>\n  /--/" : ">_") &&
+        return prompt->textFormat() == Qt::PlainText && prompt->text() == ">_" &&
+               artwork->text() == (code == "en" ? "   <test>\n  /--/" : "") &&
                stored["language"].toString() == code &&
                stored["record_history"].toBool() == (code != "en") &&
                stored["fallback_font"].toString() == (code == "en" ? "Pretendard Variable" : "");
@@ -1155,6 +1254,19 @@ inline bool Window::check() {
     if (!term->renderer.startsWith("CPU Raster ·") || !sameTarget(before.id, second->core->state().id)) {
         return uiCheckFailed(__LINE__);
     }
+    if (testGL) {
+        term->apply(gpuConfig);
+        if (!term->gpuDevice().isEmpty())
+            return uiCheckFailed(__LINE__);
+        auto cpu = gpuConfig;
+        cpu["gpu"] = false;
+        term->apply(cpu);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        term->apply(gpuConfig);
+        if (!checkDevice() || !sameTarget(before.id, second->core->state().id))
+            return uiCheckFailed(__LINE__);
+        term->apply(cpu);
+    }
     delete take(1);
     if (detach(0, position) != this || !floating || current() != first || ui.left->isVisible())
         return uiCheckFailed(__LINE__);
@@ -1227,6 +1339,15 @@ inline bool Window::check() {
         layout->indexOf(pathEdit) >= layout->indexOf(tree) || tree->font().pointSize() != 9 ||
         tree->font().family() != "Pretendard Variable" ||
         tree->iconSize().height() != tree->fontMetrics().height() || tree->topLevelItemCount() != 1)
+        return uiCheckFailed(__LINE__);
+    panel.stale = true;
+    first->files->displayPanel(panel);
+    if (tree->isEnabled() || tree->topLevelItemCount() != 1 || !pathEdit->isEnabled() ||
+        !actions->actions().at(2)->isEnabled() || actions->actions().at(3)->isEnabled())
+        return uiCheckFailed(__LINE__);
+    panel.stale = false;
+    first->files->displayPanel(panel);
+    if (!tree->isEnabled())
         return uiCheckFailed(__LINE__);
     if (QGuiApplication::platformName() == "offscreen") {
         bool shown = false;
@@ -1529,6 +1650,26 @@ inline bool Window::check() {
         {
             auto session = make();
             Window main(session);
+            session.config["memory_warning_mib"] = 64;
+            session.config["archive_mib"] = 16;
+            session.config["history_lines"] = 8192;
+            bool warned = false;
+            dialogs.inspect = [&](QDialog *dialog) {
+                auto box = qobject_cast<QMessageBox *>(dialog);
+                warned = box && box->defaultButton() == box->button(QMessageBox::No) &&
+                         box->text().contains("64 MiB");
+                dialog->reject();
+            };
+            session.initialize();
+            if (!warned || !session.paused || !main.pages.isEmpty())
+                return uiCheckFailed(__LINE__);
+            dialogs.inspect = yes;
+            if (!session.confirmMemory(&main, QSize(5000, 4000)))
+                return uiCheckFailed(__LINE__);
+        }
+        {
+            auto session = make();
+            Window main(session);
             session.initialize();
             session.finishWrite();
             if (session.opened.size() != 2 || main.pages.size() != 2 ||
@@ -1556,9 +1697,14 @@ inline bool Window::check() {
         {
             auto session = make();
             Window main(session);
-            dialogs.inspect = [](QDialog *d) { d->reject(); };
+            bool twoChoices = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto box = qobject_cast<QMessageBox *>(d);
+                twoChoices = box && box->buttons().size() == 2;
+                d->reject();
+            };
             session.initialize();
-            if (!session.paused || !main.pages.isEmpty() || !session.store)
+            if (!twoChoices || !session.paused || !main.pages.isEmpty() || !session.store)
                 return uiCheckFailed(__LINE__);
             auto original = qs((*session.store)->read_workspace());
             session.checkpoint(true);

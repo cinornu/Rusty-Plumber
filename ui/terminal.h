@@ -69,6 +69,8 @@ class Terminal final : public QWidget {
     int anchor = -1, tip = -1, right = 0;
     QKeySequence copyKey, pasteKey;
     QString preedit;
+    bool resettingIme = false, committed = false;
+    Qt::MouseButton reported = Qt::NoButton;
     QRectF cell(int x, int y, int width = 1) const { return {6 + x * cw, 6 + y * ch, width * cw, ch}; }
     QPoint position(QPoint p) const {
         return {qBound(0, int((p.x() - 6) / cw), columns - 1),
@@ -189,23 +191,49 @@ class Terminal final : public QWidget {
                 fallback();
         });
     }
-    void send(QByteArray data) {
+    bool send(QByteArray data) {
         if (phase != Phase::Online || !inputFocused() || data.isEmpty())
-            return;
+            return false;
         if (data.size() > 65536) {
             notice(UiText::tr("Input is limited to 64 KiB at a time."));
-            return;
+            return false;
         }
         rust::Vec<uint8_t> bytes;
         bytes.reserve(data.size());
         for (unsigned char c : data)
             bytes.push_back(c);
-        if (!core.input(id, std::move(bytes)))
+        if (!core.input(id, std::move(bytes))) {
             notice(UiText::tr("The connection changed or the input queue is full."));
-        else if (frame.offset) {
+            return false;
+        }
+        if (frame.offset) {
             core.scroll(-100000);
             dirty();
         }
+        return true;
+    }
+    void cancelComposition() {
+        if (preedit.isEmpty())
+            return;
+        preedit.clear();
+        QScopedValueRollback<bool> guard(resettingIme, true);
+        QGuiApplication::inputMethod()->reset();
+    }
+    bool commitComposition() {
+        if (preedit.isEmpty())
+            return true;
+        if (!inputFocused() || phase != Phase::Online)
+            return false;
+        const auto target = id;
+        committed = false;
+        QGuiApplication::inputMethod()->commit();
+        if (!inputFocused() || !sameTarget(id, target) || phase != Phase::Online)
+            return false;
+        if (!preedit.isEmpty() || !committed) {
+            notice(UiText::tr("Finish composing the text and try again."));
+            return false;
+        }
+        return true;
     }
     enum class ClipboardAction { None, Copy, Paste };
     ClipboardAction clipboardAction(const QKeyEvent &event) const {
@@ -274,6 +302,8 @@ class Terminal final : public QWidget {
             notice(UiText::tr("Paste blocked because it contains ESC or NUL."));
             return;
         }
+        if (!commitComposition() || !sameTarget(id, target))
+            return;
         if (text.contains('\n') || text.contains('\r')) {
             QDialog d(this);
             d.setWindowTitle(UiText::tr("Confirm multiline paste"));
@@ -317,18 +347,22 @@ class Terminal final : public QWidget {
         if (choice == v)
             paste();
     }
-    void mouseReport(QPoint pos, int code, bool release) {
+    static int mouseCode(Qt::MouseButton button) {
+        return button == Qt::RightButton ? 2 : button == Qt::MiddleButton ? 1 : 0;
+    }
+    bool mouseReport(QPoint pos, int code, bool release) {
         auto at = position(pos) + QPoint(1, 1);
         if (core.modes().sgr)
-            send(QString("\x1b[<%1;%2;%3%4")
-                     .arg(code)
-                     .arg(at.x())
-                     .arg(at.y())
-                     .arg(release ? "m" : "M")
-                     .toLatin1());
+            return send(QString("\x1b[<%1;%2;%3%4")
+                            .arg(code)
+                            .arg(at.x())
+                            .arg(at.y())
+                            .arg(release ? "m" : "M")
+                            .toLatin1());
         else if (at.x() < 224 && at.y() < 224)
-            send(QByteArray("\x1b[M") + char(32 + (release ? 3 : code)) + char(32 + at.x()) +
-                 char(32 + at.y()));
+            return send(QByteArray("\x1b[M") + char(32 + (release ? 3 : code)) + char(32 + at.x()) +
+                        char(32 + at.y()));
+        return false;
     }
 
   public:
@@ -396,12 +430,7 @@ class Terminal final : public QWidget {
         if (scheduleFrame && isVisible())
             scheduleFrame();
     }
-    void apply(const QJsonObject &cfg) {
-        core.set_limits(cfg["history_lines"].toInt(2048), cfg["archive_mib"].toInt(4));
-        light = cfg["light"].toBool();
-        right = cfg["right"].toInt();
-        copyKey = shortcut(cfg, "copy");
-        pasteKey = shortcut(cfg, "paste");
+    static QFont terminalFont(const QJsonObject &cfg) {
         auto f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
         const auto installed = QFontDatabase::families();
         const auto primary = cfg["font"].toString();
@@ -412,8 +441,21 @@ class Terminal final : public QWidget {
         f.setFamilies(families);
         Theme::smooth(f);
         f.setPointSize(cfg["size"].toInt());
-        setFont(f);
-        if (!cfg["gpu"].toBool()) {
+        return f;
+    }
+    quint64 historyEstimate(const QJsonObject &cfg) const {
+        return history_bytes(columns, rows, cfg["history_lines"].toInt(2048),
+                             cfg["archive_mib"].toInt(4));
+    }
+    void apply(const QJsonObject &cfg) {
+        core.set_limits(cfg["history_lines"].toInt(2048), cfg["archive_mib"].toInt(4));
+        light = cfg["light"].toBool();
+        right = cfg["right"].toInt();
+        copyKey = shortcut(cfg, "copy");
+        pasteKey = shortcut(cfg, "paste");
+        setFont(terminalFont(cfg));
+        if (!gpuRequested(cfg)) {
+            blocked = false;
             dropSurface();
             renderer = "CPU Raster";
         } else if (!blocked && !gl)
@@ -422,17 +464,19 @@ class Terminal final : public QWidget {
             renderer =
                 gl->displayed ? UiText::tr("OpenGL (frame displayed)") : UiText::tr("Checking OpenGL");
         else if (blocked)
-            renderer = UiText::tr("CPU Raster · GPU retries disabled for this run");
+            renderer = UiText::tr("CPU Raster · Turn GPU off and back on to retry");
         metricsChanged();
     }
     void transition(const State &s) {
         if (!sameTarget(id, s.id) || s.phase != Phase::Online) {
             if (previewDialog)
                 previewDialog->reject();
-            preedit.clear();
-            dragging = false;
             if (hasFocus())
-                QGuiApplication::inputMethod()->reset();
+                cancelComposition();
+            else
+                preedit.clear();
+            reported = Qt::NoButton;
+            dragging = false;
         }
         if (!sameTarget(id, s.id)) {
             anchor = tip = -1;
@@ -465,7 +509,9 @@ class Terminal final : public QWidget {
         }
     }
     void focusOutEvent(QFocusEvent *e) override {
-        preedit.clear();
+        cancelComposition();
+        reported = Qt::NoButton;
+        remoteRemainder = 0;
         dragging = false;
         dirty();
         QWidget::focusOutEvent(e);
@@ -484,10 +530,11 @@ class Terminal final : public QWidget {
         return QWidget::inputMethodQuery(query);
     }
     void inputMethodEvent(QInputMethodEvent *e) override {
-        if (phase != Phase::Online || !inputFocused())
+        if (resettingIme || phase != Phase::Online || !inputFocused())
             return;
         preedit = e->preeditString();
-        send(e->commitString().toUtf8());
+        if (!e->commitString().isEmpty())
+            committed = send(e->commitString().toUtf8());
         dirty();
         e->accept();
     }
@@ -525,9 +572,11 @@ class Terminal final : public QWidget {
             }
             return;
         }
+        const int k = e->key();
+        if ((k == Qt::Key_Tab || k == Qt::Key_Backtab) && !commitComposition())
+            return;
         if (phase != Phase::Online || !preedit.isEmpty())
             return;
-        const int k = e->key();
         if ((k == Qt::Key_PageUp || k == Qt::Key_PageDown) && e->modifiers() == Qt::ShiftModifier) {
             core.scroll(k == Qt::Key_PageUp ? rows : -rows);
             dirty();
@@ -560,18 +609,17 @@ class Terminal final : public QWidget {
     void mousePressEvent(QMouseEvent *e) override {
         setFocus();
         bool shift = e->modifiers() & Qt::ShiftModifier;
+        reported = Qt::NoButton;
         if (!shift && phase == Phase::Online && core.modes().mouse) {
-            mouseReport(e->pos(),
-                        e->button() == Qt::RightButton    ? 2
-                        : e->button() == Qt::MiddleButton ? 1
-                                                          : 0,
-                        false);
+            if (mouseReport(e->pos(), mouseCode(e->button()), false))
+                reported = e->button();
             return;
         }
         if (e->button() == Qt::RightButton) {
-            if (shift || right == 0)
-                menu(e->globalPosition().toPoint());
-            else if (right == 1 || (right == 2 && anchor < 0))
+            if (shift || right == 0) {
+                if (commitComposition())
+                    menu(e->globalPosition().toPoint());
+            } else if (right == 1 || (right == 2 && anchor < 0))
                 paste();
             else if (right == 2)
                 copy();
@@ -594,18 +642,21 @@ class Terminal final : public QWidget {
             if (anchor == tip)
                 anchor = tip = -1;
             dirty();
-        } else if (!(e->modifiers() & Qt::ShiftModifier) && phase == Phase::Online && core.modes().mouse)
-            mouseReport(e->pos(),
-                        e->button() == Qt::RightButton    ? 2
-                        : e->button() == Qt::MiddleButton ? 1
-                                                          : 0,
-                        true);
+        } else if (reported == e->button()) {
+            reported = Qt::NoButton;
+            if (phase == Phase::Online && core.modes().mouse)
+                mouseReport(e->pos(), mouseCode(e->button()), true);
+        }
     }
     void wheelEvent(QWheelEvent *e) override {
         const int pixel = e->pixelDelta().y(), angle = e->angleDelta().y();
         const bool remote =
             phase == Phase::Online && core.modes().mouse && !e->modifiers().testFlag(Qt::ShiftModifier);
         if (remote) {
+            if (!inputFocused()) {
+                e->accept();
+                return;
+            }
             int steps = angle ? scrollSteps(remoteRemainder, angle, 120)
                               : scrollSteps(pixelRemainder, pixel, qMax(1, qRound(ch)));
             for (int i = 0; i < qAbs(steps); ++i)

@@ -2,6 +2,8 @@
 #include <QtCore>
 
 inline constexpr const char *coreMessages[] = {
+    QT_TRANSLATE_NOOP("UiText", "Folder listing too large. Open a smaller folder by path."),
+    QT_TRANSLATE_NOOP("UiText", "SFTP request timed out. Refresh to check the remote state."),
     QT_TRANSLATE_NOOP("UiText", "File access failed. Check the path, permissions and connection."),
     QT_TRANSLATE_NOOP("UiText", "The name is already in use or the file could not be created."),
     QT_TRANSLATE_NOOP("UiText", "Transfer canceled"),

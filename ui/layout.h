@@ -1,16 +1,6 @@
 #pragma once
 #include "dialogs.h"
 
-class NoWheelTabBar : public QTabBar {
-  protected:
-    void wheelEvent(QWheelEvent *event) override { event->accept(); }
-};
-
-class TabPanel final : public QTabWidget {
-  public:
-    TabPanel() { setTabBar(new NoWheelTabBar); }
-};
-
 class SessionTabs final : public NoWheelTabBar {
     static constexpr auto mime = "application/x-rusty-plumber-tab";
     struct TabData final : QMimeData {

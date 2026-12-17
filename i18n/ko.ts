@@ -256,10 +256,6 @@
         <translation>설정</translation>
     </message>
     <message>
-        <source>Delete saved workspace</source>
-        <translation>저장된 작업 공간 삭제</translation>
-    </message>
-    <message>
         <source>Security</source>
         <translation>보안</translation>
     </message>
@@ -802,18 +798,6 @@
         <translation>Rusty Plumber · 첫 실행</translation>
     </message>
     <message>
-        <source>Rendering and input settings</source>
-        <translation>렌더링 및 입력 설정</translation>
-    </message>
-    <message>
-        <source>Settings folder · </source>
-        <translation>설치형 개발 설정 · </translation>
-    </message>
-    <message>
-        <source>Current renderer</source>
-        <translation>현재 렌더러</translation>
-    </message>
-    <message>
         <source>Use GPU acceleration · May increase power consumption</source>
         <translation>GPU 가속 사용  ·  전력 사용량이 늘어날 수 있습니다</translation>
     </message>
@@ -830,14 +814,6 @@
         <translation>OpenGL · 세션 시작 시 적용</translation>
     </message>
     <message>
-        <source>Detected device</source>
-        <translation>감지한 장치</translation>
-    </message>
-    <message>
-        <source>Active GPU</source>
-        <translation>적용 GPU</translation>
-    </message>
-    <message>
         <source>Unavailable</source>
         <translation>확인 불가</translation>
     </message>
@@ -847,7 +823,7 @@
     </message>
     <message>
         <source>Frame limit (FPS)</source>
-        <translation>내부 상한 (FPS)</translation>
+        <translation>프레임 제한</translation>
     </message>
     <message>
         <source>Light terminal</source>
@@ -872,14 +848,6 @@
     <message>
         <source>Never</source>
         <translation>사용 안 함</translation>
-    </message>
-    <message>
-        <source>Lock saved accounts after (minutes)</source>
-        <translation>유휴 시 저장 계정 자동 잠금 (분)</translation>
-    </message>
-    <message>
-        <source>Record successful connections</source>
-        <translation>성공한 접속 기록 저장</translation>
     </message>
     <message>
         <source>After a crash only</source>
@@ -1026,8 +994,8 @@
         <translation> · 이전 행 삭제 가능</translation>
     </message>
     <message>
-        <source>CPU Raster · GPU retries disabled for this run</source>
-        <translation>CPU Raster · 이 실행에서 GPU 재시도 중지</translation>
+        <source>CPU Raster · Turn GPU off and back on to retry</source>
+        <translation>CPU Raster · GPU를 껐다가 켜면 다시 시도합니다</translation>
     </message>
     <message>
         <source>Match case</source>
@@ -1528,16 +1496,92 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
         <translation>복구할 수 없습니다. 복구 파일이나 다른 실행 중인 앱을 확인하세요.</translation>
     </message>
     <message>
-        <source>Delete both layout copies and pause recovery until restart? Open sessions will remain.</source>
-        <translation>복구본 두 개를 모두 삭제하고 다시 시작할 때까지 저장을 중지할까요? 열린 세션은 유지됩니다.</translation>
+        <source>Folder listing too large. Open a smaller folder by path.</source>
+        <translation>폴더 목록이 너무 큽니다. 경로에 더 작은 폴더를 입력하세요.</translation>
     </message>
     <message>
-        <source>Workspace deleted. Saving paused.</source>
-        <translation>작업 공간을 삭제하고 저장을 일시 중지했습니다.</translation>
+        <source>SFTP request timed out. Refresh to check the remote state.</source>
+        <translation>SFTP 응답 시간이 초과되었습니다. 새로 고침으로 서버 상태를 확인하세요.</translation>
     </message>
     <message>
-        <source>Could not delete the saved workspace.</source>
-        <translation>저장된 작업 공간을 삭제할 수 없습니다.</translation>
+        <source>Total history warning (MiB)</source>
+        <translation>전체 기록 경고 기준 (MiB)</translation>
+    </message>
+    <message>
+        <source>Terminal history memory</source>
+        <translation>터미널 기록 메모리</translation>
+    </message>
+    <message>
+        <source>Estimated memory with full history is %1 MiB across all windows. The warning threshold is %2 MiB. Continue without reducing existing history?</source>
+        <translation>모든 창의 기록이 가득 차면 약 %1 MiB를 사용하여 경고 기준 %2 MiB를 넘습니다. 기존 기록을 유지하고 계속할까요?</translation>
+    </message>
+    <message>
+        <source>Page </source>
+        <translation>페이지 </translation>
+    </message>
+    <message>
+        <source>Finish composing the text and try again.</source>
+        <translation>문자 조합을 확정한 후 다시 시도하세요.</translation>
+    </message>
+    <message>
+        <source>General</source>
+        <translation>일반</translation>
+    </message>
+    <message>
+        <source>Device</source>
+        <translation>장치</translation>
+    </message>
+    <message>
+        <source>Appearance</source>
+        <translation>모양</translation>
+    </message>
+    <message>
+        <source>Keyboard shortcuts</source>
+        <translation>단축키</translation>
+    </message>
+    <message>
+        <source>Other</source>
+        <translation>기타</translation>
+    </message>
+    <message>
+        <source>Settings file path</source>
+        <translation>설정 파일 경로</translation>
+    </message>
+    <message>
+        <source>Renderer</source>
+        <translation>렌더러</translation>
+    </message>
+    <message>
+        <source>GPU</source>
+        <translation>GPU</translation>
+    </message>
+    <message>
+        <source>30 (Power saving)</source>
+        <translation>30 (절전)</translation>
+    </message>
+    <message>
+        <source>60 (Balanced)</source>
+        <translation>60 (균형)</translation>
+    </message>
+    <message>
+        <source>Lock accounts when idle (minutes)</source>
+        <translation>유휴 시 계정 잠금 (분)</translation>
+    </message>
+    <message>
+        <source>Record only successfully connected servers</source>
+        <translation>접속에 성공한 서버만 기록</translation>
+    </message>
+    <message>
+        <source>Image</source>
+        <translation>이미지</translation>
+    </message>
+    <message>
+        <source>Load image</source>
+        <translation>이미지 불러오기</translation>
+    </message>
+    <message>
+        <source>Choose a readable PNG, JPEG or BMP up to 32 MiB and 32 megapixels.</source>
+        <translation>32 MiB, 3,200만 화소 이하의 읽을 수 있는 PNG, JPEG 또는 BMP를 선택하세요.</translation>
     </message>
 </context>
 </TS>

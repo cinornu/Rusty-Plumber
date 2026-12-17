@@ -18,8 +18,11 @@ struct Settings {
     workspace_mode: u8,
     history_lines: u32,
     archive_mib: u32,
+    memory_warning_mib: u32,
     lock_minutes: u32,
     welcome_art: String,
+    welcome_image: String,
+    show_image: bool,
     size: i32,
     light: bool,
     right: i32,
@@ -40,8 +43,11 @@ impl Default for Settings {
             workspace_mode: 0,
             history_lines: 2048,
             archive_mib: 4,
+            memory_warning_mib: 1024,
             lock_minutes: 0,
             welcome_art: String::new(),
+            welcome_image: String::new(),
+            show_image: false,
             size: 10,
             light: false,
             right: 0,
@@ -136,9 +142,11 @@ impl Settings {
         if self.schema != 1
             || !(2048..=8192).contains(&self.history_lines)
             || !(4..=16).contains(&self.archive_mib)
+            || !(64..=65536).contains(&self.memory_warning_mib)
             || self.workspace_mode > 3
             || self.lock_minutes > 1440
             || parse_art(&self.welcome_art).is_err()
+            || self.welcome_image.len() > 384 * 1024
             || !matches!(self.fps, 30 | 60 | 120)
             || !(6..=48).contains(&self.size)
             || !(0..=3).contains(&self.right)
@@ -182,18 +190,32 @@ fn defaults_and_roundtrip() {
     assert!(old.fallback_font.is_empty());
     assert_eq!(old.lock_minutes, 0);
     assert!(old.record_history);
+    assert!(old.welcome_image.is_empty());
+    assert!(!old.show_image);
     assert_eq!(old.workspace_mode, 0);
     s.workspace_mode = 4;
     assert!(s.validate().is_err());
     s.workspace_mode = 3;
     s.record_history = false;
     assert_eq!((old.history_lines, old.archive_mib), (2048, 4));
+    assert_eq!(old.memory_warning_mib, 1024);
     s.history_lines = 8193;
     assert!(s.validate().is_err());
     s.history_lines = 8192;
     s.archive_mib = 17;
     assert!(s.validate().is_err());
     s.archive_mib = 16;
+    s.memory_warning_mib = 63;
+    assert!(s.validate().is_err());
+    s.memory_warning_mib = 65537;
+    assert!(s.validate().is_err());
+    s.memory_warning_mib = 2048;
+    s.welcome_image = "x".repeat(384 * 1024 + 1);
+    assert!(s.validate().is_err());
+    s.welcome_image = String::new();
+    assert!(s.validate().is_ok());
+    s.welcome_image = "iVBORw0KGgo=".into();
+    s.show_image = true;
     s.welcome_art = "  /\\  한글\n  \x1b[38;2;217;79;112m~~\x1b[0m".into();
     s.fallback_font = "Test fallback".into();
     s.language = "en".into();

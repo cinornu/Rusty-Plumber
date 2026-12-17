@@ -36,6 +36,15 @@ impl EventListener for Replies {
 const HISTORY: usize = 2048;
 const MIB: usize = 1024 * 1024;
 
+pub fn history_bytes(cols: u32, rows: u32, history: u32, archive_mib: u32) -> u64 {
+    let cols = cols.clamp(2, 500) as usize;
+    let rows = rows.clamp(1, 250) as usize;
+    let grid_row = size_of::<alacritty_terminal::grid::Row<Cell>>() + cols * size_of::<Cell>();
+    let display_row = size_of::<Row>() + cols * (size_of::<Glyph>() + 4);
+    let grid = (history.clamp(2048, 8192) as usize + 2 * rows) * grid_row;
+    (grid + rows * display_row + archive_mib.clamp(4, 16) as usize * MIB) as u64
+}
+
 pub struct Screen {
     term: Term<Replies>,
     parser: Processor,
@@ -109,8 +118,16 @@ impl Screen {
     pub fn mode(&self) -> TermMode {
         *self.term.mode()
     }
-    pub fn previous(&self) -> String {
-        self.previous.clone()
+    pub fn previous(&self, index: u32) -> crate::ffi::HistoryPage {
+        const PAGE: usize = 64 * 1024;
+        let text = &self.previous;
+        let offset = index as usize * PAGE;
+        let start = text.ceil_char_boundary(offset);
+        let end = text.ceil_char_boundary(offset + PAGE);
+        crate::ffi::HistoryPage {
+            text: text[start..end].to_owned(),
+            pages: text.len().div_ceil(PAGE) as u32,
+        }
     }
     pub fn snapshot(&mut self) -> Frame {
         let rows = self.term.screen_lines();
@@ -210,6 +227,20 @@ impl Screen {
 mod tests {
     use super::*;
     #[test]
+    fn history_estimate_scales_with_dimensions_and_archive() {
+        let typical = history_bytes(120, 40, 2048, 4);
+        assert_eq!(
+            history_bytes(120, 40, 2048, 16) - typical,
+            (12 * MIB) as u64
+        );
+        assert!(history_bytes(200, 40, 2048, 4) > typical);
+        assert!(history_bytes(120, 80, 2048, 4) > typical);
+        let max = history_bytes(500, 250, 8192, 16);
+        assert_eq!(max, history_bytes(u32::MAX, u32::MAX, u32::MAX, u32::MAX));
+        assert!(max * 512 > u32::MAX as u64);
+        eprintln!("History estimate 120x40 default {typical}, 500x250 maximum {max} bytes");
+    }
+    #[test]
     fn configurable_history_and_utf8_archive() {
         let mut screen = Screen::new(Size(8, 3), None);
         screen.set_limits(8192, 16);
@@ -217,11 +248,19 @@ mod tests {
         assert_eq!(screen.term.history_size(), 8192);
         screen.remember("한".repeat(2 * MIB), "test");
         assert!(screen.previous.len() > 4 * MIB);
+        screen.scroll(99999);
+        assert_eq!(screen.snapshot().offset, 8192);
         screen.set_limits(2048, 4);
         assert_eq!(screen.term.history_size(), 2048);
         assert!(screen.previous.len() <= 4 * MIB);
         assert!(screen.previous.starts_with("[older output discarded]"));
         assert!(screen.previous.ends_with("--- test ---\n"));
+        let pages = screen.previous(0).pages;
+        assert!(pages > 1 && screen.previous(pages).text.is_empty());
+        let joined: String = (0..pages).map(|i| screen.previous(i).text).collect();
+        assert_eq!(joined, screen.previous);
+
+        assert!(screen.snapshot().offset <= 2048);
     }
     #[test]
     fn fragmented_utf8_and_escape() {

@@ -208,10 +208,27 @@ class Page final : public QWidget {
         QVBoxLayout layout(&dialog);
         QPlainTextEdit view;
         view.setReadOnly(true);
-        auto text = qs(core->previous());
-        view.setPlainText(
-            text.isEmpty() ? UiText::tr("Preparing the previous output. Try again shortly.") : text);
+        auto first = core->previous(0);
+        view.setPlainText(first.text.empty()
+                              ? UiText::tr("Preparing the previous output. Try again shortly.")
+                              : qs(first.text));
         layout.addWidget(new QLabel(address()));
+        QSpinBox page;
+        if (first.pages > 1) {
+            page.setPrefix(UiText::tr("Page "));
+            page.setSuffix(QString(" / %1").arg(first.pages));
+            page.setRange(1, int(first.pages));
+            page.setKeyboardTracking(false);
+            layout.addWidget(&page);
+            const auto token = term->id;
+            connect(&page, &QSpinBox::valueChanged, &view, [&, token](int index) {
+                if (!sameTarget(token, core->state().id)) {
+                    dialog.reject();
+                    return;
+                }
+                view.setPlainText(qs(core->previous(index - 1).text));
+            });
+        }
         layout.addWidget(&view);
         addCloseButton(dialog, layout);
         dialog.resize(800, 540);

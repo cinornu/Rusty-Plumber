@@ -170,32 +170,106 @@ inline void editWelcomeArt(QWidget *parent, QString &art) {
         art = text.toPlainText();
 }
 
+inline QString loadWelcomeImage(const QString &path) {
+    QFile file(path);
+    if (!QFileInfo(path).isFile() || !file.open(QIODevice::ReadOnly) || file.size() > 32 * 1024 * 1024)
+        return {};
+    QImageReader reader(&file);
+    const auto format = reader.format();
+    if (format != "png" && format != "jpeg" && format != "bmp")
+        return {};
+    auto size = reader.size();
+    if (size.isEmpty() || qint64(size.width()) * size.height() > 32000000)
+        return {};
+    reader.setAutoTransform(true);
+    if (size.width() > 256 || size.height() > 256)
+        reader.setScaledSize(size.scaled(256, 256, Qt::KeepAspectRatio).expandedTo({1, 1}));
+    auto image = reader.read();
+    if (image.isNull() || image.width() > 256 || image.height() > 256)
+        return {};
+    QImage pixels(image.size(), QImage::Format_RGBA8888);
+    pixels.fill(Qt::transparent);
+    QPainter painter(&pixels);
+    painter.drawImage(pixels.rect(), image);
+    painter.end();
+    QBuffer buffer;
+    buffer.open(QIODevice::WriteOnly);
+    if (!pixels.save(&buffer, "PNG"))
+        return {};
+    return QString::fromLatin1(buffer.data().toBase64());
+}
+
+inline QPixmap welcomePixmap(const QString &data) {
+    QBuffer buffer;
+    buffer.setData(QByteArray::fromBase64(data.toLatin1(), QByteArray::AbortOnBase64DecodingErrors));
+    if (!buffer.data().startsWith("\x89PNG\r\n\x1a\n"))
+        return {};
+    buffer.open(QIODevice::ReadOnly);
+    QImageReader reader(&buffer, "png");
+    reader.setAutoDetectImageFormat(false);
+    const auto size = reader.size();
+    if (size.isEmpty() || size.width() > 256 || size.height() > 256)
+        return {};
+    return QPixmap::fromImage(reader.read());
+}
+
+class NoWheelTabBar : public QTabBar {
+  protected:
+    void wheelEvent(QWheelEvent *event) override { event->accept(); }
+};
+
+class TabPanel final : public QTabWidget {
+  public:
+    TabPanel() { setTabBar(new NoWheelTabBar); }
+};
+
+inline bool gpuRequested(const QJsonObject &cfg) {
+    return cfg["gpu"].toBool() && !qApp->property("forceCpu").toBool();
+}
+
 inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, const QString &actual,
                       const QString &device = {}) {
     QDialog d(parent);
     bool first = !cfg["complete"].toBool();
-    d.setWindowTitle(first ? UiText::tr("Rusty Plumber · First run")
-                           : UiText::tr("Rendering and input settings"));
+    d.setWindowTitle(first ? UiText::tr("Rusty Plumber · First run") : UiText::tr("Settings"));
     QFormLayout form(&d);
-    form.addRow(new QLabel(UiText::tr("Settings folder · ") + QDir::toNativeSeparators(root)));
+    TabPanel tabs;
+    form.addRow(&tabs);
+    auto addTab = [&](const QString &name) {
+        auto page = new QWidget;
+        tabs.addTab(page, name);
+        return new QFormLayout(page);
+    };
+    auto general = addTab(UiText::tr("General"));
+    auto hardware = addTab(UiText::tr("Device"));
+    auto appearance = addTab(UiText::tr("Appearance"));
+    auto shortcuts = addTab(UiText::tr("Keyboard shortcuts"));
+    auto other = addTab(UiText::tr("Other"));
+    QLabel path;
+    path.setTextFormat(Qt::PlainText);
+    path.setTextInteractionFlags(Qt::TextSelectableByMouse);
+    path.setWordWrap(true);
+    path.setText(QDir::toNativeSeparators(QDir(root).filePath("settings.toml")));
+    general->addRow(UiText::tr("Settings file path"), &path);
     QComboBox language;
     for (const auto &code : Languages::available())
         language.addItem(code == "en" ? QString("English") : QLocale(code).nativeLanguageName(), code);
     language.setObjectName("language");
     const auto initial = language.findData(cfg["language"].toString());
     language.setCurrentIndex(initial < 0 ? language.findData("ko") : initial);
-    form.addRow(UiText::tr("Language"), &language);
-    QLabel renderer, deviceTitle, deviceName;
+    general->addRow(UiText::tr("Language"), &language);
+    QLabel renderer, deviceName;
     for (auto label : {&renderer, &deviceName}) {
         label->setTextFormat(Qt::PlainText);
         label->setWordWrap(true);
         label->setTextInteractionFlags(Qt::TextSelectableByMouse);
     }
-    form.addRow(UiText::tr("Current renderer"), &renderer);
-    form.addRow(&deviceTitle, &deviceName);
+    hardware->addRow(UiText::tr("Renderer"), &renderer);
+    hardware->addRow(UiText::tr("GPU"), &deviceName);
     QCheckBox gpu(UiText::tr("Use GPU acceleration · May increase power consumption"));
-    gpu.setChecked(cfg["gpu"].toBool());
-    form.addRow(&gpu);
+    gpu.setChecked(gpuRequested(cfg));
+    gpu.setEnabled(!qApp->property("forceCpu").toBool());
+    hardware->addRow(&gpu);
     QString detected;
     auto updateGpu = [&] {
         const bool probe = gpu.isChecked() && device.isEmpty();
@@ -212,19 +286,24 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                                            : UiText::tr("OpenGL · Will apply when a session starts");
         }
         renderer.setText(mode);
-        deviceTitle.setText(probe ? UiText::tr("Detected device") : UiText::tr("Active GPU"));
         deviceName.setText(probe ? (detected.isEmpty() ? UiText::tr("Unavailable") : detected)
                                  : (device.isEmpty() ? UiText::tr("Not in use") : device));
     };
     QObject::connect(&gpu, &QCheckBox::toggled, &d, updateGpu);
-    updateGpu();
+    QObject::connect(&tabs, &QTabWidget::currentChanged, &d, [&] {
+        if (tabs.currentWidget() == hardware->parentWidget())
+            updateGpu();
+    });
     QComboBox fps;
-    fps.addItems({"30", "60", "120"});
-    fps.setCurrentText(QString::number(cfg["fps"].toInt()));
-    form.addRow(UiText::tr("Frame limit (FPS)"), &fps);
+    fps.setObjectName("fps");
+    fps.addItem(UiText::tr("30 (Power saving)"), 30);
+    fps.addItem(UiText::tr("60 (Balanced)"), 60);
+    fps.addItem("120", 120);
+    fps.setCurrentIndex(fps.findData(cfg["fps"].toInt(60)));
+    hardware->addRow(UiText::tr("Frame limit (FPS)"), &fps);
     QCheckBox light(UiText::tr("Light terminal"));
     light.setChecked(cfg["light"].toBool());
-    form.addRow(&light);
+    appearance->addRow(&light);
     QComboBox font;
     for (const auto &name : QFontDatabase::families())
         if (name == "D2Coding" || QFontDatabase::isFixedPitch(name))
@@ -233,7 +312,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     if (font.findText(family) < 0)
         family = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
     font.setCurrentText(family);
-    form.addRow(UiText::tr("Monospace font"), &font);
+    appearance->addRow(UiText::tr("Monospace font"), &font);
     QComboBox fallback;
     fallback.setObjectName("fallbackFont");
     fallback.addItem(UiText::tr("Automatic"), QString());
@@ -244,11 +323,11 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     if (!savedFallback.isEmpty() && fallback.findData(savedFallback) < 0)
         fallback.addItem(UiText::tr("%1 (unavailable)").arg(savedFallback), savedFallback);
     fallback.setCurrentIndex(qMax(0, fallback.findData(savedFallback)));
-    form.addRow(UiText::tr("Fallback font"), &fallback);
+    appearance->addRow(UiText::tr("Fallback font"), &fallback);
     QSpinBox size;
     size.setRange(6, 48);
     size.setValue(cfg["size"].toInt());
-    form.addRow(UiText::tr("Size (pt)"), &size);
+    appearance->addRow(UiText::tr("Size (pt)"), &size);
     QSpinBox history, archive;
     history.setObjectName("historyLines");
     history.setRange(2048, 8192);
@@ -257,18 +336,24 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     archive.setObjectName("archiveMiB");
     archive.setRange(4, 16);
     archive.setValue(cfg["archive_mib"].toInt(4));
-    form.addRow(UiText::tr("Scrollback (lines)"), &history);
-    form.addRow(UiText::tr("Previous sessions (MiB)"), &archive);
+    other->addRow(UiText::tr("Scrollback (lines)"), &history);
+    other->addRow(UiText::tr("Previous sessions (MiB)"), &archive);
+    QSpinBox memory;
+    memory.setObjectName("memoryWarningMiB");
+    memory.setRange(64, 65536);
+    memory.setSingleStep(64);
+    memory.setValue(cfg["memory_warning_mib"].toInt(1024));
+    other->addRow(UiText::tr("Total history warning (MiB)"), &memory);
     QSpinBox lockMinutes;
     lockMinutes.setObjectName("lockMinutes");
     lockMinutes.setRange(0, 1440);
     lockMinutes.setSpecialValueText(UiText::tr("Never"));
     lockMinutes.setValue(cfg["lock_minutes"].toInt(0));
-    form.addRow(UiText::tr("Lock saved accounts after (minutes)"), &lockMinutes);
-    QCheckBox recordHistory(UiText::tr("Record successful connections"));
+    general->addRow(UiText::tr("Lock accounts when idle (minutes)"), &lockMinutes);
+    QCheckBox recordHistory(UiText::tr("Record only successfully connected servers"));
     recordHistory.setObjectName("recordHistory");
     recordHistory.setChecked(cfg["record_history"].toBool(true));
-    form.addRow(&recordHistory);
+    general->addRow(&recordHistory);
     QComboBox workspaceMode;
     workspaceMode.setObjectName("workspaceMode");
     workspaceMode.addItems({UiText::tr("Off"), UiText::tr("After a crash only"),
@@ -278,24 +363,62 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     QObject::connect(&recordHistory, &QCheckBox::toggled, &workspaceMode, &QWidget::setEnabled);
     workspaceMode.setToolTip(UiText::tr(
         "Requires connection history. Stores addresses and layout without passwords or output."));
-    form.addRow(UiText::tr("Workspace recovery"), &workspaceMode);
+    general->addRow(UiText::tr("Workspace recovery"), &workspaceMode);
     QString art = cfg["welcome_art"].toString();
-    QPushButton editArt(UiText::tr("ASCII art"));
+    QString image = cfg["welcome_image"].toString();
+    QComboBox content;
+    content.setObjectName("welcomeType");
+    content.addItems({UiText::tr("ASCII art"), UiText::tr("Image")});
+    content.setCurrentIndex(cfg["show_image"].toBool() ? 1 : 0);
+    QPushButton editArt, clearImage(UiText::tr("Reset"));
     editArt.setObjectName("editArt");
-    QObject::connect(&editArt, &QPushButton::clicked, &d, [&] { editWelcomeArt(&d, art); });
-    form.addRow(UiText::tr("Welcome screen"), &editArt);
+    auto row = new QHBoxLayout;
+    row->addWidget(&content);
+    row->addWidget(&editArt);
+    row->addWidget(&clearImage);
+    appearance->addRow(UiText::tr("Welcome screen"), row);
+    auto updateArt = [&] {
+        const bool bitmap = content.currentIndex() == 1;
+        editArt.setText(bitmap ? UiText::tr("Load image") : UiText::tr("Edit"));
+        editArt.setIcon(bitmap && !image.isEmpty() ? QIcon(welcomePixmap(image)) : QIcon());
+        clearImage.setVisible(bitmap && !image.isEmpty());
+    };
+    QObject::connect(&content, &QComboBox::currentIndexChanged, &d, updateArt);
+    QObject::connect(&clearImage, &QPushButton::clicked, &d, [&] {
+        image.clear();
+        updateArt();
+    });
+    QObject::connect(&editArt, &QPushButton::clicked, &d, [&] {
+        if (content.currentIndex() == 0) {
+            editWelcomeArt(&d, art);
+            return;
+        }
+        const auto filename = chooseLocalPath(&d, UiText::tr("Load image"));
+        if (filename.isEmpty())
+            return;
+        auto loaded = loadWelcomeImage(filename);
+        if (loaded.isEmpty()) {
+            QMessageBox::warning(
+                &d, UiText::tr("Load image"),
+                UiText::tr("Choose a readable PNG, JPEG or BMP up to 32 MiB and 32 megapixels."));
+            return;
+        }
+        image = loaded;
+        updateArt();
+    });
+    updateArt();
     QComboBox right;
     right.addItems({UiText::tr("Menu"), UiText::tr("Paste"), UiText::tr("Copy selection or paste"),
                     UiText::tr("Do nothing")});
     right.setCurrentIndex(cfg["right"].toInt());
-    form.addRow(UiText::tr("Right-click"), &right);
+    shortcuts->addRow(UiText::tr("Right-click"), &right);
     QKeySequenceEdit copy(shortcut(cfg, "copy")), paste(shortcut(cfg, "paste"));
     for (auto edit : {&copy, &paste}) {
         edit->setMaximumSequenceLength(1);
         edit->setClearButtonEnabled(true);
     }
     copy.setObjectName("copyShortcut");
-    form.addRow(UiText::tr("Copy"), &copy);
+    shortcuts->addRow(UiText::tr("Copy"), &copy);
 #ifdef Q_OS_WIN
     if (QGuiApplication::platformName() == "windows") {
         constexpr int probe = 0x5250;
@@ -305,18 +428,19 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             auto conflict = new QLabel(UiText::tr("Ctrl+Shift+C is registered by another application. "
                                                   "Try Ctrl+Insert or change the shortcut."));
             conflict->setWordWrap(true);
-            form.addRow(conflict);
+            shortcuts->addRow(conflict);
         }
     }
 #endif
-    form.addRow(UiText::tr("Paste"), &paste);
+    shortcuts->addRow(UiText::tr("Paste"), &paste);
     QPushButton reset(UiText::tr("Restore default shortcuts"));
     QObject::connect(&reset, &QPushButton::clicked, &d, [&] {
         copy.setKeySequence(QKeySequence("Ctrl+Shift+C"));
         paste.setKeySequence(QKeySequence("Ctrl+Shift+V"));
     });
-    form.addRow(&reset);
+    shortcuts->addRow(&reset);
     auto box = buttons(d, form);
+    d.setMinimumWidth(490);
     if (first) {
         auto skip = box->addButton(UiText::tr("Start with defaults"), QDialogButtonBox::ActionRole);
         QObject::connect(skip, &QPushButton::clicked, &d, [&] { d.done(2); });
@@ -330,6 +454,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         if (result == 1) {
             auto c = copy.keySequence(), v = paste.keySequence();
             if (!c.isEmpty() && c == v) {
+                tabs.setCurrentWidget(shortcuts->parentWidget());
                 QMessageBox::warning(&d, UiText::tr("Shortcut conflict"),
                                      UiText::tr("Choose different shortcuts for copy and paste."));
                 continue;
@@ -344,9 +469,10 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                                       QMessageBox::Yes | QMessageBox::No,
                                       QMessageBox::No) != QMessageBox::Yes)
                 continue;
-            next["gpu"] = gpu.isChecked();
+            if (gpu.isEnabled())
+                next["gpu"] = gpu.isChecked();
             next["light"] = light.isChecked();
-            next["fps"] = fps.currentText().toInt();
+            next["fps"] = fps.currentData().toInt();
             next["font"] = font.currentText();
             next["fallback_font"] = fallback.currentData().toString();
             if ((history.value() < cfg["history_lines"].toInt(2048) ||
@@ -358,10 +484,13 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                 continue;
             next["history_lines"] = history.value();
             next["archive_mib"] = archive.value();
+            next["memory_warning_mib"] = memory.value();
             next["lock_minutes"] = lockMinutes.value();
             next["record_history"] = recordHistory.isChecked();
             next["workspace_mode"] = workspaceMode.currentIndex();
             next["welcome_art"] = art;
+            next["welcome_image"] = image;
+            next["show_image"] = content.currentIndex() == 1;
             next["size"] = size.value();
             next["right"] = right.currentIndex();
             next["copy"] = c.toString(QKeySequence::PortableText);
