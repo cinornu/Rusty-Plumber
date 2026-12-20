@@ -39,6 +39,96 @@ class Page final : public QWidget {
     int port;
     bool saving = false;
     bool recoverable;
+    QString outputId = QUuid::createUuid().toString(QUuid::Id128);
+    bool restored = false, locked = false;
+    QPlainTextEdit *recovered = nullptr;
+    QFutureWatcher<QString> *reading = nullptr;
+    Accounts *restoreOwner = nullptr;
+    void focusContent() {
+        (recovered ? static_cast<QWidget *>(recovered) : static_cast<QWidget *>(term))->setFocus();
+    }
+    void clearRecovered() {
+        if (reading) {
+            reading->deleteLater();
+            reading = nullptr;
+        }
+        if (recovered) {
+            recovered->clear();
+            recovered->hide();
+            recovered->deleteLater();
+            recovered = nullptr;
+            core->set_restored_output(core->state().id, {});
+            term->show();
+        }
+    }
+    void loadRecovered() {
+        if (!restored || locked || recovered || !isVisible() || !restoreOwner ||
+            !restoreOwner->vault->unlocked())
+            return;
+        const bool hadFocus = term->hasFocus();
+        recovered = new QPlainTextEdit;
+        recovered->setObjectName("recoveredOutput");
+        recovered->setReadOnly(true);
+        recovered->installEventFilter(this);
+        recovered->setUndoRedoEnabled(false);
+        recovered->setLineWrapMode(QPlainTextEdit::NoWrap);
+        recovered->setFont(term->font());
+        recovered->setPlaceholderText(UiText::tr("Reading encrypted output…"));
+        static_cast<QVBoxLayout *>(layout())->insertWidget(layout()->indexOf(term), recovered, 1);
+        recovered->show();
+        term->hide();
+        if (hadFocus)
+            recovered->setFocus();
+        auto watcher = new QFutureWatcher<QString>(this);
+        reading = watcher;
+        const auto target = core->state().id;
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, target] {
+            if (reading != watcher)
+                return;
+            reading = nullptr;
+            watcher->deleteLater();
+            if (locked || !restored || !restoreOwner || !recovered || !restoreOwner->vault->unlocked() ||
+                !sameTarget(target, core->state().id))
+                return;
+            const auto text = watcher->result();
+            recovered->setPlaceholderText(text.isNull()
+                                              ? UiText::tr("Unable to decrypt the saved output. Check "
+                                                           "the master password and recovery files.")
+                                              : UiText::tr("No recent output was saved for this tab."));
+            recovered->setPlainText(text);
+            recovered->verticalScrollBar()->setValue(recovered->verticalScrollBar()->maximum());
+            core->set_restored_output(target, rs(text));
+            wake();
+        });
+        watcher->setFuture(QtConcurrent::run(
+            [job = restoreOwner->vault->output_job(), id = outputId, h = host, p = port] {
+                try {
+                    auto data = job->read_output(rs(id), rs(h), p);
+                    return data.empty() ? QStringLiteral("") : qs(data);
+                } catch (const std::exception &) {
+                    return QString();
+                }
+            }));
+    }
+    bool eventFilter(QObject *obj, QEvent *e) override {
+        if (obj == recovered && !locked) {
+            if (e->type() == QEvent::FocusIn && term->activated)
+                term->activated();
+            if (e->type() == QEvent::KeyPress &&
+                term->recoveredKey(static_cast<QKeyEvent *>(e), recovered))
+                return true;
+        }
+        return QWidget::eventFilter(obj, e);
+    }
+    void showEvent(QShowEvent *event) override {
+        QWidget::showEvent(event);
+        loadRecovered();
+    }
+    void hideEvent(QHideEvent *event) override {
+        QWidget::hideEvent(event);
+        if (restored && !saving)
+            clearRecovered();
+    }
     Token recorded{};
     Captions captions;
     QString closedTime;
@@ -137,8 +227,10 @@ class Page final : public QWidget {
         inspection->show();
     }
     bool start(bool again) {
-        if (saving || !core->start(rs(host), port, again, rs(stamp())))
+        if (locked || saving || !core->start(rs(host), port, again, rs(stamp())))
             return false;
+        restored = false;
+        clearRecovered();
         if (inspection)
             inspection->close();
         notice.clear();
@@ -184,11 +276,12 @@ class Page final : public QWidget {
     }
     void saveRecord() {
         auto state = core->state();
-        if (saving || (state.phase != Phase::Online && state.phase != Phase::Closed))
+        if (locked || reading || (recovered && recovered->document()->isEmpty()) || saving ||
+            (state.phase != Phase::Online && state.phase != Phase::Closed))
             return;
         for (;;) {
             const auto path = logPath(chooseLogFile());
-            if (path.isEmpty() || !sameTarget(state.id, core->state().id))
+            if (locked || reading || path.isEmpty() || !sameTarget(state.id, core->state().id))
                 break;
             if (QFileInfo::exists(path)) {
                 QMessageBox::warning(this, UiText::tr("File already exists"),
@@ -365,6 +458,8 @@ class Page final : public QWidget {
         if (core->screen_changed())
             term->dirty(false);
         if (saveFailed) {
+            if (accounts && !accounts->vault->unlocked())
+                accounts->lock();
             auto warning = new QMessageBox(
                 QMessageBox::Warning, UiText::tr("Saved accounts"),
                 address() + "\n" + UiText::tr("Signed in, but the account could not be saved."),

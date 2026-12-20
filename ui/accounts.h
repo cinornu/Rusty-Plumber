@@ -38,6 +38,8 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         return false;
     }
     void failure(QWidget *parent) {
+        if (!vault->unlocked() && accessChanged)
+            accessChanged();
         QMessageBox::warning(parent, UiText::tr("Saved accounts"),
                              UiText::tr("Could not confirm account changes. Check the saved accounts, "
                                         "other running copies and folder permissions."));
@@ -105,7 +107,8 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         auto question = new QLabel(UiText::tr("Are you sure you want to reset?"));
         question->setObjectName("resetQuestion");
         auto warning =
-            new QLabel(UiText::tr("All saved usernames and passwords will be permanently deleted."));
+            new QLabel(UiText::tr("All saved usernames and passwords will be permanently deleted. "
+                                  "Encrypted terminal output will become unreadable."));
         warning->setWordWrap(true);
         confirmLayout.addWidget(question);
         confirmLayout.addWidget(warning);
@@ -168,9 +171,13 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                     else if (vault->apply_master(std::move(*job))) {
                         if (idle.interval())
                             idle.start();
+                        if (accessChanged)
+                            accessChanged();
                         d.accept();
                         return;
                     } else {
+                        if (!vault->unlocked() && accessChanged)
+                            accessChanged();
                         status.setText(UiText::tr(
                             "Account changes could not be confirmed. Reopen saved accounts to check."));
                     }
@@ -221,6 +228,15 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
 
   public:
     rust::Box<Vault> vault;
+    std::function<void()> accessChanged;
+    bool prepareOutput(QWidget *parent) {
+        if (!unlock(parent))
+            return false;
+        if (vault->enable_output_key())
+            return true;
+        failure(parent);
+        return false;
+    }
     Accounts(const QString &root, int minutes) : vault(new_vault(rs(root))) {
         idle.setObjectName("accountIdle");
         idle.setSingleShot(true);
@@ -252,6 +268,8 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
     void lock() {
         idle.stop();
         vault->lock_accounts();
+        if (accessChanged)
+            accessChanged();
         for (auto widget : QApplication::topLevelWidgets()) {
             if (auto dialog = qobject_cast<QDialog *>(widget);
                 dialog && dialog->property("accountDialog").toBool())

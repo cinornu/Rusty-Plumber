@@ -409,6 +409,13 @@ class Terminal final : public QWidget {
         return gl->ready && !gl->device.isEmpty() ? gl->device : UiText::tr("Checking");
     }
     std::function<void(int)> closedAction;
+    bool recoveredKey(QKeyEvent *e, QPlainTextEdit *view) {
+        if (clipboardAction(*e) == ClipboardAction::Copy) {
+            view->copy();
+            return true;
+        }
+        return closedKey(e);
+    }
     QString diagnostics() const {
         return UiText::tr("Received %1 B · Updates %2 / Paints %3%4")
             .arg(frame.bytes)
@@ -553,14 +560,19 @@ class Terminal final : public QWidget {
         }
         return QWidget::event(e);
     }
-    void keyPressEvent(QKeyEvent *e) override {
+    bool closedKey(QKeyEvent *e) {
         if (phase == Phase::Closed && !e->isAutoRepeat() && closedAction &&
             !(e->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) &&
             (e->key() == Qt::Key_R || e->key() == Qt::Key_S || e->key() == Qt::Key_Return ||
              e->key() == Qt::Key_Enter)) {
             closedAction(e->key());
-            return;
+            return true;
         }
+        return false;
+    }
+    void keyPressEvent(QKeyEvent *e) override {
+        if (closedKey(e))
+            return;
         const auto action = clipboardAction(*e);
         if (action != ClipboardAction::None) {
             e->accept();

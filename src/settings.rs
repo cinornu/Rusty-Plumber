@@ -28,6 +28,7 @@ struct Settings {
     right: i32,
     copy: String,
     paste: String,
+    recover_output: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -53,6 +54,7 @@ impl Default for Settings {
             right: 0,
             copy: "Ctrl+Shift+C".into(),
             paste: "Ctrl+Shift+V".into(),
+            recover_output: false,
         }
     }
 }
@@ -150,6 +152,7 @@ impl Settings {
             || !matches!(self.fps, 30 | 60 | 120)
             || !(6..=48).contains(&self.size)
             || !(0..=3).contains(&self.right)
+            || (self.recover_output && (!self.record_history || self.workspace_mode == 0))
         {
             return Err(io::Error::other("Invalid settings or unsupported version"));
         }
@@ -184,6 +187,10 @@ fn defaults_and_roundtrip() {
     assert_eq!(s.size, 10);
     assert_eq!(s.font, "D2Coding");
     assert_eq!(s.language, "ko");
+    assert!(!s.recover_output);
+    s.recover_output = true;
+    assert!(s.validate().is_err());
+    s.recover_output = false;
     std::fs::write(dir.path().join("settings.toml"), "schema = 1\nsize = 12\n").unwrap();
     let old: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
     assert_eq!(old.size, 12);
@@ -193,10 +200,14 @@ fn defaults_and_roundtrip() {
     assert!(old.welcome_image.is_empty());
     assert!(!old.show_image);
     assert_eq!(old.workspace_mode, 0);
+    assert!(!old.recover_output);
     s.workspace_mode = 4;
     assert!(s.validate().is_err());
     s.workspace_mode = 3;
     s.record_history = false;
+    s.recover_output = true;
+    assert!(s.validate().is_err());
+    s.recover_output = false;
     assert_eq!((old.history_lines, old.archive_mib), (2048, 4));
     assert_eq!(old.memory_warning_mib, 1024);
     s.history_lines = 8193;
@@ -222,6 +233,12 @@ fn defaults_and_roundtrip() {
     s.size = 11;
     s.fps = 120;
     s.complete = true;
+    let data = serde_json::to_string(&s).unwrap();
+    store_settings(path.clone(), data.clone()).unwrap();
+    assert_eq!(load_settings(path.clone()).unwrap(), data);
+    s.record_history = true;
+    s.recover_output = true;
+    assert!(s.validate().is_ok());
     let data = serde_json::to_string(&s).unwrap();
     store_settings(path.clone(), data.clone()).unwrap();
     assert_eq!(load_settings(path).unwrap(), data);

@@ -228,7 +228,7 @@ inline bool gpuRequested(const QJsonObject &cfg) {
 }
 
 inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, const QString &actual,
-                      const QString &device = {}) {
+                      const QString &device = {}, std::function<bool(QWidget *)> prepareOutput = {}) {
     QDialog d(parent);
     bool first = !cfg["complete"].toBool();
     d.setWindowTitle(first ? UiText::tr("Rusty Plumber · First run") : UiText::tr("Settings"));
@@ -364,6 +364,16 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     workspaceMode.setToolTip(UiText::tr(
         "Requires connection history. Stores addresses and layout without passwords or output."));
     general->addRow(UiText::tr("Workspace recovery"), &workspaceMode);
+    QCheckBox recoverOutput(UiText::tr("Encrypt and restore recent terminal output"));
+    recoverOutput.setObjectName("recoverOutput");
+    recoverOutput.setChecked(cfg["recover_output"].toBool());
+    auto updateOutput = [&] {
+        recoverOutput.setEnabled(recordHistory.isChecked() && workspaceMode.currentIndex() != 0);
+    };
+    QObject::connect(&recordHistory, &QCheckBox::toggled, &d, updateOutput);
+    QObject::connect(&workspaceMode, &QComboBox::currentIndexChanged, &d, updateOutput);
+    updateOutput();
+    general->addRow(&recoverOutput);
     QString art = cfg["welcome_art"].toString();
     QString image = cfg["welcome_image"].toString();
     QComboBox content;
@@ -488,6 +498,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["lock_minutes"] = lockMinutes.value();
             next["record_history"] = recordHistory.isChecked();
             next["workspace_mode"] = workspaceMode.currentIndex();
+            next["recover_output"] = recoverOutput.isEnabled() && recoverOutput.isChecked();
             next["welcome_art"] = art;
             next["welcome_image"] = image;
             next["show_image"] = content.currentIndex() == 1;
@@ -496,14 +507,32 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["copy"] = c.toString(QKeySequence::PortableText);
             next["paste"] = v.toString(QKeySequence::PortableText);
         }
-        if (cfg["workspace_mode"].toInt() && cfg["record_history"].toBool(true) &&
-            (!next["workspace_mode"].toInt() || !next["record_history"].toBool(true)) &&
-            QMessageBox::question(
-                &d, UiText::tr("Workspace recovery"),
-                UiText::tr(
-                    "Disabling recovery or connection history deletes both saved layouts. Continue?"),
-                QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-            continue;
+        const bool enable = next["recover_output"].toBool();
+        const bool hadOutput = cfg["recover_output"].toBool();
+        const bool disableLayout =
+            cfg["workspace_mode"].toInt() && cfg["record_history"].toBool(true) &&
+            (!next["workspace_mode"].toInt() || !next["record_history"].toBool(true));
+        if (enable && !hadOutput) {
+            if (QMessageBox::question(
+                    &d, UiText::tr("Workspace recovery"),
+                    UiText::tr("Save encrypted output for all tabs in the workspace? Each tab keeps up "
+                               "to 2,000 rows or 2 MiB. Output may include commands and sensitive data. "
+                               "Saving pauses while locked."),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes ||
+                !prepareOutput || !prepareOutput(&d))
+                continue;
+        } else if (disableLayout || (hadOutput && !enable)) {
+            const auto message =
+                disableLayout
+                    ? UiText::tr(
+                          "Delete saved layouts and any encrypted output? Manually saved logs are kept.")
+                    : UiText::tr("Delete encrypted output and keep the saved layout? Manually saved "
+                                 "logs are kept.");
+            if (QMessageBox::question(&d, UiText::tr("Workspace recovery"), message,
+                                      QMessageBox::Yes | QMessageBox::No,
+                                      QMessageBox::No) != QMessageBox::Yes)
+                continue;
+        }
         next["complete"] = true;
         try {
             store_settings(rs(root), rs(QString::fromUtf8(QJsonDocument(next).toJson())));

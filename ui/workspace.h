@@ -11,12 +11,24 @@ struct Workspace {
     Accounts &accounts;
     quint64 settings = 1;
     QList<Window *> opened{};
-    QTimer periodic{}, changes{};
+    QTimer periodic{}, changes{}, outputs{};
     std::optional<rust::Box<Recovery>> store{};
-    QFutureWatcher<qint64> *pending = nullptr;
+    struct Saved {
+        qint64 time;
+        bool outputFailed;
+    };
+    QFutureWatcher<Saved> *pending = nullptr;
     QByteArray written{};
     qint64 lastSaved = 0;
-    bool paused = false, quitting = false;
+    bool paused = false, quitting = false, finishing = false, accessPending = false;
+    ~Workspace() {
+        if (pending)
+            pending->waitForFinished();
+    }
+    bool outputDue = false, outputFailed = false;
+    bool outputEnabled() const { return enabled() && config["recover_output"].toBool(); }
+    void refreshAccess();
+    void scheduleOutputs();
     int mode() const { return config["workspace_mode"].toInt(); }
     bool enabled() const { return mode() && config["record_history"].toBool(true); }
     void changed() {
@@ -27,7 +39,7 @@ struct Workspace {
     QJsonArray capture() const;
     void restore(const QJsonArray &layout);
     void initialize();
-    void reconfigure(bool wasEnabled);
+    void reconfigure(bool wasEnabled, bool hadOutput = false);
     void report(const QString &message = {});
     void finishWrite();
     bool checkpoint(bool final);

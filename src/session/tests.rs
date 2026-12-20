@@ -273,6 +273,36 @@ fn local_ssh() {
         assert_eq!(core.account(), "demo");
         assert!(!core.input(id, b"stale".to_vec()));
     }
+    {
+        let path = root.path().to_string_lossy().into_owned();
+        let mut store = crate::open_recovery(path.clone()).unwrap();
+        let output_id = "c".repeat(32);
+        let layout = serde_json::json!([{"rect":[0,0,900,600],"maximized":false,"floating":false,"origin":-1,
+            "active":0,"book":0,"outer":[300,600],"left":[200,400],
+            "tabs":[{"host":"127.0.0.1","port":port,"color":"","phase":5,"group":-1,"order":-1,"vertical":false,"weight":0,"output":output_id}]}]);
+        assert!(vault.enable_output_key());
+        store.save_workspace(layout.to_string(), true).unwrap();
+        let mut batch = vault.output_job();
+        batch.collect_output(output_id.clone(), &core);
+        store.save_outputs(batch).unwrap();
+        drop(store);
+        let mut tab = new_core(path);
+        assert!(tab.restore_tab("127.0.0.1".into(), port));
+        let id = tab.state().id;
+        let text = vault
+            .output_job()
+            .read_output(output_id, "127.0.0.1".into(), port)
+            .unwrap();
+        assert_eq!(text, "한글 확인\n");
+        tab.set_restored_output(id, text);
+        assert!(!tab.input(id, b"stale".to_vec()));
+        assert_eq!(tab.search_source().text(), "한글 확인\n");
+        let log = root.path().join("manual.log");
+        assert_eq!(save_and_wait(&tab, &log), "Saved UTF-8");
+        tab.set_restored_output(id, String::new());
+        assert!(tab.search_source().text().trim().is_empty());
+        assert_eq!(std::fs::read_to_string(log).unwrap(), "한글 확인\n");
+    }
     let id = begin(&mut core, true);
     reach(&core, Phase::Login);
     assert!(core.login_key(id, "other".into(), body.to_string(), false, String::new()));

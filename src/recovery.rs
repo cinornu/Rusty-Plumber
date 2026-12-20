@@ -1,12 +1,24 @@
+use crate::{
+    ffi::Token,
+    session::{Core, Link},
+    terminal::RECOVERY_BYTES,
+    vault::Key,
+};
+use aes_gcm::{
+    Aes256Gcm, KeyInit,
+    aead::{Aead, Payload},
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Weak},
     time::{SystemTime, UNIX_EPOCH},
 };
+use zeroize::{Zeroize, Zeroizing};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +31,8 @@ struct Tab {
     order: i32,
     vertical: bool,
     weight: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    output: String,
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -54,6 +68,7 @@ pub struct Recovery {
     last: Option<FileData>,
     fallback: bool,
     damaged: bool,
+    revisions: HashMap<String, (Token, u64)>,
 }
 
 fn invalid() -> io::Error {
@@ -67,6 +82,7 @@ impl Snapshot {
         {
             return Err(invalid());
         }
+        let mut ids = HashSet::new();
         for w in &self.windows {
             let n = w.tabs.len() as i32;
             if !(0..n.max(1)).contains(&w.active)
@@ -82,6 +98,7 @@ impl Snapshot {
             }
             for t in &w.tabs {
                 if !crate::trust::valid_target(&t.host, t.port)
+                    || !t.output.is_empty() && (!valid_id(&t.output) || !ids.insert(&t.output))
                     || t.phase > 5
                     || !(-1..n).contains(&t.group)
                     || !(-1..n).contains(&t.order)
@@ -97,10 +114,12 @@ impl Snapshot {
         }
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
     }
-    fn targets(&self) -> HashMap<(&str, u16), usize> {
+    fn targets(&self) -> HashMap<(&str, u16, &str), usize> {
         let mut result = HashMap::new();
         for t in self.windows.iter().flat_map(|w| &w.tabs) {
-            *result.entry((t.host.as_str(), t.port)).or_default() += 1;
+            *result
+                .entry((t.host.as_str(), t.port, t.output.as_str()))
+                .or_default() += 1;
         }
         result
     }
@@ -132,8 +151,7 @@ fn write(dir: &Path, name: &str, data: &FileData) -> io::Result<()> {
     if read(tmp.path())?.is_none_or(|v| v.sha256 != data.sha256) {
         return Err(invalid());
     }
-    tmp.persist(dir.join(name))?;
-    Ok(())
+    crate::storage::publish(tmp, &dir.join(name), false)
 }
 
 pub fn open_recovery(root: String) -> io::Result<Box<Recovery>> {
@@ -163,6 +181,7 @@ pub fn open_recovery(root: String) -> io::Result<Box<Recovery>> {
         last: current.or(previous),
         fallback,
         damaged,
+        revisions: HashMap::new(),
     }))
 }
 impl Recovery {
@@ -182,6 +201,7 @@ impl Recovery {
                 _ => {}
             }
         }
+        self.clear_outputs()?;
         self.last = None;
         self.damaged = false;
         self.fallback = false;
@@ -226,10 +246,182 @@ impl Recovery {
             )?;
         }
         write(&self.dir, "current.json", &next)?;
+        let keep = next
+            .snapshot
+            .windows
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .map(|t| t.output.as_str())
+            .filter(|id| !id.is_empty())
+            .collect();
+        self.prune_outputs(&keep)?;
         self.last = Some(next);
         self.fallback = false;
         self.damaged = false;
         Ok(saved)
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn binding(id: &str, host: &str, port: u16) -> io::Result<Vec<u8>> {
+    if !valid_id(id) || !crate::trust::valid_target(host, port) {
+        return Err(invalid());
+    }
+    Ok(serde_json::to_vec(&(
+        "RustyPlumber/output/1",
+        id,
+        host,
+        port,
+    ))?)
+}
+
+pub struct OutputJob {
+    dir: PathBuf,
+    key: Weak<Key>,
+    sources: HashMap<String, (Token, Arc<Link>, String, u16)>,
+}
+impl OutputJob {
+    pub(crate) fn new(root: &Path, key: Weak<Key>) -> Box<Self> {
+        Box::new(Self {
+            dir: root.join("data/recovery"),
+            key,
+            sources: HashMap::new(),
+        })
+    }
+    pub fn collect_output(&mut self, id: String, core: &Core) {
+        let state = core.state();
+        if let Some((host, port)) = core.endpoint()
+            && state.reached_shell
+            && valid_id(&id)
+        {
+            self.sources
+                .insert(id, (state.id, core.link.clone(), host.clone(), *port));
+        }
+    }
+    fn cipher(&self) -> io::Result<Aes256Gcm> {
+        let key = self.key.upgrade().ok_or(io::ErrorKind::PermissionDenied)?;
+        Aes256Gcm::new_from_slice(key.as_slice()).map_err(|_| invalid())
+    }
+    pub fn read_output(&self, id: String, host: String, port: u16) -> io::Result<String> {
+        let aad = binding(&id, &host, port)?;
+        let cipher = self.cipher()?;
+        let path = self.dir.join(format!("{id}.rpo"));
+        let meta = match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()),
+            other => other?,
+        };
+        if !meta.is_file() {
+            return Err(invalid());
+        }
+        let mut data = Vec::new();
+        File::open(path)?
+            .take((RECOVERY_BYTES + 29) as u64)
+            .read_to_end(&mut data)?;
+        if !(28..=RECOVERY_BYTES + 28).contains(&data.len()) {
+            return Err(invalid());
+        }
+        let nonce: [u8; 12] = data[..12].try_into().unwrap();
+        let mut plain = cipher
+            .decrypt(
+                &nonce.into(),
+                Payload {
+                    msg: &data[12..],
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| invalid())?;
+        if self.key.strong_count() == 0 {
+            plain.zeroize();
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        String::from_utf8(plain).map_err(|e| {
+            let mut bytes = e.into_bytes();
+            bytes.zeroize();
+            invalid()
+        })
+    }
+}
+
+impl Recovery {
+    fn prune_outputs(&mut self, keep: &HashSet<&str>) -> io::Result<()> {
+        self.revisions.retain(|id, _| keep.contains(id.as_str()));
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".rpo"))
+                && valid_id(id)
+                && !keep.contains(id)
+            {
+                crate::storage::remove(&entry.path())?;
+            }
+        }
+        Ok(())
+    }
+    pub fn clear_outputs(&mut self) -> io::Result<()> {
+        self.prune_outputs(&HashSet::new())
+    }
+    pub fn save_outputs(&mut self, job: Box<OutputJob>) -> io::Result<()> {
+        if self.dir != job.dir {
+            return Err(invalid());
+        }
+        let Some(data) = &self.last else {
+            return Err(invalid());
+        };
+        let mut result = Ok(());
+        for tab in data.snapshot.windows.iter().flat_map(|w| &w.tabs) {
+            let id = &tab.output;
+            let Some((token, link, host, port)) = job.sources.get(id) else {
+                continue;
+            };
+            if host != &tab.host || *port != tab.port {
+                return Err(invalid());
+            }
+            let (revision, text) = {
+                let screen = link.screen.lock().unwrap();
+                let revision = (*token, screen.received());
+                if revision.1 == 0 || self.revisions.get(id) == Some(&revision) {
+                    continue;
+                }
+                (revision, Zeroizing::new(screen.recent_output()))
+            };
+            let save = || -> io::Result<()> {
+                let aad = binding(id, host, *port)?;
+                let mut nonce = [0u8; 12];
+                getrandom::fill(&mut nonce).map_err(|_| invalid())?;
+                let encrypted = job
+                    .cipher()?
+                    .encrypt(
+                        &nonce.into(),
+                        Payload {
+                            msg: text.as_bytes(),
+                            aad: &aad,
+                        },
+                    )
+                    .map_err(|_| invalid())?;
+                let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
+                tmp.write_all(&nonce)?;
+                tmp.write_all(&encrypted)?;
+                if job.key.strong_count() == 0 {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                crate::storage::publish(tmp, &self.dir.join(format!("{id}.rpo")), false)
+            };
+            match save() {
+                Ok(()) => {
+                    self.revisions.insert(id.clone(), revision);
+                }
+                Err(err) => {
+                    result = Err(err);
+                }
+            }
+        }
+        result
     }
 }
 
@@ -240,6 +432,100 @@ mod tests {
         serde_json::json!([{"rect":[0,0,900,600],"maximized":false,"floating":false,"origin":-1,
             "active":0,"book":0,"outer":[300,600],"left":[200,400],
             "tabs":[{"host":host,"port":22,"color":"","phase":4,"group":-1,"order":-1,"vertical":false,"weight":0}]}]).to_string()
+    }
+    #[test]
+    fn encrypted_output_is_bound_to_one_tab_and_unlock() {
+        use crate::{ffi::Phase, session::new_core, vault::new_vault};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut vault = new_vault(root.clone());
+        let mut init = vault
+            .prepare_master(String::new(), "test phrase".into())
+            .unwrap();
+        assert!(init.derive_master() && vault.apply_master(init) && vault.enable_output_key());
+        let mut store = open_recovery(root.clone()).unwrap();
+        let id = "a".repeat(32);
+        let other = "b".repeat(32);
+        let host = "demo.example";
+        let mut data: serde_json::Value = serde_json::from_str(&layout(host)).unwrap();
+        let tabs = data[0]["tabs"].as_array_mut().unwrap();
+        tabs[0]["output"] = "../bad".into();
+        assert!(store.save_workspace(data.to_string(), false).is_err());
+        data[0]["tabs"][0]["output"] = id.clone().into();
+        let mut extra = data[0]["tabs"][0].clone();
+        data[0]["tabs"].as_array_mut().unwrap().push(extra.clone());
+        assert!(store.save_workspace(data.to_string(), false).is_err());
+        extra["output"] = other.clone().into();
+        data[0]["tabs"][1] = extra;
+        store.save_workspace(data.to_string(), false).unwrap();
+        let make = |msg: &str| {
+            let mut c = new_core(root.clone());
+            assert!(c.restore_tab(host.into(), 22));
+            let mut idle = new_core(root.clone());
+            std::mem::swap(&mut c.link, &mut idle.link);
+            assert!(c.link.publish(Phase::Online, String::new(), None));
+            c.link.feed(msg.as_bytes());
+            c
+        };
+        let first = make("private 한글");
+        let second = make("second");
+        let take = || {
+            let mut job = vault.output_job();
+            job.collect_output(id.clone(), &first);
+            job.collect_output(other.clone(), &second);
+            job
+        };
+        store.save_outputs(take()).unwrap();
+        let path = store.dir.join(format!("{id}.rpo"));
+        let duplicate = store.dir.join(format!("{other}.rpo"));
+        let bytes = fs::read(&path).unwrap();
+        assert!(!bytes.windows(7).any(|v| v == b"private"));
+        assert!(!store.read_workspace().unwrap().contains("private"));
+        store.save_outputs(take()).unwrap();
+        assert_eq!(bytes, fs::read(&path).unwrap());
+        let read = vault.output_job();
+        assert_eq!(
+            read.read_output(id.clone(), host.into(), 22).unwrap(),
+            "private 한글\n"
+        );
+        assert!(read.read_output(id.clone(), host.into(), 2222).is_err());
+        fs::write(&duplicate, &bytes).unwrap();
+        assert!(read.read_output(other.clone(), host.into(), 22).is_err());
+        first.link.feed(b"late");
+        let late = take();
+        vault.lock_accounts();
+        assert!(store.save_outputs(late).is_err());
+        assert_eq!(bytes, fs::read(&path).unwrap());
+        assert_eq!(
+            read.read_output(id.clone(), host.into(), 22)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        data[0]["tabs"].as_array_mut().unwrap().pop();
+        store.save_workspace(data.to_string(), true).unwrap();
+        assert!(path.is_file() && !duplicate.exists());
+        drop(store);
+        let mut store = open_recovery(root).unwrap();
+        let mut unlock = vault
+            .prepare_master("test phrase".into(), String::new())
+            .unwrap();
+        assert!(unlock.derive_master() && vault.apply_master(unlock));
+        assert_eq!(
+            read.read_output(id.clone(), host.into(), 22)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let reader = vault.output_job();
+        assert_eq!(
+            reader.read_output(id.clone(), host.into(), 22).unwrap(),
+            "private 한글\n"
+        );
+        fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(reader.read_output(id, host.into(), 22).is_err());
+        store.clear_workspace().unwrap();
+        assert!(!path.exists());
     }
     #[test]
     fn snapshots_check_integrity_and_never_revive_removed_targets() {

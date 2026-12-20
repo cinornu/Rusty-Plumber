@@ -18,7 +18,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 const FORMAT: &[u8] = b"RPV1:argon2id-v19:65536:3:4:aes256gcm\0";
 const LIMIT: usize = 16 * 1024 * 1024;
-type Key = Zeroizing<[u8; 32]>;
+pub(crate) type Key = Zeroizing<[u8; 32]>;
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Account {
@@ -86,6 +86,7 @@ struct Opened {
     salt: [u8; 16],
     key: Key,
     accounts: Vec<Account>,
+    output_key: Option<Arc<Key>>,
 }
 impl Opened {
     fn read(path: &Path, guard: Arc<File>, password: &str) -> Option<Self> {
@@ -114,17 +115,30 @@ impl Opened {
                 )
                 .ok()?,
         );
-        let accounts = serde_json::from_slice(&plain).ok()?;
+        let (output_key, data) = if let Some(rest) = plain.strip_prefix(b"RPO1:") {
+            let (secret, data) = rest.split_at_checked(32)?;
+            (Some(Arc::new(Key::new(secret.try_into().ok()?))), data)
+        } else {
+            (None, plain.as_slice())
+        };
+        let accounts = serde_json::from_slice(data).ok()?;
         Some(Self {
             guard,
             salt,
             key,
             accounts,
+            output_key,
         })
     }
     fn write(&self, path: &Path, accounts: &[Account], create: bool) -> Option<()> {
         let nonce: [u8; 12] = random()?;
-        let plain = Zeroizing::new(serde_json::to_vec(accounts).ok()?);
+        let encoded = Zeroizing::new(serde_json::to_vec(accounts).ok()?);
+        let mut plain = Zeroizing::new(Vec::with_capacity(encoded.len() + 37));
+        if let Some(secret) = &self.output_key {
+            plain.extend_from_slice(b"RPO1:");
+            plain.extend_from_slice(secret.as_slice());
+        }
+        plain.extend_from_slice(&encoded);
         let cipher = Aes256Gcm::new_from_slice(self.key.as_ref()).ok()?;
         let encrypted = cipher
             .encrypt(
@@ -166,14 +180,14 @@ impl MasterJob {
         self.opened.is_some()
     }
     fn run(&self) -> Option<Opened> {
-        let accounts = if !self.current.is_empty() {
+        let (accounts, output_key) = if !self.current.is_empty() {
             let old = Opened::read(&self.path, self.guard.clone(), &self.current)?;
             if self.next.is_empty() {
                 return Some(old);
             }
-            old.accounts
+            (old.accounts, old.output_key)
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
         let salt = random()?;
         Some(Opened {
@@ -181,6 +195,7 @@ impl MasterJob {
             salt,
             key: derive(&self.next, &salt)?,
             accounts,
+            output_key,
         })
     }
 }
@@ -209,6 +224,34 @@ impl Vault {
     }
     pub fn unlocked(&self) -> bool {
         self.opened.is_some()
+    }
+    pub fn enable_output_key(&mut self) -> bool {
+        let Some(opened) = self.opened.as_mut() else {
+            return false;
+        };
+        if opened.output_key.is_none() {
+            let Some(mut key) = random() else {
+                return false;
+            };
+            let secret = Key::new(key);
+            key.zeroize();
+            opened.output_key = Some(Arc::new(secret));
+            if opened.write(&self.path, &opened.accounts, false).is_none() {
+                self.lock_accounts();
+                return false;
+            }
+        }
+        true
+    }
+    pub fn output_job(&self) -> Box<crate::recovery::OutputJob> {
+        crate::recovery::OutputJob::new(self.path.parent().unwrap(), self.output_key())
+    }
+    fn output_key(&self) -> std::sync::Weak<Key> {
+        self.opened
+            .as_ref()
+            .and_then(|v| v.output_key.as_ref())
+            .map(Arc::downgrade)
+            .unwrap_or_default()
     }
     pub fn lock_accounts(&mut self) {
         self.opened = None;
@@ -518,14 +561,22 @@ mod tests {
             );
         }
         assert!(!v.edit_account(1, "changed".into(), "".into(), true));
+        assert!(v.enable_output_key());
+        let access = v.output_key();
+        let saved_key = access.upgrade().unwrap().as_ref().clone();
         assert!(v.edit_account(1, "changed".into(), "fake-new".into(), false));
         assert_ne!(fs::read(&v.path).unwrap(), ciphertext);
         assert!(!master(&mut v, "wrong", "synthetic second"));
         assert!(master(&mut v, "synthetic phrase", "synthetic second"));
         v.lock_accounts();
+        assert!(access.upgrade().is_none() && !v.enable_output_key());
         assert!(v.profiles().is_empty() && !v.delete_account(1));
         assert!(!master(&mut other, "synthetic phrase", ""));
         assert!(master(&mut other, "synthetic second", ""));
+        assert_eq!(
+            other.output_key().upgrade().unwrap().as_slice(),
+            saved_key.as_slice()
+        );
         let a = &other.opened.as_ref().unwrap().accounts[0];
         assert!(a.user == "changed" && a.password == "fake-new" && !a.automatic);
         assert!(other.delete_account(a.id));

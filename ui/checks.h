@@ -589,6 +589,17 @@ inline bool Window::check() {
         auto lockMinutes = d->findChild<QSpinBox *>("lockMinutes");
         auto lines = d->findChild<QSpinBox *>("historyLines");
         auto memory = d->findChild<QSpinBox *>("memoryWarningMiB");
+        auto recover = d->findChild<QCheckBox *>("recoverOutput");
+        auto workspace = d->findChild<QComboBox *>("workspaceMode");
+        if (!recover || recover->isChecked() || recover->isEnabled() || !workspace) {
+            d->reject();
+            return;
+        }
+        workspace->setCurrentIndex(3);
+        if (!recover->isEnabled()) {
+            d->reject();
+            return;
+        }
         auto archive = d->findChild<QSpinBox *>("archiveMiB");
         tabs->setCurrentIndex(3);
         if (editor)
@@ -1092,8 +1103,12 @@ inline bool Window::check() {
         !second->term->inputTarget || first->term->inputTarget ||
         preview.result() != QDialog::Rejected || !status->toolTip().startsWith(second->address()) ||
         ui.files->currentWidget() != second->files || !first->files->transferring ||
-        !ui.tabs->tabText(0).endsWith(" ↕") || group->sizes() != ratio)
+        !ui.tabs->tabText(0).endsWith(" ↕") || group->sizes() != ratio) {
+        qWarning() << "Split selection, active window, focus, input, preview, sizes:"
+                   << (current() == second) << isActiveWindow() << second->term->hasFocus()
+                   << second->term->inputTarget << preview.result() << group->sizes() << ratio;
         return uiCheckFailed(__LINE__);
+    }
     first->heading->setFocus();
     if (current() != first || !first->term->hasFocus() || ui.files->currentWidget() != first->files ||
         first->files->findChild<QLineEdit *>("remotePath")->text() != "/demo/a")
@@ -1733,6 +1748,138 @@ inline bool Window::check() {
                 QFile::exists(session.root + "/data/recovery/current.json") ||
                 QFile::exists(session.root + "/data/recovery/previous.json"))
                 return uiCheckFailed(__LINE__);
+        }
+        if (qEnvironmentVariable("QT_SCALE_FACTOR", "1") == "1") {
+            Accounts access(sandbox.path(), 0);
+            auto apply = [&](bool create) {
+                auto job = access.vault->prepare_master(rs(create ? "" : "synthetic phrase"),
+                                                        rs(create ? "synthetic phrase" : ""));
+                return job->derive_master() && access.vault->apply_master(std::move(job));
+            };
+            if (!apply(true) || !access.vault->enable_output_key())
+                return uiCheckFailed(__LINE__);
+            auto opt = cfg;
+            opt["recover_output"] = true;
+            {
+                Workspace session{sandbox.path(), opt, open_book(rs(sandbox.path())), desk.languages,
+                                  access};
+                Window main(session);
+                main.show();
+                auto a = new Page(session.root, "same.example", 22, opt);
+                auto b = new Page(session.root, "same.example", 22, opt);
+                main.adopt(a);
+                main.adopt(b);
+                main.splitPage(b, a, Qt::Horizontal);
+                main.adopt(new Page(session.root, "float.example", 22, opt));
+                auto extra = main.detach(2, position);
+                main.focusPage(b);
+                session.initialize();
+                session.finishWrite();
+                if (!session.outputs.isActive() || session.outputs.interval() != 60000 ||
+                    a->outputId == b->outputId || !session.written.contains(a->outputId.toLatin1()))
+                    return uiCheckFailed(__LINE__);
+                dialogs.inspect = yes;
+                if (!main.close() || extra->isVisible())
+                    return uiCheckFailed(__LINE__);
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+            }
+            access.lock();
+            Workspace session{sandbox.path(), opt, open_book(rs(sandbox.path())), desk.languages,
+                              access};
+            Window main(session);
+            access.accessChanged = [&] { session.refreshAccess(); };
+            session.initialize();
+            session.finishWrite();
+            auto bar = main.ui.tabs;
+            if (session.opened.size() != 2 || !session.written.contains("float.example") ||
+                session.capture().size() != 2 || !main.onLockedGroup() || main.current() ||
+                bar->tabText(bar->currentIndex()) != "잠긴 탭 (3)" || bar->isTabVisible(0) ||
+                bar->isTabVisible(1) || session.opened.last()->isVisible() ||
+                !main.lockedView->isVisible() || !main.recoveryStatus->text().contains("저장 보류"))
+                return uiCheckFailed(__LINE__);
+            auto unlockDialog = [](QDialog *d) {
+                if (auto input = d->findChild<QLineEdit *>("currentMaster")) {
+                    input->setText("synthetic phrase");
+                    d->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->click();
+                } else
+                    d->reject();
+            };
+            dialogs.inspect = unlockDialog;
+            main.activateWindow();
+            qApp->processEvents();
+            main.lockedView->findChild<QPushButton *>("unlockRestored")->click();
+            qApp->processEvents();
+            settleActivation(main);
+            if (!access.vault->unlocked() || !main.current() || main.current() != main.pages[1] ||
+                !session.opened.last()->isVisible() || bar->count() != 2 || !main.pages[0]->recovered ||
+                !main.pages[0]->recovered->isReadOnly() || !main.current()->recovered ||
+                main.current()->term->isVisible() || main.focusWidget() != main.current()->recovered ||
+                !main.current()->recovered->hasFocus())
+                return uiCheckFailed(__LINE__);
+            auto extra = session.opened.last();
+            auto floatLive = new Page(session.root, "float-live.example", 22, opt);
+            extra->adopt(floatLive);
+            extra->focusPage(extra->pages[0]);
+            access.lock();
+            qApp->processEvents();
+            if (extra->hiddenForLock || !extra->isVisible() || extra->current() != floatLive ||
+                extra->ui.tabs->isTabVisible(0) || !extra->ui.tabs->isTabVisible(1) ||
+                bar->tabText(bar->currentIndex()) != "잠긴 탭 (3)")
+                return uiCheckFailed(__LINE__);
+            extra->closeTab(extra->pages.indexOf(floatLive), true);
+            if (!extra->hiddenForLock || extra->isVisible() ||
+                bar->tabText(bar->currentIndex()) != "잠긴 탭 (3)")
+                return uiCheckFailed(__LINE__);
+            dialogs.inspect = unlockDialog;
+            main.lockedView->findChild<QPushButton *>("unlockRestored")->click();
+            if (!access.vault->unlocked() || main.current() != main.pages[1] || !extra->isVisible())
+                return uiCheckFailed(__LINE__);
+            auto live = new Page(session.root, "active.example", 22, opt);
+            main.adopt(live);
+            access.lock();
+            qApp->processEvents();
+            if (main.current() != live || !live->isVisible() || bar->tabText(3) != "잠긴 탭 (3)" ||
+                main.pages[0]->recovered || main.pages[1]->recovered ||
+                !session.opened.last()->hiddenForLock || main.pages[0]->start(true))
+                return uiCheckFailed(__LINE__);
+            session.config["recover_output"] = false;
+            session.reconfigure(true, true);
+            if (bar->count() != 3 || main.current() != live || !bar->isTabVisible(0) ||
+                session.outputs.isActive() || !session.opened.last()->isVisible())
+                return uiCheckFailed(__LINE__);
+            if (!access.vault->reset_accounts())
+                return uiCheckFailed(__LINE__);
+            session.config["recover_output"] = true;
+            session.reconfigure(true, false);
+            if (!apply(true))
+                return uiCheckFailed(__LINE__);
+            try {
+                auto missingKey = access.vault->output_job();
+                missingKey->read_output(rs(QStringLiteral("0").repeated(32)), rs("demo.example"), 22);
+                return uiCheckFailed(__LINE__);
+            } catch (const std::exception &) {
+            }
+            session.refreshAccess();
+            if (!access.vault->unlocked())
+                return uiCheckFailed(__LINE__);
+            try {
+                auto probe = access.vault->output_job();
+                if (!qs(probe->read_output(rs(QStringLiteral("0").repeated(32)), rs("demo.example"), 22))
+                         .isEmpty())
+                    return uiCheckFailed(__LINE__);
+            } catch (const std::exception &) {
+                return uiCheckFailed(__LINE__);
+            }
+            session.outputDue = true;
+            session.checkpoint(false);
+            session.finishWrite();
+            if (session.outputFailed)
+                return uiCheckFailed(__LINE__);
+            access.accessChanged = {};
+            session.config["workspace_mode"] = 0;
+            session.reconfigure(true);
+            delete session.opened.last();
+            std::puts("PASS grouped locked tabs, split and detached restoration, live tab isolation");
         }
         if (!QGuiApplication::primaryScreen()->availableGeometry().contains(
                 visibleRect({90000, 90000, 800, 600})))

@@ -276,6 +276,14 @@
         <translation>접속하면 홈 디렉터리가 표시됩니다.</translation>
     </message>
     <message>
+        <source>Unlock restored tabs</source>
+        <translation>복원 탭 잠금 해제</translation>
+    </message>
+    <message>
+        <source>The master password was reset. Turn off output recovery to reopen the layout without output.</source>
+        <translation>마스터 비밀번호가 초기화되었습니다. 최근 출력 복구를 끄면 출력 없이 배치를 열 수 있습니다.</translation>
+    </message>
+    <message>
         <source>Help</source>
         <translation>도움말</translation>
     </message>
@@ -502,8 +510,8 @@
         <translation>정말로 초기화하시겠습니까?</translation>
     </message>
     <message>
-        <source>All saved usernames and passwords will be permanently deleted.</source>
-        <translation>저장된 모든 계정명과 비밀번호가 영구 삭제됩니다.</translation>
+        <source>All saved usernames and passwords will be permanently deleted. Encrypted terminal output will become unreadable.</source>
+        <translation>저장한 모든 계정과 비밀번호가 영구 삭제되며 암호화한 터미널 출력도 읽을 수 없게 됩니다.</translation>
     </message>
     <message>
         <source>Fill in all fields and confirm the same password.</source>
@@ -596,6 +604,18 @@
     <message>
         <source>Connecting</source>
         <translation>연결 중</translation>
+    </message>
+    <message>
+        <source>Reading encrypted output…</source>
+        <translation>암호화된 출력을 읽는 중…</translation>
+    </message>
+    <message>
+        <source>Unable to decrypt the saved output. Check the master password and recovery files.</source>
+        <translation>저장된 출력을 복호화할 수 없습니다. 마스터 비밀번호와 복구 파일을 확인하세요.</translation>
+    </message>
+    <message>
+        <source>No recent output was saved for this tab.</source>
+        <translation>이 탭에 저장된 최근 출력이 없습니다.</translation>
     </message>
     <message>
         <source>Verify key</source>
@@ -866,6 +886,18 @@
         <translation>접속 기록 저장을 켜야 합니다. 주소와 배치만 저장하며 비밀번호와 출력은 제외합니다.</translation>
     </message>
     <message>
+        <source>Save encrypted output for all tabs in the workspace? Each tab keeps up to 2,000 rows or 2 MiB. Output may include commands and sensitive data. Saving pauses while locked.</source>
+        <translation>작업 공간의 모든 탭에서 최근 출력을 암호화해 저장할까요? 탭마다 최근 2,000행과 2 MiB 중 먼저 도달하는 범위까지 보관합니다. 명령과 민감 정보가 포함될 수 있습니다. 잠긴 동안에는 저장을 중지합니다.</translation>
+    </message>
+    <message>
+        <source>Delete saved layouts and any encrypted output? Manually saved logs are kept.</source>
+        <translation>저장한 배치와 암호화된 출력을 삭제할까요? 직접 저장한 로그는 유지합니다.</translation>
+    </message>
+    <message>
+        <source>Delete encrypted output and keep the saved layout? Manually saved logs are kept.</source>
+        <translation>암호화된 출력만 삭제하고 배치는 유지할까요? 직접 저장한 로그는 유지합니다.</translation>
+    </message>
+    <message>
         <source>Workspace recovery</source>
         <translation>작업 공간 복구</translation>
     </message>
@@ -932,10 +964,6 @@
     <message>
         <source>Older output may be discarded in open sessions. Continue?</source>
         <translation>열려 있는 세션의 오래된 출력이 지워질 수 있습니다. 계속할까요?</translation>
-    </message>
-    <message>
-        <source>Disabling recovery or connection history deletes both saved layouts. Continue?</source>
-        <translation>작업 공간 복구 또는 접속 기록 저장을 끄면 저장된 배치 두 개가 모두 삭제됩니다. 계속할까요?</translation>
     </message>
     <message>
         <source>Cannot save settings</source>
@@ -1450,6 +1478,18 @@ Received: %2</source>
         <translation>SHA-256 지문</translation>
     </message>
     <message>
+        <source>Locked tabs (%1)</source>
+        <translation>잠긴 탭 (%1)</translation>
+    </message>
+    <message>
+        <source>Locked · Output saving paused</source>
+        <translation>잠김 · 출력 저장 보류</translation>
+    </message>
+    <message>
+        <source>Recent output could not be saved.</source>
+        <translation>최근 출력을 저장하지 못했습니다.</translation>
+    </message>
+    <message>
         <source>Workspace saved %1</source>
         <translation>작업 공간 저장 %1</translation>
     </message>
@@ -1570,6 +1610,10 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>Record only successfully connected servers</source>
         <translation>접속에 성공한 서버만 기록</translation>
+    </message>
+    <message>
+        <source>Encrypt and restore recent terminal output</source>
+        <translation>최근 터미널 출력 암호화 및 복구</translation>
     </message>
     <message>
         <source>Image</source>

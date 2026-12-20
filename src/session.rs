@@ -214,6 +214,9 @@ impl Core {
             .dirty
             .swap(false, std::sync::atomic::Ordering::AcqRel)
     }
+    pub(crate) fn endpoint(&self) -> Option<&(String, u16)> {
+        self.endpoint.as_ref()
+    }
     pub fn state(&self) -> State {
         self.link.status.lock().unwrap().state.clone()
     }
@@ -234,6 +237,16 @@ impl Core {
     }
     pub fn account(&self) -> String {
         self.link.status.lock().unwrap().account.to_string()
+    }
+    pub fn set_restored_output(&self, id: Token, text: String) {
+        let state = self.state();
+        if state.id == id
+            && id.attempt == 0
+            && state.phase == Phase::Closed
+            && text.len() <= crate::terminal::RECOVERY_BYTES
+        {
+            self.link.screen.lock().unwrap().set_restored(text);
+        }
     }
     pub fn restore_tab(&mut self, host: String, port: u16) -> bool {
         if self.state().phase != Phase::Idle || !crate::trust::valid_target(&host, port) {

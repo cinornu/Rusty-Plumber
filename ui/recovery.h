@@ -44,7 +44,8 @@ inline bool Workspace::confirmMemory(QWidget *parent, QSize area, const QJsonArr
 inline QJsonArray Workspace::capture() const {
     QList<Window *> included;
     for (auto w : opened)
-        if (!w->floating || (w->current() && w->current()->recoverable))
+        if (!w->floating || std::any_of(w->pages.cbegin(), w->pages.cend(),
+                                        [](Page *p) { return p->recoverable; }))
             included.append(w);
     QJsonArray layout;
     auto sizes = [](QSplitter *split) {
@@ -59,7 +60,7 @@ inline QJsonArray Workspace::capture() const {
         for (auto p : w->pages) {
             if (!p->recoverable)
                 continue;
-            if (p == w->current())
+            if (p == w->current() || (!w->current() && p == w->beforeLock))
                 active = int(tabs.size());
             auto split = p->group();
             if (split && !groups.contains(split))
@@ -69,13 +70,18 @@ inline QJsonArray Workspace::capture() const {
             for (int k = 0; k < position; ++k)
                 if (static_cast<Page *>(split->widget(k))->recoverable)
                     ++order;
+            const auto weights = split && split->property("lockedSizes").isValid()
+                                     ? split->property("lockedSizes").value<QList<int>>()
+                                 : split ? split->sizes()
+                                         : QList<int>();
             tabs.append(QJsonObject{{"host", p->host},
+                                    {"output", outputEnabled() ? p->outputId : QString()},
                                     {"port", p->port},
                                     {"phase", int(p->term->phase)},
                                     {"color", p->tabColor.isValid() ? p->tabColor.name() : QString()},
                                     {"group", groups.value(split, -1)},
                                     {"order", order},
-                                    {"weight", split ? split->sizes().value(position) : 0},
+                                    {"weight", weights.value(position)},
                                     {"vertical", split && split->orientation() == Qt::Vertical}});
         }
         layout.append(QJsonObject{{"rect", QJsonArray{rect.x(), rect.y(), rect.width(), rect.height()}},
@@ -119,6 +125,11 @@ inline void Workspace::restore(const QJsonArray &layout) {
             auto tab = tabs.at(j).toObject();
             auto p = new Page(root, tab["host"].toString(), tab["port"].toInt(), config);
             p->core->restore_tab(rs(p->host), p->port);
+            if (outputEnabled() && !tab["output"].toString().isEmpty()) {
+                p->outputId = tab["output"].toString();
+                p->restored = true;
+                p->restoreOwner = &accounts;
+            }
             p->tabColor = QColor(tab["color"].toString());
             w->adopt(p);
             if (tab["group"].toInt() >= 0)
@@ -150,13 +161,147 @@ inline void Workspace::restore(const QJsonArray &layout) {
         w->setFloating(data["floating"].toBool());
         if (data["maximized"].toBool())
             w->setWindowState(Qt::WindowMaximized);
-        w->show();
         w->selectPage();
     }
+    if (outputEnabled())
+        refreshAccess();
+    for (auto w : opened)
+        if (!w->hiddenForLock)
+            w->show();
+}
+
+inline void Workspace::refreshAccess() {
+    if (opened.isEmpty() || quitting)
+        return;
+    if (finishing) {
+        accessPending = true;
+        return;
+    }
+    const bool enabledNow = outputEnabled();
+    bool lock = enabledNow && !accounts.vault->unlocked();
+    if (enabledNow && !lock && !accounts.vault->enable_output_key())
+        lock = true;
+    Window *anchor = opened.first();
+    int count = 0;
+    for (auto w : opened) {
+        if (anchor->floating && !w->floating)
+            anchor = w;
+        for (auto p : w->pages)
+            if (p->restored && lock)
+                ++count;
+    }
+    for (auto w : opened) {
+        auto tabs = w->ui.tabs;
+        QSignalBlocker block(tabs);
+        auto active = w->current();
+        const bool grouped = w->onLockedGroup();
+        const int n = w->pages.size();
+        if (tabs->count() > n)
+            tabs->removeTab(n);
+        if (count && w == anchor) {
+            const auto group = tabs->addTab(UiText::tr("Locked tabs (%1)").arg(count));
+            for (auto side : {QTabBar::LeftSide, QTabBar::RightSide})
+                tabs->setTabButton(group, side, nullptr);
+            tabs->setTabData(group, QStringLiteral("locked"));
+        }
+        for (int i = 0; i < n; ++i) {
+            auto p = w->pages[i];
+            if (!p->restored)
+                continue;
+            if (lock || !enabledNow) {
+                p->clearRecovered();
+                if (p->inspection)
+                    p->inspection->close();
+            }
+            if (!enabledNow)
+                p->restored = false;
+            p->locked = lock;
+            if (lock) {
+                if (active == p)
+                    w->beforeLock = p;
+                if (auto group = p->group(); group && !group->property("lockedSizes").isValid())
+                    group->setProperty("lockedSizes", QVariant::fromValue(group->sizes()));
+                p->hide();
+                tabs->setTabText(i, {});
+            } else if (p->group()) {
+                p->show();
+            }
+            tabs->setTabVisible(i, !lock);
+        }
+        if (!lock) {
+            for (auto p : w->pages)
+                if (auto split = p->group(); split && split->property("lockedSizes").isValid()) {
+                    auto sizes = split->property("lockedSizes").value<QList<int>>();
+                    if (sizes.size() == split->count())
+                        split->setSizes(sizes);
+                    split->setProperty("lockedSizes", {});
+                }
+        }
+        if (active && !active->locked) {
+            tabs->setCurrentIndex(w->pages.indexOf(active));
+        } else if (count && w == anchor && (grouped || !active || active->locked)) {
+            tabs->setCurrentIndex(n);
+        } else if (lock && w != anchor && (!active || active->locked)) {
+            for (int i = 0; i < n; ++i)
+                if (!w->pages[i]->locked && tabs->isTabVisible(i)) {
+                    tabs->setCurrentIndex(i);
+                    break;
+                }
+        } else if (!lock && w->beforeLock) {
+            const int before = w->pages.indexOf(w->beforeLock);
+            if (before >= 0)
+                tabs->setCurrentIndex(before);
+        }
+        if (!lock && (tabs->currentIndex() < 0 || !tabs->isTabVisible(tabs->currentIndex()))) {
+            for (int i = 0; i < n; ++i)
+                if (tabs->isTabVisible(i)) {
+                    tabs->setCurrentIndex(i);
+                    break;
+                }
+        }
+        if (!lock)
+            w->beforeLock.clear();
+        const bool hide =
+            count && w != anchor && (tabs->currentIndex() < 0 || !tabs->isTabVisible(tabs->currentIndex()));
+        if (hide)
+            w->hide();
+        if (w->floating)
+            w->setWindowTitle(w->current() && !w->current()->locked
+                                  ? w->current()->address() + " · Rusty Plumber"
+                                  : "Rusty Plumber");
+        w->selectPage();
+        if (!hide && w->hiddenForLock)
+            w->show();
+        w->hiddenForLock = hide;
+        for (auto p : w->pages)
+            p->loadRecovered();
+        if (!hide)
+            if (auto cur = w->current())
+                cur->focusContent();
+    }
+    if (enabledNow && !lock) {
+        outputDue = true;
+        changed();
+    }
+    if (!paused)
+        report();
+}
+
+inline void Workspace::scheduleOutputs() {
+    if (outputEnabled() && !paused)
+        outputs.start(60000);
+    else
+        outputs.stop();
 }
 
 inline void Workspace::report(const QString &message) {
     auto text = message;
+    if (text.isEmpty() && outputEnabled()) {
+        if (!accounts.vault->unlocked())
+            text = UiText::tr("Locked · Output saving paused");
+        else if (outputFailed)
+            text = UiText::tr("Recent output could not be saved.");
+    }
     if (lastSaved)
         text += (text.isEmpty() ? "" : " · ") +
                 UiText::tr("Workspace saved %1")
@@ -172,18 +317,29 @@ inline void Workspace::finishWrite() {
     if (!pending)
         return;
     auto job = std::exchange(pending, nullptr);
-    const auto saved = job->result();
-    job->deleteLater();
-    if (!saved) {
-        report(UiText::tr("Save failed. Layout changes may be lost."));
-        return;
+    if (!job->isFinished() && !QCoreApplication::closingDown()) {
+        QScopedValueRollback<bool> guard(finishing, true);
+        QEventLoop loop;
+        QObject::connect(job, &QFutureWatcherBase::finished, &loop, &QEventLoop::quit);
+        if (!job->isFinished())
+            loop.exec(QEventLoop::ExcludeUserInputEvents);
     }
-    lastSaved = saved;
-    report();
+    const auto result = job->result();
+    job->deleteLater();
+    if (!result.time) {
+        written.clear();
+        report(UiText::tr("Save failed. Layout changes may be lost."));
+    } else {
+        lastSaved = result.time;
+        outputFailed = result.outputFailed;
+        report();
+    }
+    if (std::exchange(accessPending, false) && !quitting)
+        refreshAccess();
 }
 
 inline bool Workspace::checkpoint(bool final) {
-    if (!store || paused || !enabled())
+    if (finishing || !store || paused || !enabled())
         return true;
     if (pending) {
         if (!final) {
@@ -193,42 +349,76 @@ inline bool Workspace::checkpoint(bool final) {
         finishWrite();
     }
     const auto data = QJsonDocument(capture()).toJson(QJsonDocument::Compact);
-    if (!final && written == data)
+    const bool layoutChanged = final || written != data;
+    const bool discard = final && mode() == 1;
+    const bool flush = (std::exchange(outputDue, false) || final) && outputEnabled() && !discard &&
+                       accounts.vault->unlocked();
+    if (!layoutChanged && !flush) {
+        report();
         return true;
-    written = data;
-    auto save = [storage = store->operator->(), data, final, crashOnly = mode() == 1]() -> qint64 {
-        try {
-            if (final && crashOnly) {
-                storage->clear_workspace();
-                return QDateTime::currentSecsSinceEpoch();
-            }
-            return storage->save_workspace(rs(QString::fromUtf8(data)), final);
-        } catch (const std::exception &) {
-            return 0;
-        }
-    };
-    if (final) {
-        if (save())
-            return true;
-        QMessageBox::warning(nullptr, UiText::tr("Workspace recovery"),
-                             UiText::tr("Save failed. Layout changes may be lost.") + "\n" +
-                                 (lastSaved
-                                      ? UiText::tr("Workspace saved %1")
-                                            .arg(QDateTime::fromSecsSinceEpoch(lastSaved).toString())
-                                      : UiText::tr("No successful save.")));
-        return false;
     }
-    pending = new QFutureWatcher<qint64>(&changes);
+    std::optional<rust::Box<OutputJob>> batch;
+    if (flush) {
+        batch.emplace(accounts.vault->output_job());
+        for (auto w : opened)
+            for (auto p : w->pages)
+                if (p->recoverable)
+                    (*batch)->collect_output(rs(p->outputId), *p->core);
+    }
+    written = data;
+    auto save = [storage = store->operator->(), data, final, discard, layoutChanged,
+                 batch = std::move(batch), result = Saved{lastSaved, outputFailed}]() mutable -> Saved {
+        try {
+            if (discard) {
+                storage->clear_workspace();
+                return {QDateTime::currentSecsSinceEpoch(), false};
+            }
+            if (layoutChanged)
+                result.time = storage->save_workspace(rs(QString::fromUtf8(data)), final);
+        } catch (const std::exception &) {
+            return {};
+        }
+        if (batch) {
+            try {
+                storage->save_outputs(std::move(*batch));
+                result.outputFailed = false;
+            } catch (const std::exception &) {
+                result.outputFailed = true;
+            }
+        }
+        return result;
+    };
+    pending = new QFutureWatcher<Saved>(&changes);
     QObject::connect(pending, &QFutureWatcherBase::finished, &changes, [this, job = pending] {
         if (job == pending)
             finishWrite();
     });
-    pending->setFuture(QtConcurrent::run(save));
+    pending->setFuture(QtConcurrent::run(std::move(save)));
+    if (final) {
+        finishWrite();
+        if (written.isEmpty() || outputFailed) {
+            QMessageBox::warning(
+                nullptr, UiText::tr("Workspace recovery"),
+                (written.isEmpty() ? UiText::tr("Save failed. Layout changes may be lost.")
+                                   : UiText::tr("Recent output could not be saved.")) +
+                    "\n" +
+                    (lastSaved ? UiText::tr("Workspace saved %1")
+                                     .arg(QDateTime::fromSecsSinceEpoch(lastSaved).toString())
+                               : UiText::tr("No successful save.")));
+            return false;
+        }
+    }
     return true;
 }
 
 inline void Workspace::initialize() {
     changes.setSingleShot(true);
+    QObject::connect(&outputs, &QTimer::timeout, &outputs, [this] {
+        if (!quitting) {
+            outputDue = true;
+            checkpoint(false);
+        }
+    });
     for (auto timer : {&changes, &periodic})
         QObject::connect(timer, &QTimer::timeout, timer, [this] {
             if (!quitting)
@@ -283,23 +473,39 @@ inline void Workspace::initialize() {
         }
         paused = false;
         periodic.start(30000);
+        scheduleOutputs();
         checkpoint(false);
     } catch (const std::exception &) {
         report(UiText::tr("Recovery unavailable. Check the files or another running instance."));
     }
 }
 
-inline void Workspace::reconfigure(bool wasEnabled) {
+inline void Workspace::reconfigure(bool wasEnabled, bool hadOutput) {
     if (!config["record_history"].toBool(true))
         for (auto w : opened)
             for (auto p : w->pages)
                 p->recoverable = false;
-    if (enabled() == wasEnabled)
+    if (enabled() == wasEnabled && hadOutput == outputEnabled()) {
+        if (outputEnabled())
+            refreshAccess();
         return;
+    }
     finishWrite();
+    outputFailed = false;
+    if (hadOutput || outputEnabled())
+        refreshAccess();
+    scheduleOutputs();
     try {
+        if (!enabled() && !wasEnabled)
+            return;
         if (!store)
             store.emplace(open_recovery(rs(root)));
+        if (enabled() && wasEnabled) {
+            if (!outputEnabled())
+                (*store)->clear_outputs();
+            changed();
+            return;
+        }
         if (!enabled()) {
             periodic.stop();
             changes.stop();
@@ -316,6 +522,7 @@ inline void Workspace::reconfigure(bool wasEnabled) {
             }
             paused = false;
             periodic.start(30000);
+            scheduleOutputs();
             changed();
         }
     } catch (const std::exception &) {

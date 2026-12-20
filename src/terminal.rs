@@ -34,6 +34,7 @@ impl EventListener for Replies {
     }
 }
 const HISTORY: usize = 2048;
+pub const RECOVERY_BYTES: usize = 2 * MIB;
 const MIB: usize = 1024 * 1024;
 
 pub fn history_bytes(cols: u32, rows: u32, history: u32, archive_mib: u32) -> u64 {
@@ -187,25 +188,60 @@ impl Screen {
             full: self.term.history_size() >= self.history,
         }
     }
+    fn record_line(&self, y: i32) -> String {
+        let grid = self.term.grid();
+        let row = &grid[Line(y)];
+        let mut line = String::new();
+        for x in 0..grid.columns() {
+            append(&mut line, &row[Column(x)])
+        }
+        if !row[grid.last_column()].flags.contains(Flags::WRAPLINE) {
+            line.truncate(line.trim_end().len());
+            line.push('\n');
+        }
+        line
+    }
+    pub fn received(&self) -> u64 {
+        self.bytes
+    }
+    pub fn recent_output(&self) -> String {
+        let grid = self.term.grid();
+        let mut lines = Vec::new();
+        let mut space = RECOVERY_BYTES;
+        for y in (grid.topmost_line().0..=grid.bottommost_line().0).rev() {
+            let mut line = self.record_line(y);
+            if lines.is_empty() && line.trim().is_empty() {
+                continue;
+            }
+            if line.len() > space {
+                let start = line.ceil_char_boundary(line.len() - space);
+                line.drain(..start);
+                lines.push(line);
+                break;
+            }
+            space -= line.len();
+            lines.push(line);
+            if lines.len() == 2000 || space == 0 {
+                break;
+            }
+        }
+        lines.reverse();
+        lines.concat()
+    }
     pub fn record(&self) -> String {
         let mut s = self.previous.clone();
         let grid = self.term.grid();
         for y in grid.topmost_line().0..=grid.bottommost_line().0 {
-            let row = &grid[Line(y)];
-            let mut line = String::new();
-            for x in 0..grid.columns() {
-                append(&mut line, &row[Column(x)])
-            }
-            if row[grid.last_column()].flags.contains(Flags::WRAPLINE) {
-                s.push_str(&line)
-            } else {
-                s.push_str(line.trim_end());
-                s.push('\n');
-            }
+            s.push_str(&self.record_line(y));
         }
         s.truncate(s.trim_end().len());
         s.push('\n');
         s
+    }
+    pub fn set_restored(&mut self, text: String) {
+        use zeroize::Zeroize;
+        self.previous.zeroize();
+        self.previous = text;
     }
     pub fn remember(&mut self, text: String, marker: &str) {
         self.previous = format!("{text}\n--- {marker} ---\n");
@@ -226,6 +262,24 @@ impl Screen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovery_keeps_only_recent_visible_rows() {
+        let mut screen = Screen::new(Size(40, 4), None);
+        screen.remember("unrelated".into(), "prior");
+        screen.feed(b"old\r\n");
+        screen.feed(&b"row\r\n".repeat(1999));
+        screen.feed("한글\x1b[8mhidden\x1b[0m".as_bytes());
+        let text = screen.recent_output();
+        assert_eq!(text.lines().count(), 2000);
+        assert!(text.starts_with("row\n") && text.ends_with("한글\n"));
+        assert!(!text.contains("old") && !text.contains("hidden") && !text.contains("prior"));
+        let mut wide = Screen::new(Size(500, 4), None);
+        let row = format!("{}\r\n", "⠿".repeat(499));
+        wide.feed(row.repeat(1500).as_bytes());
+        let full = wide.recent_output();
+        assert!((RECOVERY_BYTES - 3..=RECOVERY_BYTES).contains(&full.len()));
+        assert!(full.ends_with("⠿\n"));
+    }
     #[test]
     fn history_estimate_scales_with_dimensions_and_archive() {
         let typical = history_bytes(120, 40, 2048, 4);
