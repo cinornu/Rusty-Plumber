@@ -312,13 +312,7 @@ class Terminal final : public QWidget {
         return damage;
     }
     void copy() {
-        if (anchor < 0)
-            return;
-        QStringList selectedLines;
-        for (int y = qMin(anchor, tip) / columns;
-             y <= qMax(anchor, tip) / columns && y < int(lines.size()); ++y)
-            selectedLines.append(selectedRow(lines[y]));
-        const auto text = selectedLines.join('\n');
+        const auto text = selectedText();
         if (!text.isEmpty())
             QApplication::clipboard()->setText(text);
     }
@@ -403,6 +397,15 @@ class Terminal final : public QWidget {
   public:
     std::function<void()> scheduleFrame, activated;
     bool inputTarget = false;
+    QString selectedText() const {
+        if (anchor < 0)
+            return {};
+        QStringList selectedLines;
+        for (int y = qMin(anchor, tip) / columns;
+             y <= qMax(anchor, tip) / columns && y < int(lines.size()); ++y)
+            selectedLines.append(selectedRow(lines[y]));
+        return selectedLines.join('\n');
+    }
     bool checkClipboard();
     bool handleCopyChord(bool repeat) {
         QKeyEvent key(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier, {}, repeat);

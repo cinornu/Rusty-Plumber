@@ -130,12 +130,14 @@ impl Link {
         true
     }
     pub fn close(&self, reason: String) {
-        {
+        let id = {
             // Hold screen lock before logger lock (same lock order as feed()) so any
             // bytes already rendered into screen cannot race past logger.finish().
             let _screen = self.screen.lock().unwrap();
             self.logger.lock().unwrap().finish();
-        }
+            self.status.lock().unwrap().state.id
+        };
+        crate::ai::notify_session_closed(id);
         self.publish(Phase::Closed, reason, None);
     }
     fn record(&self) -> String {
@@ -520,6 +522,9 @@ impl Core {
     }
     pub fn previous(&self, index: u32) -> ffi::HistoryPage {
         self.link.screen.lock().unwrap().previous(index)
+    }
+    pub fn ai_recent_output(&self, max_lines: u32) -> ffi::AiExtract {
+        self.link.screen.lock().unwrap().ai_recent_output(max_lines)
     }
     pub fn save(&self, path: String) -> bool {
         let mut status = self.saved.lock().unwrap();

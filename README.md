@@ -13,7 +13,7 @@ Windows x64용 다중 탭 SSH·SFTP 클라이언트 개발판이다. Rust와 Qt 
 | `sh scripts/build.sh test` | 개발용 앱과 Rust 테스트 바이너리 | `target/debug/rusty-plumber` |
 | `sh scripts/build.sh release` | 최적화된 배포용 앱 | `target/release/rusty-plumber` |
 
-빌드 후 Rust 테스트와 Qt 자체 검사는 `sh scripts/check.sh`로 실행한다. 릴리스 앱의 Qt 자체 검사만 실행하려면 `QT_QPA_PLATFORM=offscreen target/release/rusty-plumber --self-test`를 사용한다. 설치판, Portable ZIP 및 Qt 런타임 패키징은 별도 작업이다.
+빌드 후 Rust 테스트와 Qt 자체 검사는 `sh scripts/check.sh`로 실행한다. 릴리스 앱의 Qt 자체 검사만 실행하려면 `QT_QPA_PLATFORM=offscreen target/release/rusty-plumber --self-test`를 사용한다. MCP stdio 브리지로 실행할 때는 `rusty-plumber --mcp`를 사용하며, 환경 변수 `RP_AI_ENDPOINT`, `RP_AI_PAIRING_CODE`, `RP_AI_DESTINATION` 설정이 필요하다(자세한 내용은 [사용법](USAGE.md#ai용-읽기-전용-셸-출력-api-및-mcp-연동) 참고). 설치판, Portable ZIP 및 Qt 런타임 패키징은 별도 작업이다.
 
 두 스크립트 모두 프로젝트의 `.local-tools/`에 설치한 Cargo를 우선하고 `QMAKE` 기본값은 `qmake6`이다. 의존성이 캐시돼 있으면 명령 앞에 `CARGO_NET_OFFLINE=true`를 붙일 수 있다. 릴리스 모드는 `CARGO_BUILD_TARGET` 또는 Rust 호스트가 Linux x64 GNU나 Windows x64 MSVC인지 확인한다. Cargo 출력 경로나 빌드 타깃을 지정했다면 실행 파일 위치가 표와 다를 수 있다.
 

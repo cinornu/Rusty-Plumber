@@ -420,6 +420,47 @@ impl Screen {
         lines.reverse();
         lines.concat()
     }
+    pub fn ai_recent_output(&self, max_lines: u32) -> crate::ffi::AiExtract {
+        let limit = max_lines.clamp(1, crate::ai::MAX_LINES) as usize;
+        let byte_budget = crate::ai::MAX_BYTES + 4096;
+        let grid = self.term.grid();
+        let mut chunks: Vec<String> = Vec::new();
+        let mut bytes = 0usize;
+        let mut logical_lines = 0usize;
+        let mut hit_top_early = false;
+        let top = grid.topmost_line().0;
+        let bottom = grid.bottommost_line().0;
+        for y in (top..=bottom).rev() {
+            let line = self.record_line(y);
+            if chunks.is_empty() && line.trim().is_empty() {
+                continue;
+            }
+            let ends_logical = line.ends_with('\n');
+            if ends_logical {
+                if logical_lines > limit {
+                    hit_top_early = true;
+                    break;
+                }
+                logical_lines += 1;
+            } else if chunks.is_empty() {
+                logical_lines = 1;
+            }
+            bytes += line.len();
+            chunks.push(line);
+            if bytes >= byte_budget && y > top {
+                hit_top_early = true;
+                break;
+            }
+        }
+        chunks.reverse();
+        let mut raw = chunks.concat();
+        raw.truncate(raw.trim_end().len());
+        let mut extracted = crate::ai::sanitize_and_cap(&raw, max_lines);
+        if hit_top_early {
+            extracted.truncated = true;
+        }
+        extracted
+    }
     pub fn record(&self) -> String {
         let mut s = self.previous.clone();
         let grid = self.term.grid();
@@ -727,5 +768,41 @@ mod tests {
         let d1 = dots.snapshot();
         let last_dot_after = d1.changes.iter().find(|r| r.y == 1).unwrap().cells[0].highlight;
         assert_eq!(last_dot_before, last_dot_after);
+    }
+
+    #[test]
+    fn ai_recent_output_scans_backwards_respects_lines_bytes_and_wraps() {
+        let mut screen = Screen::new(Size(10, 4), None);
+        // Feed 12 logical lines, including a wrapped line (>10 cols).
+        for i in 1..=10 {
+            screen.feed(format!("line-{i:02}\r\n").as_bytes());
+        }
+        screen.feed(b"wrapped-abcdef123456\r\n");
+        screen.feed(b"tail-final");
+
+        // Request last 3 logical lines -> returns line-10, wrapped line joined, tail-final; truncated=true.
+        let out = screen.ai_recent_output(3);
+        assert!(out.truncated);
+        assert_eq!(out.lines, 3);
+        assert_eq!(out.text, "line-10\nwrapped-abcdef123456\ntail-final");
+
+        // Request more lines than exist -> returns all 12 logical lines; truncated=false.
+        let all = screen.ai_recent_output(50);
+        assert!(!all.truncated);
+        assert_eq!(all.lines, 12);
+        assert!(all.text.starts_with("line-01\n"));
+        assert!(all.text.ends_with("\ntail-final"));
+
+        // Large payload exceeding 64 KiB (400 lines * 200B = 80 KiB, well under 500-line cap)
+        // must hit the 64 KiB byte cap rather than the line cap.
+        let mut big = Screen::new(Size(220, 4), None);
+        let chunk = format!("{}\r\n", "A".repeat(200));
+        for _ in 0..400 {
+            big.feed(chunk.as_bytes());
+        }
+        let capped = big.ai_recent_output(500);
+        assert!(capped.truncated);
+        assert!(capped.lines < 400);
+        assert!(capped.text.len() <= crate::ai::MAX_BYTES);
     }
 }

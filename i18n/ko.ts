@@ -112,6 +112,166 @@
         <translation>새 SSH 연결</translation>
     </message>
     <message>
+        <source>AI sharing</source>
+        <translation>AI 공유</translation>
+    </message>
+    <message>
+        <source>Status</source>
+        <translation>상태</translation>
+    </message>
+    <message>
+        <source>Local endpoint</source>
+        <translation>로컬 엔드포인트</translation>
+    </message>
+    <message>
+        <source>Show</source>
+        <translation>표시</translation>
+    </message>
+    <message>
+        <source>Hide</source>
+        <translation>숨기기</translation>
+    </message>
+    <message>
+        <source>Regenerate</source>
+        <translation>재생성</translation>
+    </message>
+    <message>
+        <source>Pairing code</source>
+        <translation>페어링 코드</translation>
+    </message>
+    <message>
+        <source>Regenerating the pairing code invalidates existing pairings and unused approvals.</source>
+        <translation>페어링 코드를 재생성하면 기존 페어링과 미사용 승인이 무효화됩니다.</translation>
+    </message>
+    <message>
+        <source>Activity</source>
+        <translation>활동</translation>
+    </message>
+    <message>
+        <source>Disabled</source>
+        <translation>비활성</translation>
+    </message>
+    <message>
+        <source>Locked</source>
+        <translation>잠김</translation>
+    </message>
+    <message>
+        <source>Enabled</source>
+        <translation>활성</translation>
+    </message>
+    <message>
+        <source>Pending: %1 · Active approvals: %2 · Paired clients: %3</source>
+        <translation>대기: %1 · 활성 승인: %2 · 페어링된 클라이언트: %3</translation>
+    </message>
+    <message>
+        <source>Stop all and revoke</source>
+        <translation>즉시 전체 중지 및 철회</translation>
+    </message>
+    <message>
+        <source>Trusted local pairing code</source>
+        <translation>신뢰할 로컬 전용 페어링 코드</translation>
+    </message>
+    <message>
+        <source>The default pairing code always requires external sharing consent. Use the trusted local pairing code only with local LLM tools that never transmit data externally.</source>
+        <translation>기본 페어링 코드는 항상 외부 공유 동의를 요구합니다. 신뢰할 로컬 전용 페어링 코드는 데이터를 외부로 전송하지 않는 로컬 LLM 도구에만 사용하세요.</translation>
+    </message>
+    <message>
+        <source>Copy MCP config example</source>
+        <translation>MCP 설정 예시 복사</translation>
+    </message>
+    <message>
+        <source>Approve AI output request</source>
+        <translation>AI 출력 요청 승인</translation>
+    </message>
+    <message>
+        <source>Client</source>
+        <translation>클라이언트</translation>
+    </message>
+    <message>
+        <source>External / Cloud (separate consent required)</source>
+        <translation>외부 / 클라우드 (별도 동의 필요)</translation>
+    </message>
+    <message>
+        <source>Local only</source>
+        <translation>로컬 전용</translation>
+    </message>
+    <message>
+        <source>Purpose</source>
+        <translation>분석 목적</translation>
+    </message>
+    <message>
+        <source>Target session</source>
+        <translation>대상 세션</translation>
+    </message>
+    <message>
+        <source>Selected text</source>
+        <translation>선택한 텍스트</translation>
+    </message>
+    <message>
+        <source>Recent lines</source>
+        <translation>최근 줄</translation>
+    </message>
+    <message>
+        <source>Output scope</source>
+        <translation>출력 범위</translation>
+    </message>
+    <message>
+        <source>Apply cleanup</source>
+        <translation>정리 적용</translation>
+    </message>
+    <message>
+        <source>Automatic checks cannot remove every token or personal detail. Once approved, this copy can be read once within 60 seconds and cannot be recalled after delivery. The output is treated as data for analysis only.</source>
+        <translation>자동 탐지로 모든 토큰이나 개인 정보를 제거할 수는 없습니다. 승인 후 이 사본은 60초 동안 1회만 읽을 수 있으며, 전달된 뒤에는 회수할 수 없습니다. 출력은 분석용 데이터로만 취급됩니다.</translation>
+    </message>
+    <message>
+        <source>I consent to sending this text copy to an external or cloud service.</source>
+        <translation>이 텍스트 사본을 외부 또는 클라우드 서비스로 전송하는 데 동의합니다.</translation>
+    </message>
+    <message>
+        <source>Approve (60s · 1 read)</source>
+        <translation>승인 (60초 · 1회 읽기)</translation>
+    </message>
+    <message>
+        <source>Deny</source>
+        <translation>거절</translation>
+    </message>
+    <message>
+        <source>%1 lines</source>
+        <translation>%1줄</translation>
+    </message>
+    <message>
+        <source>%1 bytes</source>
+        <translation>%1바이트</translation>
+    </message>
+    <message>
+        <source>Truncated</source>
+        <translation>잘림</translation>
+    </message>
+    <message>
+        <source>Possible sensitive data detected</source>
+        <translation>민감 정보 포함 가능</translation>
+    </message>
+    <message>
+        <source>The selected session closed, locked, or changed. Approval is disabled.</source>
+        <translation>선택한 세션이 닫혔거나 잠겼거나 변경되었습니다. 승인이 비활성화되었습니다.</translation>
+    </message>
+    <message>
+        <source>Edited text exceeds the 500-line or 64 KiB limit. Shorten or apply cleanup before approving.</source>
+        <translation>편집한 텍스트가 500줄 또는 64 KiB 제한을 초과했습니다. 승인하기 전에 줄이거나 정리를 적용하세요.</translation>
+    </message>
+    <message>
+        <source>Edited text contains unsupported control or escape sequences. Remove them or apply cleanup before approving.</source>
+        <translation>편집한 텍스트에 허용되지 않는 제어 문자 또는 이스케이프 시퀀스가 포함되어 있습니다. 승인하기 전에 제거하거나 정리를 적용하세요.</translation>
+    </message>
+    <message>
+        <source>No text is selected in the target session; showing recent output instead.</source>
+        <translation>대상 세션에 선택한 텍스트가 없어 최근 출력을 대신 표시합니다.</translation>
+    </message>
+    <message>
+        <source>Could not approve this request because the session closed, locked, or expired.</source>
+        <translation>세션이 종료되었거나 잠겼거나 요청이 만료되어 승인할 수 없습니다.</translation>
+    </message>
+    <message>
         <source>Host</source>
         <translation>호스트</translation>
     </message>
@@ -200,6 +360,26 @@
         <translation>첫 디스크 기록 대기 중</translation>
     </message>
     <message>
+        <source>AI API error</source>
+        <translation>AI API 오류</translation>
+    </message>
+    <message>
+        <source>AI API locked</source>
+        <translation>AI API 잠김</translation>
+    </message>
+    <message>
+        <source>AI request pending (%1)</source>
+        <translation>AI 요청 대기 (%1)</translation>
+    </message>
+    <message>
+        <source>AI sharing active (%1)</source>
+        <translation>AI 공유 활성 (%1)</translation>
+    </message>
+    <message>
+        <source>AI API ready</source>
+        <translation>AI API 준비됨</translation>
+    </message>
+    <message>
         <source>Cannot access connection history. Check the database and folder permissions.</source>
         <translation>접속 기록 DB 오류 · 폴더 권한과 파일을 확인하세요.</translation>
     </message>
@@ -262,6 +442,14 @@
     <message>
         <source>Close the session without saving its log?</source>
         <translation>세션 로그를 저장하지 않고 종료할까요?</translation>
+    </message>
+    <message>
+        <source>AI read-only API error: %1</source>
+        <translation>AI 읽기 전용 API 오류: %1</translation>
+    </message>
+    <message>
+        <source>Could not start local API</source>
+        <translation>로컬 API를 시작할 수 없습니다</translation>
     </message>
     <message>
         <source>Disconnect</source>
@@ -654,6 +842,14 @@
         <translation>이 탭에 저장된 최근 출력이 없습니다.</translation>
     </message>
     <message>
+        <source>AI sharing active for this tab (%1)</source>
+        <translation>이 탭의 AI 공유 활성 (%1)</translation>
+    </message>
+    <message>
+        <source>Stop sharing</source>
+        <translation>공유 중지</translation>
+    </message>
+    <message>
         <source>Verify key</source>
         <translation>키 확인</translation>
     </message>
@@ -962,6 +1158,14 @@
         <translation>로그 쓰기 주기</translation>
     </message>
     <message>
+        <source>Enable AI read-only output API</source>
+        <translation>AI 읽기 전용 출력 API 사용</translation>
+    </message>
+    <message>
+        <source>Off by default. Lets paired local tools request a one-time user-approved copy of terminal output. Nothing is shared until you approve each request.</source>
+        <translation>기본값은 꺼짐입니다. 페어링된 로컬 도구가 사용자 승인을 거쳐 터미널 출력 사본을 1회 요청할 수 있게 합니다. 각 요청을 승인하기 전에는 아무 내용도 공유되지 않습니다.</translation>
+    </message>
+    <message>
         <source>Never</source>
         <translation>사용 안 함</translation>
     </message>
@@ -1104,6 +1308,14 @@
     <message>
         <source>Save continuous plain-text session logs? Shell output may include tokens, commands and sensitive data. You can pause logging per tab.</source>
         <translation>지속 세션 로그를 평문으로 저장할까요? 셸 출력에 토큰, 명령, 민감한 정보가 포함될 수 있습니다. 탭마다 기록을 일시 정지할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>AI read-only API</source>
+        <translation>AI 읽기 전용 API</translation>
+    </message>
+    <message>
+        <source>Enable the AI read-only output API? Paired local tools can request a one-time copy of selected or recent terminal output after your approval. External/cloud sharing requires separate consent.</source>
+        <translation>AI 읽기 전용 출력 API를 사용하시겠습니까? 페어링된 로컬 도구가 사용자 승인 후 선택한 텍스트 또는 최근 터미널 출력 사본을 1회 요청할 수 있습니다. 외부/클라우드 공유에는 별도 동의가 필요합니다.</translation>
     </message>
     <message>
         <source>Cannot save settings</source>

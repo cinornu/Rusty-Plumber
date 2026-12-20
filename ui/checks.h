@@ -1,4 +1,10 @@
 #pragma once
+#ifndef Q_OS_WIN
+#include <future>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 inline bool uiCheckFailed(int line) {
     std::fprintf(stderr, "UI check failed at %d\n", line);
     return false;
@@ -659,6 +665,11 @@ inline bool Window::check() {
         }
         auto archive = d->findChild<QSpinBox *>("archiveMiB");
         tabs->setCurrentIndex(4);
+        auto aiApiEnabled = d->findChild<QCheckBox *>("aiApiEnabled");
+        if (!aiApiEnabled || aiApiEnabled->isChecked()) {
+            d->reject();
+            return;
+        }
         auto logEnabled = d->findChild<QCheckBox *>("logEnabled");
         auto logDir = d->findChild<QLineEdit *>("logDir");
         auto chooseLogDir = d->findChild<QPushButton *>("chooseLogDir");
@@ -1758,7 +1769,8 @@ inline bool Window::check() {
         cfg["workspace_mode"] = 3;
         cfg["record_history"] = true;
         auto make = [&]() -> Workspace {
-            return {sandbox.path(), cfg, open_book(rs(sandbox.path())), desk.languages, desk.accounts};
+            return {sandbox.path(), cfg, open_book(rs(sandbox.path())), desk.languages, desk.accounts,
+                    new_ai_hub(rs(sandbox.path()))};
         };
         auto yes = [](QDialog *dialog) {
             auto box = qobject_cast<QMessageBox *>(dialog);
@@ -1929,7 +1941,7 @@ inline bool Window::check() {
             opt["recover_output"] = true;
             {
                 Workspace session{sandbox.path(), opt, open_book(rs(sandbox.path())), desk.languages,
-                                  access};
+                                  access, new_ai_hub(rs(sandbox.path()))};
                 Window main(session);
                 main.show();
                 auto a = new Page(session.root, "same.example", 22, opt);
@@ -1952,7 +1964,7 @@ inline bool Window::check() {
             }
             access.lock();
             Workspace session{sandbox.path(), opt, open_book(rs(sandbox.path())), desk.languages,
-                              access};
+                              access, new_ai_hub(rs(sandbox.path()))};
             Window main(session);
             access.accessChanged = [&] { session.refreshAccess(); };
             session.initialize();
@@ -2057,6 +2069,473 @@ inline bool Window::check() {
             return uiCheckFailed(__LINE__);
         std::puts("PASS workspace history privacy, normal exit, detached close, crash choices and split "
                   "restoration");
+    }
+    {
+        auto aiBtn = statusBar()->findChild<QToolButton *>("aiStatus");
+        if (!aiBtn || aiBtn->isVisible())
+            return uiCheckFailed(__LINE__);
+        const auto offStatus = desk.ai->status();
+        const QString endpoint = qs(offStatus.endpoint);
+        if (offStatus.enabled)
+            return uiCheckFailed(__LINE__);
+#ifndef Q_OS_WIN
+        if (!endpoint.isEmpty() && QFileInfo::exists(endpoint))
+            return uiCheckFailed(__LINE__);
+#endif
+        const bool savedAiCfg = desk.config["ai_api_enabled"].toBool(false);
+        desk.config["ai_api_enabled"] = true;
+        if (!desk.ai->set_enabled(true))
+            return uiCheckFailed(__LINE__);
+        renderStatus();
+        const auto onStatus = desk.ai->status();
+        const QString code = qs(desk.ai->pairing_code());
+        if (!onStatus.enabled || !aiBtn->isVisible() || code.isEmpty())
+            return uiCheckFailed(__LINE__);
+        // H2/M8: independent OR lock state and pairing_code() empty when locked
+        desk.ai->set_locked(true);
+        if (!desk.ai->status().locked || !desk.ai->pairing_code().empty())
+            return uiCheckFailed(__LINE__);
+        desk.ai->set_screen_locked(true);
+        desk.ai->set_locked(false);
+        if (!desk.ai->status().locked || !desk.ai->pairing_code().empty())
+            return uiCheckFailed(__LINE__);
+        desk.ai->set_screen_locked(false);
+        if (desk.ai->status().locked || qs(desk.ai->pairing_code()) != code)
+            return uiCheckFailed(__LINE__);
+        // M4/H2: manageAiSharing shows pairing_code() and distinct local_pairing_code() when unlocked and clears both when locked
+        const QString localCode = qs(desk.ai->local_pairing_code());
+        if (localCode.isEmpty() || localCode == code)
+            return uiCheckFailed(__LINE__);
+        bool unlockedDialogOk = false;
+        dialogs.inspect = [&](QDialog *d) {
+            auto pe = d->findChild<QLineEdit *>("aiPairingCode");
+            auto lpe = d->findChild<QLineEdit *>("aiLocalPairingCode");
+            unlockedDialogOk = pe && pe->text() == code && lpe && lpe->text() == localCode &&
+                               lpe->text() != pe->text();
+            d->accept();
+        };
+        manageAiSharing(this, *desk.ai, true);
+        if (!unlockedDialogOk)
+            return uiCheckFailed(__LINE__);
+        desk.ai->set_screen_locked(true);
+        if (!desk.ai->local_pairing_code().empty())
+            return uiCheckFailed(__LINE__);
+        bool lockedDialogOk = false;
+        dialogs.inspect = [&](QDialog *d) {
+            auto pe = d->findChild<QLineEdit *>("aiPairingCode");
+            auto lpe = d->findChild<QLineEdit *>("aiLocalPairingCode");
+            lockedDialogOk = pe && pe->text().isEmpty() && lpe && lpe->text().isEmpty();
+            d->accept();
+        };
+        manageAiSharing(this, *desk.ai, true);
+        if (!lockedDialogOk)
+            return uiCheckFailed(__LINE__);
+        desk.ai->set_screen_locked(false);
+        QStringList rawLines;
+        for (int i = 1; i <= 520; ++i)
+            rawLines << QStringLiteral("line %1").arg(i);
+        rawLines << QStringLiteral("\x1b[31mtoken=supersecretvalue123456\x1b[0m");
+        const auto sanitized = ai_sanitize_text(rs(rawLines.join('\n')), 500);
+        const auto cleanText = qs(sanitized.text);
+        if (!sanitized.truncated || sanitized.lines > 500 || !sanitized.sensitive_hint ||
+            cleanText.contains(QChar(0x1b)))
+            return uiCheckFailed(__LINE__);
+#ifndef Q_OS_WIN
+        if (qEnvironmentVariable("QT_SCALE_FACTOR", "1") == "1") {
+            auto connectUnix = [&](const QString &path) -> int {
+                const QByteArray bytes = path.toLocal8Bit();
+                if (bytes.size() >= int(sizeof(sockaddr_un::sun_path)))
+                    return -1;
+                const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+                if (fd < 0)
+                    return -1;
+                sockaddr_un addr{};
+                addr.sun_family = AF_UNIX;
+                std::memcpy(addr.sun_path, bytes.constData(), size_t(bytes.size()));
+                if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) != 0) {
+                    ::close(fd);
+                    return -1;
+                }
+                return fd;
+            };
+            auto rpc = [&](int fd, const QJsonObject &req) -> QJsonObject {
+                QByteArray out = QJsonDocument(req).toJson(QJsonDocument::Compact);
+                out.append('\n');
+                qint64 sent = 0;
+                while (sent < out.size()) {
+                    const ssize_t n = ::write(fd, out.constData() + sent, size_t(out.size() - sent));
+                    if (n <= 0)
+                        return {};
+                    sent += n;
+                }
+                QByteArray buf;
+                char ch = 0;
+                while (buf.size() < 262144) {
+                    const ssize_t n = ::read(fd, &ch, 1);
+                    if (n <= 0)
+                        return {};
+                    if (ch == '\n')
+                        break;
+                    buf.append(ch);
+                }
+                return QJsonDocument::fromJson(buf).object();
+            };
+            auto waitPending = [&]() -> AiPending {
+                QElapsedTimer timer;
+                timer.start();
+                while (timer.elapsed() < 3000) {
+                    const auto p = desk.ai->next_pending();
+                    if (!p.request_id.empty())
+                        return p;
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                }
+                return {};
+            };
+            const int fd = connectUnix(endpoint);
+            if (fd < 0)
+                return uiCheckFailed(__LINE__);
+            const auto pairRes = rpc(
+                fd, {{"id", 1},
+                     {"method", "v1.pair"},
+                     {"params", QJsonObject{{"pairing_code", code},
+                                            {"client_name", "UI Check"},
+                                            {"destination", "external"},
+                                            {"destination_detail", "Test Cloud"}}}});
+            if (!pairRes["ok"].toBool()) {
+                ::close(fd);
+                return uiCheckFailed(__LINE__);
+            }
+            const QString cid = pairRes["result"]["client_id"].toString();
+            const QString ctok = pairRes["result"]["client_token"].toString();
+            auto requestSnapshot = [&](int idNum) -> std::future<QJsonObject> {
+                return std::async(std::launch::async, [&, idNum] {
+                    return rpc(fd,
+                               {{"id", idNum},
+                                {"method", "v1.request_snapshot"},
+                                {"params", QJsonObject{{"client_id", cid},
+                                                       {"client_token", ctok},
+                                                       {"scope", "recent"},
+                                                       {"lines", 20},
+                                                       {"purpose", "UI regression"}}}});
+                });
+            };
+            // H3: closing a floating window immediately invalidates active_grants for its session
+            const bool savedPromptOpen = desk.aiPromptOpen;
+            desk.aiPromptOpen = true;
+            {
+                auto anchorPage = new Page(desk.root, "127.0.0.1", 1, desk.config);
+                adopt(anchorPage);
+                auto floatPage = new Page(desk.root, "127.0.0.1", 1, desk.config);
+                adopt(floatPage);
+                const int floatIdx = pages.indexOf(floatPage);
+                auto extra = detach(floatIdx, position);
+                if (!extra || extra == this) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                floatPage->core->start(rs("127.0.0.1"), 1, false, {});
+                QElapsedTimer waitTok;
+                waitTok.start();
+                while (waitTok.elapsed() < 3000) {
+                    const auto st = floatPage->core->state();
+                    if (st.id.session != 0 && st.phase == Phase::Closed)
+                        break;
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                }
+                const auto tok = floatPage->core->state().id;
+                if (tok.session == 0) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                auto fut = requestSnapshot(2);
+                const auto req = waitPending();
+                if (req.request_id.empty()) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                if (!desk.ai->approve(req.request_id, tok, rs("floating output"), true, false,
+                                      false)) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                const auto reqRes = fut.get();
+                if (!reqRes["ok"].toBool() || desk.ai->status().active_grants != 1) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                dialogs.inspect = [](QDialog *d) {
+                    if (auto box = qobject_cast<QMessageBox *>(d))
+                        box->button(QMessageBox::Yes)->click();
+                    else
+                        d->accept();
+                };
+                extra->close();
+                QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+                if (desk.quitting || !desk.ai->status().enabled ||
+                    desk.ai->status().active_grants != 0) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                const int anchorIdx = pages.indexOf(anchorPage);
+                if (anchorIdx >= 0)
+                    closeTab(anchorIdx, true);
+            }
+            // M5/M6: consent reset on edit, disable approve on >64KiB or ESC control chars
+            {
+                auto testPage = new Page(desk.root, "127.0.0.1", 1, desk.config);
+                testPage->core->start(rs("127.0.0.1"), 1, false, {});
+                QElapsedTimer waitTok;
+                waitTok.start();
+                while (waitTok.elapsed() < 3000) {
+                    const auto st = testPage->core->state();
+                    if (st.id.session != 0 && st.phase == Phase::Closed)
+                        break;
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                }
+                auto fut = requestSnapshot(3);
+                const auto req = waitPending();
+                if (req.request_id.empty()) {
+                    delete testPage;
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                bool dialogOk = false;
+                dialogs.inspect = [&](QDialog *d) {
+                    auto *preview = d->findChild<QPlainTextEdit *>("aiPreviewText");
+                    auto *consent = d->findChild<QCheckBox *>("aiExternalConsent");
+                    auto *approveBtn = d->findChild<QPushButton *>("aiApprove");
+                    auto *denyBtn = d->findChild<QPushButton *>("aiDeny");
+                    auto *warn = d->findChild<QLabel *>("aiValidationWarning");
+                    if (!preview || !consent || !approveBtn || !denyBtn || !warn) {
+                        d->reject();
+                        return;
+                    }
+                    // Initial state: external consent unchecked, approve disabled
+                    if (consent->isChecked() || approveBtn->isEnabled()) {
+                        d->reject();
+                        return;
+                    }
+                    preview->setPlainText(QStringLiteral("safe line"));
+                    consent->setChecked(true);
+                    if (!approveBtn->isEnabled()) {
+                        d->reject();
+                        return;
+                    }
+                    // M6: editing text must clear consent
+                    preview->setPlainText(QStringLiteral("edited safe line"));
+                    if (consent->isChecked() || approveBtn->isEnabled()) {
+                        d->reject();
+                        return;
+                    }
+                    // M5: control/escape sequence disables approve
+                    consent->setChecked(true);
+                    preview->setPlainText(QStringLiteral("\x1b[31mred\x1b[0m"));
+                    if (approveBtn->isEnabled() || !warn->isVisible()) {
+                        d->reject();
+                        return;
+                    }
+                    // M5: >64 KiB disables approve
+                    consent->setChecked(true);
+                    preview->setPlainText(QString(70000, QLatin1Char('a')));
+                    if (approveBtn->isEnabled() || !warn->isVisible()) {
+                        d->reject();
+                        return;
+                    }
+                    dialogOk = true;
+                    denyBtn->click();
+                };
+                reviewAiRequest(this, *desk.ai, req, {testPage}, testPage);
+                const auto deniedRes = fut.get();
+                delete testPage;
+                if (!dialogOk || deniedRes["ok"].toBool()) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+            }
+            // M5: initialTruncated == true must stay truncated == true in v1.read_snapshot
+            {
+                Token fakeTok{99999, 1};
+                auto fut = requestSnapshot(4);
+                const auto req = waitPending();
+                if (req.request_id.empty()) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                if (!desk.ai->approve(req.request_id, fakeTok, rs("truncated snapshot"), true, true,
+                                      false)) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                const auto reqRes = fut.get();
+                if (!reqRes["ok"].toBool()) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                const auto readRes = rpc(
+                    fd,
+                    {{"id", 5},
+                     {"method", "v1.read_snapshot"},
+                     {"params", QJsonObject{{"client_id", cid},
+                                            {"client_token", ctok},
+                                            {"request_id", reqRes["result"]["request_id"].toString()},
+                                            {"grant_token", reqRes["result"]["grant_token"].toString()}}}});
+                if (!readRes["ok"].toBool() || !readRes["result"]["truncated"].toBool()) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+            }
+            // F14: per-tab AI sharing banner, tab title indicator, and direct stop button
+            {
+                auto pA = new Page(desk.root, "127.0.0.1", 1, desk.config);
+                auto pB = new Page(desk.root, "127.0.0.1", 2, desk.config);
+                pA->core->start(rs("127.0.0.1"), 1, false, {});
+                pB->core->start(rs("127.0.0.1"), 2, false, {});
+                QElapsedTimer waitTok;
+                waitTok.start();
+                while (waitTok.elapsed() < 3000) {
+                    const auto sA = pA->core->state();
+                    const auto sB = pB->core->state();
+                    if (sA.id.session != 0 && sA.phase == Phase::Closed && sB.id.session != 0 &&
+                        sB.phase == Phase::Closed)
+                        break;
+                    QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                }
+                adopt(pA);
+                adopt(pB);
+                splitPage(pA, pB, Qt::Horizontal);
+                if (!pA->group() || pA->group() != pB->group()) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                const auto tokA = pA->core->state().id;
+                const auto tokB = pB->core->state().id;
+                if (tokA.session == 0 || tokB.session == 0) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                auto fut = requestSnapshot(6);
+                const auto req = waitPending();
+                if (req.request_id.empty()) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                if (!desk.ai->approve(req.request_id, tokA, rs("tab A output"), true, false,
+                                      false)) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                const auto reqRes = fut.get();
+                if (!reqRes["ok"].toBool() || desk.ai->active_grants_for_session(tokA) != 1 ||
+                    desk.ai->active_grants_for_session(tokB) != 0) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                sync();
+                ui.tabs->setCurrentIndex(tabIndexForPage(pA));
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                auto *stopBtn = pA->findChild<QPushButton *>("aiTabStopButton");
+                const int tabA = tabIndexForPage(pA);
+                const int tabB = tabIndexForPage(pB);
+                if (!stopBtn || !pA->aiBanner->isVisible() || !stopBtn->isVisible() ||
+                    pB->aiBanner->isVisible() ||
+                    !ui.tabs->tabText(tabA).contains(QStringLiteral("[AI] ")) ||
+                    ui.tabs->tabText(tabB).contains(QStringLiteral("[AI] "))) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                stopBtn->click();
+                QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                if (desk.ai->active_grants_for_session(tokA) != 0 || pA->aiBanner->isVisible() ||
+                    ui.tabs->tabText(tabA).contains(QStringLiteral("[AI] "))) {
+                    ::close(fd);
+                    return uiCheckFailed(__LINE__);
+                }
+                dialogs.inspect = [](QDialog *d) {
+                    if (auto box = qobject_cast<QMessageBox *>(d))
+                        box->button(QMessageBox::Yes)->click();
+                    else
+                        d->accept();
+                };
+                if (const int idxB = pages.indexOf(pB); idxB >= 0)
+                    closeTab(idxB, true);
+                dialogs.inspect = [](QDialog *d) {
+                    if (auto box = qobject_cast<QMessageBox *>(d))
+                        box->button(QMessageBox::Yes)->click();
+                    else
+                        d->accept();
+                };
+                if (const int idxA = pages.indexOf(pA); idxA >= 0)
+                    closeTab(idxA, true);
+            }
+            desk.aiPromptOpen = savedPromptOpen;
+            ::close(fd);
+        }
+#endif
+        desk.ai->revoke_all();
+        desk.ai->set_enabled(false);
+#ifndef Q_OS_WIN
+        // Listener failure -> settings OFF must clear failed state, hide error button, and disallow retry.
+        {
+            const QString ep = qs(desk.ai->status().endpoint);
+            QFile blocker(ep);
+            if (!ep.isEmpty() && blocker.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                blocker.write("block");
+                blocker.close();
+                desk.config["ai_api_enabled"] = true;
+                ++desk.settings;
+                sync();
+                const auto failedSt = desk.ai->status();
+                if (!failedSt.failed || failedSt.enabled || !aiStatus->isVisible()) {
+                    QFile::remove(ep);
+                    return uiCheckFailed(__LINE__);
+                }
+                bool retryShownWhenOn = false;
+                dialogs.inspect = [&](QDialog *d) {
+                    auto retry = d->findChild<QPushButton *>("aiRetry");
+                    retryShownWhenOn = retry && retry->isVisible();
+                    d->accept();
+                };
+                manageAiSharing(this, *desk.ai, true);
+                if (!retryShownWhenOn) {
+                    QFile::remove(ep);
+                    return uiCheckFailed(__LINE__);
+                }
+                // Switch settings OFF while in failed state -> must clear failed and hide status button.
+                desk.config["ai_api_enabled"] = false;
+                ++desk.settings;
+                sync();
+                const auto offSt = desk.ai->status();
+                if (offSt.failed || offSt.enabled || aiStatus->isVisible()) {
+                    QFile::remove(ep);
+                    return uiCheckFailed(__LINE__);
+                }
+                // Remove blocker, verify OFF dialog hides Retry and cannot re-enable listener.
+                QFile::remove(ep);
+                bool retryHiddenWhenOff = false;
+                dialogs.inspect = [&](QDialog *d) {
+                    auto retry = d->findChild<QPushButton *>("aiRetry");
+                    retryHiddenWhenOff = retry && !retry->isVisible();
+                    if (retry)
+                        retry->click();
+                    d->accept();
+                };
+                manageAiSharing(this, *desk.ai, false);
+                if (!retryHiddenWhenOff || desk.ai->status().enabled)
+                    return uiCheckFailed(__LINE__);
+            }
+        }
+#endif
+        desk.config["ai_api_enabled"] = savedAiCfg;
+        ++desk.settings;
+        sync();
+        renderStatus();
+        if (desk.ai->status().enabled || aiBtn->isVisible())
+            return uiCheckFailed(__LINE__);
+#ifndef Q_OS_WIN
+        if (!endpoint.isEmpty() && QFileInfo::exists(endpoint))
+            return uiCheckFailed(__LINE__);
+#endif
+        std::puts("PASS AI API default-off, status button, sanitize/cap, revoke, cleanup");
     }
     std::puts(
         "PASS tab wheel, fallback font, clipboard, Pretendard, sign-in modes, licenses, file drag, "

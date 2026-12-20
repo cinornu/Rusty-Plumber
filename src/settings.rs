@@ -41,6 +41,7 @@ struct Settings {
     log_dir: String,
     log_buffer_mib: u32,
     log_flush_secs: u32,
+    ai_api_enabled: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -79,6 +80,7 @@ impl Default for Settings {
             log_dir: String::new(),
             log_buffer_mib: crate::logger::DEFAULT_BUFFER_MIB,
             log_flush_secs: crate::logger::DEFAULT_FLUSH_SECS,
+            ai_api_enabled: false,
         }
     }
 }
@@ -401,6 +403,18 @@ fn persistent_log_settings_defaults_and_bounds() {
     let data = serde_json::to_string(&bad).unwrap();
     store_settings(path.clone(), data.clone()).unwrap();
     assert_eq!(load_settings(path).unwrap(), data);
+}
+
+#[test]
+fn ai_api_settings_default_off_and_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap().to_owned();
+    let mut s: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
+    assert!(!s.ai_api_enabled);
+    s.ai_api_enabled = true;
+    store_settings(path.clone(), serde_json::to_string(&s).unwrap()).unwrap();
+    let loaded: Settings = serde_json::from_str(&load_settings(path).unwrap()).unwrap();
+    assert!(loaded.ai_api_enabled);
 }
 
 #[test]

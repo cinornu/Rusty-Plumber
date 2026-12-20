@@ -30,6 +30,10 @@ class Page final : public QWidget {
     Terminal *term;
     FilePanel *files;
     QLabel *heading, *failure;
+    QWidget *aiBanner;
+    QLabel *aiBannerLabel;
+    QPushButton *aiStopButton;
+    quint32 aiGrantCount = 0;
     QWidget *footer;
     QDialog *prompt = nullptr;
     Accounts *accounts = nullptr;
@@ -133,6 +137,19 @@ class Page final : public QWidget {
     Captions captions;
     QString closedTime;
     std::function<void(int)> command;
+    std::function<void()> stopAiSharing;
+    bool setAiSharingCount(quint32 count) {
+        const bool changed = (aiGrantCount != count);
+        aiGrantCount = count;
+        if (count > 0) {
+            aiBannerLabel->setText(UiText::tr("AI sharing active for this tab (%1)").arg(count));
+            aiStopButton->setText(UiText::tr("Stop sharing"));
+            aiBanner->show();
+        } else {
+            aiBanner->hide();
+        }
+        return changed;
+    }
     QString address() const { return siteAddress(host, port); }
     QSplitter *group() const { return qobject_cast<QSplitter *>(parentWidget()); }
     void showHeading(const QString &title, bool active) {
@@ -185,6 +202,28 @@ class Page final : public QWidget {
         failure->setWordWrap(true);
         failure->hide();
         layout->addWidget(failure);
+        aiBanner = new QWidget;
+        aiBanner->setObjectName("aiTabBanner");
+        aiBanner->setStyleSheet(
+            "QWidget#aiTabBanner { background: #1e3943; border-bottom: 1px solid #2d5a68; }");
+        auto aiRow = new QHBoxLayout(aiBanner);
+        aiRow->setContentsMargins(8, 3, 8, 3);
+        aiRow->setSpacing(8);
+        aiBannerLabel = new QLabel;
+        aiBannerLabel->setObjectName("aiTabBannerLabel");
+        aiBannerLabel->setTextFormat(Qt::PlainText);
+        aiBannerLabel->setStyleSheet("color: #69dfbf;");
+        aiStopButton = new QPushButton;
+        aiStopButton->setObjectName("aiTabStopButton");
+        aiStopButton->setFocusPolicy(Qt::NoFocus);
+        connect(aiStopButton, &QPushButton::clicked, this, [this] {
+            if (stopAiSharing)
+                stopAiSharing();
+        });
+        aiRow->addWidget(aiBannerLabel, 1);
+        aiRow->addWidget(aiStopButton);
+        aiBanner->hide();
+        layout->addWidget(aiBanner);
         layout->addWidget(term, 1);
         heading->setFocusProxy(term);
         term->endpoint = address();
@@ -376,6 +415,7 @@ class Page final : public QWidget {
     }
     void retranslate() {
         captions.refresh();
+        setAiSharingCount(aiGrantCount);
         updateLabel();
         if (inspection)
             inspection->retranslate();

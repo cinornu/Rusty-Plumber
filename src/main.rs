@@ -1,9 +1,12 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod ai;
 mod book;
 mod files;
 mod highlight;
 mod logger;
+mod mcp;
 mod monitor;
+use ai::{AiHub, new_ai_hub, sanitize_and_cap as ai_sanitize_text};
 use book::{Book, open_book};
 mod recovery;
 use recovery::{OutputJob, Recovery, open_recovery};
@@ -163,6 +166,34 @@ mod ffi {
         path: String,
         detail: String,
     }
+    #[derive(Clone, Default)]
+    struct AiExtract {
+        text: String,
+        lines: u32,
+        truncated: bool,
+        sensitive_hint: bool,
+    }
+    #[derive(Clone, Default)]
+    struct AiPending {
+        request_id: String,
+        client_name: String,
+        external: bool,
+        destination: String,
+        scope: String,
+        lines: u32,
+        purpose: String,
+    }
+    #[derive(Clone, Default)]
+    struct AiStatus {
+        enabled: bool,
+        locked: bool,
+        endpoint: String,
+        pending_count: u32,
+        active_grants: u32,
+        paired_clients: u32,
+        failed: bool,
+        detail: String,
+    }
     unsafe extern "C++" {
         include!("rusty-plumber/app.h");
         fn run_ui(test: bool, safe: bool) -> i32;
@@ -293,8 +324,35 @@ mod ffi {
         fn search_source(self: &Core) -> Box<SearchSource>;
         fn text(self: &SearchSource) -> String;
         fn previous(self: &Core, index: u32) -> HistoryPage;
+        fn ai_recent_output(self: &Core, max_lines: u32) -> AiExtract;
         fn save(self: &Core, path: String) -> bool;
         fn save_result(self: &Core) -> String;
+        type AiHub;
+        fn new_ai_hub(root: String) -> Box<AiHub>;
+        fn set_enabled(self: &mut AiHub, enabled: bool) -> bool;
+        fn set_locked(self: &AiHub, locked: bool);
+        fn set_screen_locked(self: &AiHub, locked: bool);
+        fn pairing_code(self: &AiHub) -> String;
+        fn local_pairing_code(self: &AiHub) -> String;
+        fn regenerate_pairing_code(self: &AiHub) -> String;
+        fn revoke_all(self: &AiHub);
+        fn revoke_session(self: &AiHub, id: Token);
+        fn invalidate_session(self: &AiHub, id: Token);
+        fn active_grants_for_session(self: &AiHub, id: Token) -> u32;
+        fn has_pending(self: &AiHub, request_id: String) -> bool;
+        fn next_pending(self: &AiHub) -> AiPending;
+        fn approve(
+            self: &AiHub,
+            request_id: String,
+            id: Token,
+            text: String,
+            external_confirmed: bool,
+            initial_truncated: bool,
+            require_online: bool,
+        ) -> bool;
+        fn deny(self: &AiHub, request_id: String);
+        fn status(self: &AiHub) -> AiStatus;
+        fn ai_sanitize_text(raw: &str, max_lines: u32) -> AiExtract;
         type Recovery;
         fn open_recovery(root: String) -> Result<Box<Recovery>>;
         fn read_workspace(self: &Recovery) -> Result<String>;
@@ -310,6 +368,9 @@ fn default_fps() -> u32 {
     60
 }
 fn main() {
+    if std::env::args().any(|a| a == "--mcp") {
+        std::process::exit(mcp::run_stdio());
+    }
     std::process::exit(ffi::run_ui(
         std::env::args().any(|a| a == "--self-test"),
         std::env::args().any(|a| a == "--cpu"),

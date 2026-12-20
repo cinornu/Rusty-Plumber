@@ -5,6 +5,7 @@
 #include "search.h"
 #include "hostkeys.h"
 #include "workspace.h"
+#include "ai.h"
 #include <mutex>
 #include <cstdio>
 
@@ -96,6 +97,7 @@ class Window final : public QMainWindow {
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
     QLabel *stats, *status, *recoveryStatus, *logStatus;
+    QToolButton *aiStatus;
     QTimer logFlushTimer;
     QPushButton *prompt;
     WelcomeArt *artwork;
@@ -234,6 +236,13 @@ class Window final : public QMainWindow {
                 });
         };
         p->term->notice = [this, p](QString msg) { output(p, msg); };
+        p->stopAiSharing = [this, p] {
+            const auto st = p->core->state();
+            if (st.id.session != 0)
+                desk.ai->revoke_session(st.id);
+            renderStatus();
+            sync();
+        };
         {
             QSignalBlocker guard(ui.tabs);
             const int tab = ui.tabs->insertTab(homeOffset() + pages.size() - 1, p->address());
@@ -410,6 +419,9 @@ class Window final : public QMainWindow {
             if (question.exec() != QMessageBox::Yes || pages.value(index) != p || p->locked || p->saving)
                 return;
         }
+        const auto closingId = p->core->state().id;
+        if (closingId.session != 0)
+            desk.ai->invalidate_session(closingId);
         warnLogFlushFailure({p});
         delete take(index);
         if (desk.outputEnabled() &&
@@ -438,6 +450,8 @@ class Window final : public QMainWindow {
                 return;
             page->core->stop(state.id);
         }
+        if (state.id.session != 0)
+            desk.ai->invalidate_session(state.id);
         if (state.phase != Phase::Idle)
             warnLogFlushFailure({page});
         if (!page->start(state.phase != Phase::Idle))
@@ -673,6 +687,54 @@ class Window final : public QMainWindow {
             logStatus->setToolTip(QString());
             logStatus->hide();
         }
+        const auto ai = desk.ai->status();
+        const bool aiWanted = desk.config["ai_api_enabled"].toBool(false);
+        if (!ai.enabled && !(ai.failed && aiWanted)) {
+            aiStatus->hide();
+            aiStatus->setText(QString());
+            aiStatus->setToolTip(QString());
+        } else {
+            QString text;
+            if (ai.failed)
+                text = UiText::tr("AI API error");
+            else if (ai.locked)
+                text = UiText::tr("AI API locked");
+            else if (ai.pending_count > 0)
+                text = UiText::tr("AI request pending (%1)").arg(ai.pending_count);
+            else if (ai.active_grants > 0)
+                text = UiText::tr("AI sharing active (%1)").arg(ai.active_grants);
+            else
+                text = UiText::tr("AI API ready");
+            aiStatus->setText(text);
+            QString tip = qs(ai.endpoint);
+            if (!ai.detail.empty())
+                tip += QStringLiteral("\n") + qs(ai.detail);
+            aiStatus->setToolTip(tip.trimmed());
+            aiStatus->show();
+        }
+        updateAiSharingUi();
+    }
+    void updateAiSharingUi() {
+        for (int i = 0; i < pages.size(); ++i) {
+            auto p = pages.at(i);
+            const quint32 count =
+                p->locked ? 0 : desk.ai->active_grants_for_session(p->core->state().id);
+            p->setAiSharingCount(count);
+        }
+        for (int i = 0; i < pages.size(); ++i) {
+            auto p = pages.at(i);
+            const QString baseTitle = p->address() + " · " + p->label +
+                                      (p->files->transferring ? " ↕" : "");
+            const QString prefix = p->aiGrantCount > 0 ? QStringLiteral("[AI] ") : QString();
+            const QString tabTitle = prefix + baseTitle;
+            if (p->group()) {
+                const QString paneTitle = QString("#%1  ").arg(i + 1) + prefix + baseTitle;
+                p->showHeading(paneTitle, p == current());
+            }
+            const int tab = tabIndexForPage(i);
+            if (tab >= 0 && tab < ui.tabs->count() && tabTitle != ui.tabs->tabText(tab))
+                ui.tabs->setTabText(tab, tabTitle);
+        }
     }
     void showSites(const Sites &data) {
         ui.history->clear();
@@ -840,6 +902,24 @@ class Window final : public QMainWindow {
                     p->recovered->setFont(p->term->font());
             }
             updateLogTimer();
+            const bool wantAi = desk.config["ai_api_enabled"].toBool(false);
+            const auto aiSt = desk.ai->status();
+            if (!wantAi) {
+                if (aiSt.enabled || aiSt.failed)
+                    desk.ai->set_enabled(false);
+            } else if (!aiSt.enabled) {
+                desk.ai->set_locked(desk.accounts.vault->initialized() &&
+                                    !desk.accounts.vault->unlocked());
+                desk.ai->set_screen_locked(desk.accounts.isScreenLocked() ||
+                                           !desk.accounts.screenLockAvailable());
+                if (!desk.ai->set_enabled(true)) {
+                    const auto st = desk.ai->status();
+                    const auto msg = UiText::tr("AI read-only API error: %1")
+                                         .arg(st.detail.empty() ? UiText::tr("Could not start local API")
+                                                                : qs(st.detail));
+                    statusBar()->showMessage(msg, 12000);
+                }
+            }
         }
         const bool recordHistory = desk.config["record_history"].toBool(true);
         for (int i = 0; i < pages.size(); ++i) {
@@ -847,7 +927,14 @@ class Window final : public QMainWindow {
             auto old = p->notice;
             if (p->locked)
                 continue;
+            const auto prevPhase = p->term->phase;
+            const auto prevId = p->term->id;
             if (p->sync(*desk.book, recordHistory)) {
+                if (prevId.session != 0 && !sameTarget(prevId, p->term->id))
+                    desk.ai->invalidate_session(prevId);
+                else if (p->term->phase == Phase::Closed && prevPhase != Phase::Closed &&
+                         prevId.session != 0)
+                    desk.ai->revoke_session(prevId);
                 if (p->term->phase == Phase::Closed && p->term->id.attempt && desk.outputEnabled())
                     desk.outputDue = true;
                 desk.changed();
@@ -856,12 +943,6 @@ class Window final : public QMainWindow {
                     (p->term->phase == Phase::Online || p->term->phase == Phase::Closed))
                     p->focusContent();
             }
-            QString title = p->address() + " · " + p->label + (p->files->transferring ? " ↕" : "");
-            if (p->group())
-                p->showHeading(QString("#%1  ").arg(i + 1) + title, p == current());
-            const int tab = tabIndexForPage(i);
-            if (title != ui.tabs->tabText(tab))
-                ui.tabs->setTabText(tab, title);
             if (p == current() && p->notice != old)
                 statusBar()->showMessage(p->notice, 12000);
             p->core->poll_log_flush(false);
@@ -881,6 +962,8 @@ class Window final : public QMainWindow {
                     break;
                 }
             }
+            if (!desk.aiPromptOpen && (isActiveWindow() || desk.opened.value(0) == this))
+                desk.scheduleAiPrompt(this);
         }
     }
 
@@ -1074,8 +1157,18 @@ class Window final : public QMainWindow {
             renderStatus();
         });
         updateLogTimer();
+        aiStatus = new QToolButton;
+        aiStatus->setObjectName("aiStatus");
+        aiStatus->setAutoRaise(true);
+        aiStatus->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        aiStatus->hide();
+        connect(aiStatus, &QToolButton::clicked, this, [this] {
+            manageAiSharing(this, *desk.ai, desk.config["ai_api_enabled"].toBool(false));
+            renderStatus();
+        });
         statusBar()->addPermanentWidget(recoveryStatus);
         statusBar()->addPermanentWidget(logStatus);
+        statusBar()->addPermanentWidget(aiStatus);
         statusBar()->addPermanentWidget(stats);
         for (auto split : {ui.outer, ui.left})
             connect(split, &QSplitter::splitterMoved, this, [this] { desk.changed(); });
@@ -1228,7 +1321,16 @@ class Window final : public QMainWindow {
         for (auto target : targets)
             for (auto p : target->pages)
                 closingPages.append(p);
+        for (auto p : closingPages) {
+            if (!p || p->locked)
+                continue;
+            const auto st = p->core->state();
+            if (st.id.session != 0)
+                desk.ai->invalidate_session(st.id);
+        }
         warnLogFlushFailure(closingPages);
+        if (desk.quitting)
+            desk.ai->set_enabled(false);
         desk.checkpoint(desk.quitting);
         for (auto other : targets)
             if (other != this)
@@ -1254,6 +1356,59 @@ class Window final : public QMainWindow {
     }
     bool check();
 };
+inline void Workspace::scheduleAiPrompt(Window *preferred) {
+    if (aiPromptOpen || quitting || QApplication::activeModalWidget() || ai->status().locked)
+        return;
+    const auto req = ai->next_pending();
+    if (req.request_id.empty())
+        return;
+    QPointer<Window> targetWin =
+        preferred ? preferred : dynamic_cast<Window *>(QApplication::activeWindow());
+    if (!targetWin && !opened.isEmpty())
+        targetWin = opened.first();
+    if (!targetWin)
+        return;
+    aiPromptOpen = true;
+    QTimer::singleShot(0, &accounts, [this, targetWin, req] {
+        if (quitting || !targetWin || QApplication::activeModalWidget() || ai->status().locked ||
+            !ai->has_pending(req.request_id)) {
+            aiPromptOpen = false;
+            return;
+        }
+        QPointer<Window> activeWin = dynamic_cast<Window *>(QApplication::activeWindow());
+        if (!activeWin || !opened.contains(activeWin.data()))
+            activeWin = targetWin;
+        QList<Window *> orderedWins;
+        if (activeWin)
+            orderedWins.append(activeWin);
+        for (auto w : opened)
+            if (w && w != activeWin)
+                orderedWins.append(w);
+        QList<Page *> allPages;
+        QStringList labels;
+        int winNum = 0;
+        for (auto w : orderedWins) {
+            ++winNum;
+            for (int i = 0; i < w->pages.size(); ++i) {
+                auto *p = w->pages.at(i);
+                if (!p)
+                    continue;
+                const auto st = p->core->state();
+                allPages.append(p);
+                labels.append(QStringLiteral("[W%1 · T%2] %3 (#%4)")
+                                  .arg(winNum)
+                                  .arg(i + 1)
+                                  .arg(p->address())
+                                  .arg(st.id.session));
+            }
+        }
+        reviewAiRequest(activeWin, *ai, req, allPages, activeWin ? activeWin->current() : nullptr,
+                        labels);
+        aiPromptOpen = false;
+        if (!quitting && activeWin)
+            activeWin->sync();
+    });
+}
 inline bool dispatchCopyChord(QWidget *focus, bool repeat) {
     if (auto term = dynamic_cast<Terminal *>(focus))
         return term->handleCopyChord(repeat);
@@ -1350,18 +1505,39 @@ int32_t run_ui(bool test, bool safe) {
         return 0;
     languages.select(cfg["language"].toString());
     accounts.setMinutes(cfg["lock_minutes"].toInt());
-    Workspace desk{root, cfg, open_book(rs(root)), languages, accounts};
+    Workspace desk{root, cfg, open_book(rs(root)), languages, accounts, new_ai_hub(rs(root))};
     if (test) {
         Window window(desk);
         window.show();
         app.processEvents();
         return window.check() ? 0 : 1;
     }
-    accounts.accessChanged = [&desk] {
+    auto syncAiLocks = [&desk] {
+        desk.ai->set_locked(desk.accounts.vault->initialized() && !desk.accounts.vault->unlocked());
+        desk.ai->set_screen_locked(desk.accounts.isScreenLocked() ||
+                                   !desk.accounts.screenLockAvailable());
+    };
+    accounts.lockedHook = [&desk] {
+        desk.ai->revoke_all();
+        if (desk.accounts.vault->initialized())
+            desk.ai->set_locked(true);
+    };
+    accounts.accessChanged = [&desk, syncAiLocks] {
+        syncAiLocks();
         if (desk.outputEnabled())
             desk.refreshAccess();
     };
+    accounts.screenLockChanged = [syncAiLocks](bool) { syncAiLocks(); };
+    syncAiLocks();
     accounts.startupLogin();
+    syncAiLocks();
+    if (cfg["ai_api_enabled"].toBool(false)) {
+        if (!desk.ai->set_enabled(true)) {
+            const auto st = desk.ai->status();
+            qWarning("AI read-only API failed to start: %s",
+                     st.detail.empty() ? "unknown error" : qPrintable(qs(st.detail)));
+        }
+    }
     auto window = new Window(desk);
     window->setAttribute(Qt::WA_DeleteOnClose);
     desk.initialize();
@@ -1379,6 +1555,7 @@ int32_t run_ui(bool test, bool safe) {
             if (!failed.isEmpty())
                 qWarning("Continuous log flush incomplete on quit for %lld session(s).",
                          static_cast<long long>(failed.size()));
+            desk.ai->set_enabled(false);
             desk.checkpoint(true);
         }
         desk.finishWrite();

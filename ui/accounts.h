@@ -16,6 +16,7 @@ inline rust::String takeSecret(SecretEdit &edit) {
 class Accounts final : public QObject, public QAbstractNativeEventFilter {
     QTimer idle{this};
     bool available = true;
+    bool screenLocked = false;
 #ifdef Q_OS_WIN
     QWidget receiver;
 #endif
@@ -30,8 +31,12 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
     bool nativeEventFilter(const QByteArray &, void *message, qintptr *) override {
 #ifdef Q_OS_WIN
         auto msg = static_cast<MSG *>(message);
-        if (msg->message == WM_WTSSESSION_CHANGE && msg->wParam == WTS_SESSION_LOCK)
-            lock();
+        if (msg->message == WM_WTSSESSION_CHANGE) {
+            if (msg->wParam == WTS_SESSION_LOCK)
+                setScreenLocked(true);
+            else if (msg->wParam == WTS_SESSION_UNLOCK)
+                setScreenLocked(false);
+        }
 #else
         Q_UNUSED(message)
 #endif
@@ -229,6 +234,19 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
   public:
     rust::Box<Vault> vault;
     std::function<void()> accessChanged;
+    std::function<void()> lockedHook;
+    std::function<void(bool)> screenLockChanged;
+    bool screenLockAvailable() const { return available; }
+    bool isScreenLocked() const { return screenLocked; }
+    void setScreenLocked(bool locked) {
+        if (screenLocked == locked)
+            return;
+        screenLocked = locked;
+        if (locked)
+            lock();
+        if (screenLockChanged)
+            screenLockChanged(locked);
+    }
     bool prepareOutput(QWidget *parent) {
         if (!unlock(parent))
             return false;
@@ -248,7 +266,45 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         if (QGuiApplication::platformName() == "windows") {
             available = WTSRegisterSessionNotification(reinterpret_cast<HWND>(receiver.winId()),
                                                        NOTIFY_FOR_THIS_SESSION);
-            qApp->installNativeEventFilter(this);
+            if (available) {
+                LPWSTR buf = nullptr;
+                DWORD bytes = 0;
+                if (WTSQuerySessionInformationW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+                                                WTSSessionInfoEx, &buf, &bytes) &&
+                    buf && bytes >= sizeof(WTSINFOEXW)) {
+                    const auto *info = reinterpret_cast<const WTSINFOEXW *>(buf);
+                    if (info->Level == 1) {
+#ifdef WTS_SESSIONSTATE_LOCK
+                        const LONG lockedFlag = WTS_SESSIONSTATE_LOCK;
+#else
+                        const LONG lockedFlag = 0;
+#endif
+#ifdef WTS_SESSIONSTATE_UNLOCK
+                        const LONG unlockedFlag = WTS_SESSIONSTATE_UNLOCK;
+#else
+                        const LONG unlockedFlag = 1;
+#endif
+                        const LONG flags = info->Data.WTSInfoExLevel1.SessionFlags;
+                        if (flags == lockedFlag)
+                            screenLocked = true;
+                        else if (flags == unlockedFlag)
+                            screenLocked = false;
+                        else
+                            available = false;
+                    } else {
+                        available = false;
+                    }
+                } else {
+                    available = false;
+                }
+                if (buf)
+                    WTSFreeMemory(buf);
+                if (!available && receiver.internalWinId())
+                    WTSUnRegisterSessionNotification(
+                        reinterpret_cast<HWND>(receiver.internalWinId()));
+            }
+            if (available)
+                qApp->installNativeEventFilter(this);
         }
 #endif
     }
@@ -268,11 +324,15 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
     void lock() {
         idle.stop();
         vault->lock_accounts();
+        if (lockedHook)
+            lockedHook();
         if (accessChanged)
             accessChanged();
         for (auto widget : QApplication::topLevelWidgets()) {
             if (auto dialog = qobject_cast<QDialog *>(widget);
-                dialog && dialog->property("accountDialog").toBool())
+                dialog && (dialog->property("accountDialog").toBool() ||
+                           dialog->property("aiApprovalDialog").toBool() ||
+                           dialog->property("aiDialog").toBool()))
                 dialog->reject();
         }
     }

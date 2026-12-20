@@ -9,6 +9,7 @@ struct Workspace {
     rust::Box<Book> book;
     Languages &languages;
     Accounts &accounts;
+    rust::Box<AiHub> ai;
     quint64 settings = 1;
     QList<Window *> opened{};
     QTimer periodic{}, changes{}, outputs{};
@@ -20,7 +21,7 @@ struct Workspace {
     QFutureWatcher<Saved> *pending = nullptr;
     QByteArray written{};
     qint64 lastSaved = 0;
-    bool paused = false, quitting = false, finishing = false, accessPending = false;
+    bool paused = false, quitting = false, finishing = false, accessPending = false, aiPromptOpen = false;
     ~Workspace() {
         if (pending)
             pending->waitForFinished();
@@ -29,6 +30,7 @@ struct Workspace {
     bool outputEnabled() const { return enabled() && config["recover_output"].toBool(); }
     void refreshAccess();
     void scheduleOutputs();
+    void scheduleAiPrompt(Window *preferred = nullptr);
     int mode() const { return config["workspace_mode"].toInt(); }
     bool enabled() const { return mode() && config["record_history"].toBool(true); }
     void changed() {
