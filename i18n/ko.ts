@@ -886,6 +886,42 @@
         <translation>접속 기록 저장을 켜야 합니다. 주소와 배치만 저장하며 비밀번호와 출력은 제외합니다.</translation>
     </message>
     <message>
+        <source>Highlight terminal keywords</source>
+        <translation>터미널 키워드 강조</translation>
+    </message>
+    <message>
+        <source>Keep server colors and show tags only</source>
+        <translation>서버 색상 보존 (태그만 표시)</translation>
+    </message>
+    <message>
+        <source>Keyword highlight</source>
+        <translation>키워드 강조</translation>
+    </message>
+    <message>
+        <source>Warning</source>
+        <translation>주의</translation>
+    </message>
+    <message>
+        <source>Error</source>
+        <translation>오류</translation>
+    </message>
+    <message>
+        <source>Critical</source>
+        <translation>심각</translation>
+    </message>
+    <message>
+        <source>Highlight color</source>
+        <translation>강조 색상</translation>
+    </message>
+    <message>
+        <source>Restore default highlights</source>
+        <translation>강조 기본값 복원</translation>
+    </message>
+    <message>
+        <source>Each keyword must be up to 64 bytes, with at most 64 keywords and 1,024 bytes per level.</source>
+        <translation>각 키워드는 최대 64바이트이며, 분류마다 최대 64개·1,024바이트까지 입력할 수 있습니다.</translation>
+    </message>
+    <message>
         <source>Save encrypted output for all tabs in the workspace? Each tab keeps up to 2,000 rows or 2 MiB. Output may include commands and sensitive data. Saving pauses while locked.</source>
         <translation>작업 공간의 모든 탭에서 최근 출력을 암호화해 저장할까요? 탭마다 최근 2,000행과 2 MiB 중 먼저 도달하는 범위까지 보관합니다. 명령과 민감 정보가 포함될 수 있습니다. 잠긴 동안에는 저장을 중지합니다.</translation>
     </message>

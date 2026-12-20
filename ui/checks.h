@@ -93,7 +93,36 @@ inline bool Terminal::checkClipboard() {
     copied &= QApplication::clipboard()->text() == "한";
     QApplication::clipboard()->clear();
     output("글", 9);
-    return copied && anchor == -1;
+    if (!copied || anchor != -1)
+        return false;
+    // F6/T09: fixed left margin, coordinate round-trip, and highlight toggle preserving columns/selection.
+    const qreal marginBefore = leftMargin();
+    if (!qFuzzyCompare(marginBefore, 6 + gutterWidth()))
+        return false;
+    const auto cellCenter = cell(0, 0).center().toPoint();
+    if (position(cellCenter) != QPoint(0, 0))
+        return false;
+    anchor = 0;
+    tip = 1;
+    const int colsBefore = columns;
+    QJsonObject hcfg;
+    hcfg["font"] = font().family();
+    hcfg["size"] = font().pointSize() > 0 ? font().pointSize() : 10;
+    hcfg["highlight_enabled"] = false;
+    apply(hcfg);
+    bool highlightOk = !highlightEnabled && columns == colsBefore &&
+                       qFuzzyCompare(leftMargin(), marginBefore) && anchor == 0 && tip == 1;
+    hcfg["highlight_enabled"] = true;
+    hcfg["highlight_preserve_colors"] = true;
+    apply(hcfg);
+    highlightOk &= highlightEnabled && highlightPreserveColors && columns == colsBefore &&
+                   qFuzzyCompare(leftMargin(), marginBefore) && anchor == 0 && tip == 1;
+    hcfg["highlight_preserve_colors"] = false;
+    apply(hcfg);
+    highlightOk &= highlightEnabled && !highlightPreserveColors && columns == colsBefore &&
+                   qFuzzyCompare(leftMargin(), marginBefore) && anchor == 0 && tip == 1;
+    anchor = tip = -1;
+    return highlightOk;
 }
 inline bool Window::check() {
     DialogCheck dialogs;
@@ -134,6 +163,10 @@ inline bool Window::check() {
                 rose |= image.pixelColor(x, y) == QColor("#d94f70");
         if (!rose)
             return uiCheckFailed(__LINE__);
+        if (ui.tabs->count() != 1 || !hasHomeTab() || homeOffset() != 1 ||
+            ui.tabs->tabData(0).toString() != "home" ||
+            ui.tabs->tabButton(0, QTabBar::RightSide) != nullptr || !onHomeTab() || current())
+            return uiCheckFailed(__LINE__);
         QImage original(640, 320, QImage::Format_RGBA8888);
         original.fill(QColor(12, 34, 56, 128));
         const auto source = desk.root + "/sample.png";
@@ -151,12 +184,17 @@ inline bool Window::check() {
             sync();
             qApp->processEvents();
             auto center = artwork->mapTo(artView->viewport(), artwork->rect().center());
+            bool artOk = false;
+            if constexpr (kWelcomeImageEnabled) {
+                artOk = picture ? artwork->pixmap().size() == QSize(256, 128) &&
+                                      artwork->pixmap().toImage().pixelColor(0, 0).alpha() != 128
+                                : artwork->text() == "ASCII" && artwork->pixmap().isNull();
+            } else {
+                artOk = artwork->text() == "ASCII" && artwork->pixmap().isNull();
+            }
             if (prompt->text() != ">_" || !prompt->isVisible() || !artwork->isVisible() ||
                 (center - artView->viewport()->rect().center()).manhattanLength() > 2 ||
-                artView->geometry().bottom() >= prompt->geometry().top() ||
-                (picture ? artwork->pixmap().size() != QSize(256, 128) ||
-                               artwork->pixmap().toImage().pixelColor(0, 0).alpha() != 128
-                         : artwork->text() != "ASCII" || !artwork->pixmap().isNull()))
+                artView->geometry().bottom() >= prompt->geometry().top() || !artOk)
                 return uiCheckFailed(__LINE__);
         }
         settings["welcome_image"] = "";
@@ -164,6 +202,14 @@ inline bool Window::check() {
         ++desk.settings;
         sync();
         if (!artwork->isHidden() || prompt->text() != ">_")
+            return uiCheckFailed(__LINE__);
+        bool openedNew = false;
+        dialogs.inspect = [&](QDialog *d) {
+            openedNew = d->windowTitle() == UiText::tr("New SSH connection");
+            d->reject();
+        };
+        prompt->click();
+        if (!openedNew)
             return uiCheckFailed(__LINE__);
         const auto path = qEnvironmentVariable("RP_TEST_ART");
         if (!path.isEmpty()) {
@@ -428,6 +474,16 @@ inline bool Window::check() {
     auto second = new Page(desk.root, "192.0.2.1", 2222, config);
     adopt(first);
     adopt(second);
+    if (!hasHomeTab() || homeOffset() != 1 || ui.tabs->tabData(0).toString() != "home" ||
+        ui.tabs->tabButton(0, QTabBar::RightSide) != nullptr || ui.tabs->count() != 3 ||
+        ui.tabs->currentIndex() != tabIndexForPage(second) || current() != second)
+        return uiCheckFailed(__LINE__);
+    ui.tabs->setCurrentIndex(0);
+    if (!onHomeTab() || current() || ui.pages->currentIndex() != 0)
+        return uiCheckFailed(__LINE__);
+    ui.tabs->setCurrentIndex(tabIndexForPage(second));
+    if (onHomeTab() || current() != second)
+        return uiCheckFailed(__LINE__);
     State rejected{{1, 1}, Phase::Closed, rs("TCP connection refused"), false, true};
     second->showFailure(rejected);
     if (second->failure->isHidden() || !second->failure->text().contains("접속 실패") ||
@@ -449,8 +505,8 @@ inline bool Window::check() {
         endpointText("192.0.2.1", 22) != "192.0.2.1:22" ||
         closeQuestion(second) != "[192.0.2.1:2222]\n세션 로그를 저장하지 않고 종료할까요?" ||
         first->address() != "[test-a:22]" || second->fileAddress() != "192.0.2.1:2222" ||
-        !ui.tabs->tabText(0).startsWith("[test-a:22] · ") ||
-        !ui.tabs->tabText(1).startsWith("[192.0.2.1:2222] · "))
+        !ui.tabs->tabText(tabIndexForPage(first)).startsWith("[test-a:22] · ") ||
+        !ui.tabs->tabText(tabIndexForPage(second)).startsWith("[192.0.2.1:2222] · "))
         return uiCheckFailed(__LINE__);
     bool asked = false;
     dialogs.inspect = [&](QDialog *dialog) {
@@ -530,7 +586,8 @@ inline bool Window::check() {
     first->inspection->close();
     auto colors = menuAction(firstMenu, "탭 색상 지정")->menu();
     colors->actions().first()->trigger();
-    if (!first->tabColor.isValid() || ui.tabs->tabData(0).value<QColor>() != first->tabColor ||
+    if (!first->tabColor.isValid() ||
+        ui.tabs->tabData(tabIndexForPage(first)).value<QColor>() != first->tabColor ||
         second->tabColor.isValid() || current() != second)
         return uiCheckFailed(__LINE__);
     colors->actions().last()->trigger();
@@ -701,6 +758,44 @@ inline bool Window::check() {
     };
     if (configure(this, desk.root, gpuConfig, {}) || !noSession)
         return uiCheckFailed(__LINE__);
+    bool highlightUiOk = false;
+    auto highlightCfg = config;
+    dialogs.inspect = [&](QDialog *d) {
+        if (auto tabs = d->findChild<QTabWidget *>())
+            tabs->setCurrentIndex(2);
+        auto enabled = d->findChild<QCheckBox *>("highlightEnabled");
+        auto preserve = d->findChild<QCheckBox *>("highlightPreserveColors");
+        auto warn = d->findChild<QLineEdit *>("highlightWarn");
+        auto err = d->findChild<QLineEdit *>("highlightError");
+        auto crit = d->findChild<QLineEdit *>("highlightCritical");
+        auto warnColor = d->findChild<QPushButton *>("highlightWarnColor");
+        auto errColor = d->findChild<QPushButton *>("highlightErrorColor");
+        auto critColor = d->findChild<QPushButton *>("highlightCriticalColor");
+        auto reset = d->findChild<QPushButton *>("resetHighlight");
+        if (enabled && preserve && warn && err && crit && warnColor && errColor && critColor &&
+            reset && enabled->isChecked() && !preserve->isChecked() && preserve->isEnabled() &&
+            warn->text() == "CAUTION, WARN, WARNING, 주의, 경고" &&
+            err->text() == "ERROR, FAILED, 오류, 실패" &&
+            crit->text() == "CRITICAL, FATAL, 심각, 치명적" && warnColor->text() == "#f0c674" &&
+            errColor->text() == "#ff8182" && critColor->text() == "#ff5572") {
+            enabled->setChecked(false);
+            const bool disabledOk = !preserve->isEnabled() && !warn->isEnabled() &&
+                                    !err->isEnabled() && !crit->isEnabled() &&
+                                    !warnColor->isEnabled() && !errColor->isEnabled() &&
+                                    !critColor->isEnabled() && reset->isEnabled();
+            warn->setText("changed");
+            reset->click();
+            highlightUiOk = disabledOk && enabled->isChecked() && !preserve->isChecked() &&
+                            preserve->isEnabled() && warn->isEnabled() && err->isEnabled() &&
+                            crit->isEnabled() && warnColor->isEnabled() && errColor->isEnabled() &&
+                            critColor->isEnabled() &&
+                            warn->text() == "CAUTION, WARN, WARNING, 주의, 경고" &&
+                            warnColor->text() == "#f0c674";
+        }
+        d->reject();
+    };
+    if (configure(this, desk.root, highlightCfg, {}) || !highlightUiOk)
+        return uiCheckFailed(__LINE__);
     auto selectLanguage = [&](const QString &code) {
         auto prefs = findChild<QAction *>("preferences");
         if (!prefs)
@@ -715,9 +810,12 @@ inline bool Window::check() {
             }
             if (auto tabs = d->findChild<QTabWidget *>())
                 tabs->setCurrentIndex(2);
+            auto welcomeType = d->findChild<QComboBox *>("welcomeType");
             auto editArt = d->findChild<QPushButton *>("editArt");
             auto record = d->findChild<QCheckBox *>("recordHistory");
-            if (!editArt || !record || record->isChecked() != (code == "en")) {
+            if (!welcomeType || welcomeType->isEnabled() != kWelcomeImageEnabled ||
+                (!kWelcomeImageEnabled && welcomeType->currentIndex() != 0) || !editArt || !record ||
+                record->isChecked() != (code == "en")) {
                 d->reject();
                 return;
             }
@@ -735,7 +833,7 @@ inline bool Window::check() {
         prefs->trigger();
         sync();
         auto stored = QJsonDocument::fromJson(qs(load_settings(rs(desk.root))).toUtf8()).object();
-        return prompt->textFormat() == Qt::PlainText && prompt->text() == ">_" &&
+        return prompt->text() == ">_" &&
                artwork->text() == (code == "en" ? "   <test>\n  /--/" : "") &&
                stored["language"].toString() == code &&
                stored["record_history"].toBool() == (code != "en") &&
@@ -762,13 +860,15 @@ inline bool Window::check() {
     if (!selectLanguage("en") ||
         !fileToolsMatch(second->files, {"Home", "Up", "Refresh", "Upload file", "Download"}) ||
         summaryCheck.question() != "There are currently 4 active sessions. Exit?" ||
-        ui.book->tabText(0) != "History" || search->text() != "Search session" ||
+        ui.tabs->tabText(0) != "Home" || ui.book->tabText(0) != "History" ||
+        search->text() != "Search session" ||
         menuBar()->actions().first()->text() != "Session" || ui.dock->text() != "Dock" ||
         second->files->findChild<QTreeWidget *>()->headerItem()->text(1) != "Size" ||
         second->files->findChild<QLineEdit *>("remotePath")->placeholderText() != "Remote folder" ||
         second->footer->findChild<QLabel *>()->text() != "Disconnected." ||
         translatedMessage("Authentication error") != "Authentication error" || !selectLanguage("ko") ||
-        ui.book->tabText(0) != "접속 기록" || search->text() != "세션 검색" ||
+        ui.tabs->tabText(0) != "홈" || ui.book->tabText(0) != "접속 기록" ||
+        search->text() != "세션 검색" ||
         translatedMessage("Authentication error") != "인증 오류" ||
         current()->core.operator->() != identity)
         return uiCheckFailed(__LINE__);
@@ -849,7 +949,7 @@ inline bool Window::check() {
         ui.history->item(0)->text() != "[192.0.2.1:22] 12-15 09:05" ||
         ui.history->item(1)->text() != "개발\n[192.0.2.1:2222] 12-15 09:05" ||
         ui.favorites->item(0)->text() != "개발\n[192.0.2.1:2222]" ||
-        !ui.tabs->tabText(1).startsWith("[192.0.2.1:2222] · ") ||
+        !ui.tabs->tabText(tabIndexForPage(second)).startsWith("[192.0.2.1:2222] · ") ||
         ui.history->item(1)->data(Qt::UserRole + 1).toInt() != 2222 ||
         ui.history->item(0)->icon().pixmap(16).toImage() !=
             toolIcon(Tool::Session).pixmap(16).toImage() ||
@@ -862,7 +962,7 @@ inline bool Window::check() {
     if (ui.outer->sizes() == horizontal || ui.left->sizes() == vertical) {
         return uiCheckFailed(__LINE__);
     }
-    if (ui.history->currentRow() != 0 || ui.tabs->currentIndex() != 1) {
+    if (ui.history->currentRow() != 0 || ui.tabs->currentIndex() != tabIndexForPage(second)) {
         return uiCheckFailed(__LINE__);
     }
     for (auto splitter : {ui.outer, ui.left}) {
@@ -1103,7 +1203,7 @@ inline bool Window::check() {
         !second->term->inputTarget || first->term->inputTarget ||
         preview.result() != QDialog::Rejected || !status->toolTip().startsWith(second->address()) ||
         ui.files->currentWidget() != second->files || !first->files->transferring ||
-        !ui.tabs->tabText(0).endsWith(" ↕") || group->sizes() != ratio) {
+        !ui.tabs->tabText(tabIndexForPage(first)).endsWith(" ↕") || group->sizes() != ratio) {
         qWarning() << "Split selection, active window, focus, input, preview, sizes:"
                    << (current() == second) << isActiveWindow() << second->term->hasFocus()
                    << second->term->inputTarget << preview.result() << group->sizes() << ratio;
@@ -1176,15 +1276,16 @@ inline bool Window::check() {
     }
     auto address = second->core.operator->();
     auto position = ui.tabs->mapToGlobal(QPoint(25, 50));
-    ui.tabs->preview(1, true);
+    ui.tabs->preview(tabIndexForPage(second), true);
     if (second->isVisible() || second->files->isVisible())
         return uiCheckFailed(__LINE__);
-    ui.tabs->preview(1, false);
+    ui.tabs->preview(tabIndexForPage(second), false);
     if (!second->isVisible() || !second->files->isVisible())
         return uiCheckFailed(__LINE__);
     QPointer<Window> detached = detach(1, position);
     if (!detached || detached == this || current() != first || detached->current() != second ||
         first->group() || second->group() || !first->heading->isHidden() ||
+        detached->hasHomeTab() || detached->homeOffset() != 0 ||
         !detached->ui.tabs->tabText(0).startsWith("[192.0.2.1:2222] · ") ||
         detached->ui.tabs->tabData(0).value<QColor>() != category || !detached->floating ||
         detached->ui.left->isVisible() || detached->ui.tools->isVisible() ||
@@ -1255,9 +1356,9 @@ inline bool Window::check() {
     } else
         detached->ui.tabs->moveTabTo(0, ui.tabs, position);
     if (detached->isVisible() || current() != second || pages.size() != 2 ||
-        !ui.tabs->tabText(1).startsWith("[192.0.2.1:2222] · ") ||
-        ui.tabs->tabData(1).value<QColor>() != category || current()->core.operator->() != address ||
-        !second->files->isVisible())
+        !ui.tabs->tabText(tabIndexForPage(second)).startsWith("[192.0.2.1:2222] · ") ||
+        ui.tabs->tabData(tabIndexForPage(second)).value<QColor>() != category ||
+        current()->core.operator->() != address || !second->files->isVisible())
         return uiCheckFailed(__LINE__);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     if (detached)
@@ -1559,8 +1660,9 @@ inline bool Window::check() {
         QKeyEvent press(QEvent::KeyPress, code, Qt::NoModifier);
         QApplication::sendEvent(current()->term, &press);
         QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
-        return isVisible() && !floating && pages.isEmpty() && ui.tabs->count() == 0 &&
-               ui.pages->currentIndex() == 0 && ui.files->currentIndex() == 0 && ui.tools->isVisible();
+        return isVisible() && !floating && pages.isEmpty() && ui.tabs->count() == homeOffset() &&
+               hasHomeTab() && onHomeTab() && ui.pages->currentIndex() == 0 &&
+               ui.files->currentIndex() == 0 && ui.tools->isVisible();
     };
     if (!closeWithEnter(Qt::Key_Return))
         return uiCheckFailed(__LINE__);
@@ -1793,8 +1895,9 @@ inline bool Window::check() {
             auto bar = main.ui.tabs;
             if (session.opened.size() != 2 || !session.written.contains("float.example") ||
                 session.capture().size() != 2 || !main.onLockedGroup() || main.current() ||
-                bar->tabText(bar->currentIndex()) != "잠긴 탭 (3)" || bar->isTabVisible(0) ||
-                bar->isTabVisible(1) || session.opened.last()->isVisible() ||
+                bar->tabText(bar->currentIndex()) != "잠긴 탭 (3)" || !bar->isTabVisible(0) ||
+                bar->isTabVisible(main.tabIndexForPage(0)) || bar->isTabVisible(main.tabIndexForPage(1)) ||
+                session.opened.last()->isVisible() ||
                 !main.lockedView->isVisible() || !main.recoveryStatus->text().contains("저장 보류"))
                 return uiCheckFailed(__LINE__);
             auto unlockDialog = [](QDialog *d) {
@@ -1811,7 +1914,8 @@ inline bool Window::check() {
             qApp->processEvents();
             settleActivation(main);
             if (!access.vault->unlocked() || !main.current() || main.current() != main.pages[1] ||
-                !session.opened.last()->isVisible() || bar->count() != 2 || !main.pages[0]->recovered ||
+                !session.opened.last()->isVisible() || bar->count() != main.homeOffset() + 2 ||
+                !main.pages[0]->recovered ||
                 !main.pages[0]->recovered->isReadOnly() || !main.current()->recovered ||
                 main.current()->term->isVisible() || main.focusWidget() != main.current()->recovered ||
                 !main.current()->recovered->hasFocus())
@@ -1838,13 +1942,15 @@ inline bool Window::check() {
             main.adopt(live);
             access.lock();
             qApp->processEvents();
-            if (main.current() != live || !live->isVisible() || bar->tabText(3) != "잠긴 탭 (3)" ||
+            if (main.current() != live || !live->isVisible() ||
+                bar->tabText(main.lockedGroupTab()) != "잠긴 탭 (3)" ||
                 main.pages[0]->recovered || main.pages[1]->recovered ||
                 !session.opened.last()->hiddenForLock || main.pages[0]->start(true))
                 return uiCheckFailed(__LINE__);
             session.config["recover_output"] = false;
             session.reconfigure(true, true);
-            if (bar->count() != 3 || main.current() != live || !bar->isTabVisible(0) ||
+            if (bar->count() != main.homeOffset() + 3 || main.current() != live ||
+                !bar->isTabVisible(main.tabIndexForPage(0)) ||
                 session.outputs.isActive() || !session.opened.last()->isVisible())
                 return uiCheckFailed(__LINE__);
             if (!access.vault->reset_accounts())

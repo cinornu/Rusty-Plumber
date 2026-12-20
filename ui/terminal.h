@@ -63,6 +63,8 @@ class Terminal final : public QWidget {
     Surface *gl = nullptr;
     bool localChange = true, movingGpu = false;
     bool blocked = false, light = false, dragging = false;
+    bool highlightEnabled = true, highlightPreserveColors = false;
+    QColor highlightColors[3]{QColor("#f0c674"), QColor("#ff8182"), QColor("#ff5572")};
     qreal cw = 9, ch = 18, baseline = 14;
     int columns = 80, rows = 24;
     int angleRemainder = 0, pixelRemainder = 0, remoteRemainder = 0;
@@ -71,9 +73,13 @@ class Terminal final : public QWidget {
     QString preedit;
     bool resettingIme = false, committed = false;
     Qt::MouseButton reported = Qt::NoButton;
-    QRectF cell(int x, int y, int width = 1) const { return {6 + x * cw, 6 + y * ch, width * cw, ch}; }
+    qreal gutterWidth() const { return qCeil(cw * 2) + 4; }
+    qreal leftMargin() const { return 6 + gutterWidth(); }
+    QRectF cell(int x, int y, int width = 1) const {
+        return {leftMargin() + x * cw, 6 + y * ch, width * cw, ch};
+    }
     QPoint position(QPoint p) const {
-        return {qBound(0, int((p.x() - 6) / cw), columns - 1),
+        return {qBound(0, int((p.x() - leftMargin()) / cw), columns - 1),
                 qBound(0, int((p.y() - 6) / ch), rows - 1)};
     }
     int index(QPoint p) const {
@@ -96,22 +102,51 @@ class Terminal final : public QWidget {
         }
         QFont regular = font(), bold = regular;
         bold.setBold(true);
-        for (const auto &row : lines)
+        auto tagColor = [this](uint level) -> QColor {
+            const auto &base = highlightColors[level - 1];
+            return light ? base.darker(145) : base;
+        };
+        for (const auto &row : lines) {
+            if (highlightEnabled && row.tag >= 1 && row.tag <= 3) {
+                QRectF gutter(4, 6 + row.y * ch, gutterWidth() - 2, ch);
+                if (region.isEmpty() || region.intersects(gutter.toAlignedRect())) {
+                    const auto accent = tagColor(row.tag);
+                    p.fillRect(QRectF(gutter.x(), gutter.y() + 2, 2.5, ch - 4), accent);
+                    p.setPen(accent);
+                    p.setFont(bold);
+                    static constexpr const char *symbols[3] = {"!", "×", "‼"};
+                    p.drawText(gutter.adjusted(3, 0, 0, 0), Qt::AlignCenter,
+                               QString::fromUtf8(symbols[row.tag - 1]));
+                }
+            }
             for (const auto &g : row.cells) {
                 auto r = cell(g.x, g.y, g.wide ? 2 : 1);
                 if (!region.isEmpty() && !region.intersects(r.toAlignedRect()))
                     continue;
-                bool marked = selected(g);
-                if (marked || g.bg != 257)
-                    p.fillRect(r, marked ? Theme::selection : color(g.bg));
+                const bool marked = selected(g);
+                const bool hasServerColor = g.fg != 256 || g.bg != 257;
+                const bool applyHighlight = highlightEnabled && g.highlight >= 1 && g.highlight <= 3 &&
+                                            (!highlightPreserveColors || !hasServerColor);
+                if (marked) {
+                    p.fillRect(r, Theme::selection);
+                } else {
+                    if (g.bg != 257)
+                        p.fillRect(r, color(g.bg));
+                    if (applyHighlight) {
+                        QColor tint = highlightColors[g.highlight - 1];
+                        tint.setAlpha(light ? 48 : 54);
+                        p.fillRect(r, tint);
+                    }
+                }
                 if (!g.underline && (!g.len || (g.len == 1 && row.text.data()[g.start] == ' ')))
                     continue;
-                p.setPen(marked ? Qt::white : color(g.fg));
-                p.setFont(g.bold ? bold : regular);
+                p.setPen(marked ? Qt::white : applyHighlight ? tagColor(g.highlight) : color(g.fg));
+                p.setFont((g.bold || applyHighlight) ? bold : regular);
                 p.drawText(QPointF(r.x(), r.y() + baseline), glyphText(row, g));
                 if (g.underline)
                     p.drawLine(r.bottomLeft() - QPointF(0, 1), r.bottomRight() - QPointF(0, 1));
             }
+        }
         auto caret = cell(frame.x, frame.y);
         if (phase == Phase::Online && frame.cursor && hasFocus()) {
             p.setPen(color(256));
@@ -133,7 +168,7 @@ class Terminal final : public QWidget {
         cw = snap(fm.horizontalAdvance('M'));
         ch = snap(fm.height() + 2);
         baseline = snap(fm.ascent() + 1);
-        const int cols = qBound(2, int((width() - 12) / cw), 500);
+        const int cols = qBound(2, int((width() - leftMargin() - 6) / cw), 500);
         const int heightInRows = qBound(1, int((height() - 12) / ch), 250);
         if (cols != columns || heightInRows != rows) {
             columns = cols;
@@ -456,6 +491,19 @@ class Terminal final : public QWidget {
     }
     void apply(const QJsonObject &cfg) {
         core.set_limits(cfg["history_lines"].toInt(2048), cfg["archive_mib"].toInt(4));
+        highlightEnabled = cfg["highlight_enabled"].toBool(true);
+        highlightPreserveColors = cfg["highlight_preserve_colors"].toBool(false);
+        auto pickColor = [&](const char *key, const char *fallback) {
+            QColor c(cfg[key].toString(fallback));
+            return c.isValid() ? c : QColor(fallback);
+        };
+        highlightColors[0] = pickColor("highlight_warn_color", "#f0c674");
+        highlightColors[1] = pickColor("highlight_error_color", "#ff8182");
+        highlightColors[2] = pickColor("highlight_critical_color", "#ff5572");
+        core.set_highlight(
+            highlightEnabled, rs(cfg["highlight_warn"].toString("CAUTION, WARN, WARNING, 주의, 경고")),
+            rs(cfg["highlight_error"].toString("ERROR, FAILED, 오류, 실패")),
+            rs(cfg["highlight_critical"].toString("CRITICAL, FATAL, 심각, 치명적")));
         light = cfg["light"].toBool();
         right = cfg["right"].toInt();
         copyKey = shortcut(cfg, "copy");

@@ -170,6 +170,7 @@ pub struct Core {
     saved: Arc<Mutex<String>>,
     endpoint: Option<(String, u16)>,
     limits: (u32, u32),
+    highlight: crate::highlight::HighlightRules,
 }
 fn shared_runtime() -> Arc<Runtime> {
     thread_local! {
@@ -206,6 +207,7 @@ pub fn new_core(root: String) -> Box<Core> {
         saved: Default::default(),
         endpoint: None,
         limits: (2048, 4),
+        highlight: crate::highlight::HighlightRules::default(),
     })
 }
 impl Core {
@@ -293,10 +295,11 @@ impl Core {
         let (tx, input) = mpsc::channel(128);
         let size = self.size.subscribe();
         let link = Arc::new(Link::new(id, *size.borrow(), Some(tx.clone())));
-        link.screen
-            .lock()
-            .unwrap()
-            .set_limits(self.limits.0, self.limits.1);
+        {
+            let mut screen = link.screen.lock().unwrap();
+            screen.set_limits(self.limits.0, self.limits.1);
+            screen.set_highlight(self.highlight.clone());
+        }
         if let Ok(ip) = host.parse() {
             link.set_peer(ip);
         }
@@ -388,6 +391,11 @@ impl Core {
     pub fn set_limits(&mut self, lines: u32, mib: u32) {
         self.limits = (lines, mib);
         self.link.screen.lock().unwrap().set_limits(lines, mib);
+    }
+    pub fn set_highlight(&mut self, enabled: bool, warn: String, error: String, critical: String) {
+        let rules = crate::highlight::HighlightRules::new(enabled, &warn, &error, &critical);
+        self.highlight = rules.clone();
+        self.link.screen.lock().unwrap().set_highlight(rules);
     }
     pub fn scroll(&self, delta: i32) {
         self.link.screen.lock().unwrap().scroll(delta)

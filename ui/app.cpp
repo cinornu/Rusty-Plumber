@@ -96,16 +96,54 @@ class Window final : public QMainWindow {
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
     QLabel *stats, *status, *recoveryStatus;
-    QLabel *prompt;
+    QPushButton *prompt;
     WelcomeArt *artwork;
     QScrollArea *artView;
     QWidget *lockedView;
     QPointer<Page> beforeLock;
     bool hiddenForLock = false;
-    bool onLockedGroup() const { return ui.tabs->currentIndex() == pages.size(); }
+    bool hasHomeTab() const {
+        return ui.tabs->count() > 0 && ui.tabs->tabData(0).toString() == "home";
+    }
+    int homeOffset() const { return hasHomeTab() ? 1 : 0; }
+    int pageIndexForTab(int tab) const {
+        const int index = tab - homeOffset();
+        return index >= 0 && index < pages.size() ? index : -1;
+    }
+    int tabIndexForPage(int index) const {
+        return index >= 0 && index < pages.size() ? index + homeOffset() : -1;
+    }
+    int tabIndexForPage(const Page *p) const { return tabIndexForPage(pages.indexOf(p)); }
+    int lockedGroupTab() const { return homeOffset() + pages.size(); }
+    bool onHomeTab() const { return hasHomeTab() && ui.tabs->currentIndex() == 0; }
+    bool onLockedGroup() const {
+        const int idx = ui.tabs->currentIndex();
+        return idx >= 0 && idx == lockedGroupTab() && ui.tabs->tabData(idx).toString() == "locked";
+    }
+    Page *pageAtTab(int tab) const {
+        const int index = pageIndexForTab(tab);
+        return index >= 0 ? pages.at(index) : nullptr;
+    }
     Page *current() const {
-        auto page = pages.value(ui.tabs->currentIndex());
+        auto page = pageAtTab(ui.tabs->currentIndex());
         return page && !page->locked ? page : nullptr;
+    }
+    void syncHomeTab() {
+        QSignalBlocker guard(ui.tabs);
+        const int prev = ui.tabs->currentIndex();
+        if (!floating && !hasHomeTab()) {
+            ui.tabs->insertTab(0, toolIcon(Tool::Home), UiText::tr("Home"));
+            for (auto side : {QTabBar::LeftSide, QTabBar::RightSide})
+                ui.tabs->setTabButton(0, side, nullptr);
+            ui.tabs->setTabData(0, QStringLiteral("home"));
+            ui.tabs->setCurrentIndex(prev >= 0 ? prev + 1 : 0);
+        } else if (floating && hasHomeTab()) {
+            ui.tabs->removeTab(0);
+            if (prev > 0)
+                ui.tabs->setCurrentIndex(prev - 1);
+            else if (ui.tabs->count() > 0)
+                ui.tabs->setCurrentIndex(0);
+        }
     }
     QAction *action(const char *text, Tool icon, std::function<void()> handler) {
         auto a = captions.bind(new QAction(toolIcon(icon), {}, this), text);
@@ -154,6 +192,7 @@ class Window final : public QMainWindow {
         if (value)
             mainGeometry = saveGeometry();
         floating = value;
+        syncHomeTab();
         desk.changed();
         ui.tools->setVisible(!value);
         menuBar()->setVisible(!value);
@@ -173,7 +212,7 @@ class Window final : public QMainWindow {
         p->term->activated = [this, p] {
             if (!switching && !ui.tabs->dragging && current() != p && p->isVisible() && p->group() &&
                 p->group() == ui.pages->currentWidget())
-                ui.tabs->setCurrentIndex(pages.indexOf(p));
+                ui.tabs->setCurrentIndex(tabIndexForPage(p));
         };
         pages.append(p);
         ui.pages->addWidget(p);
@@ -197,14 +236,16 @@ class Window final : public QMainWindow {
         p->term->notice = [this, p](QString msg) { output(p, msg); };
         {
             QSignalBlocker guard(ui.tabs);
-            ui.tabs->setCurrentIndex(ui.tabs->insertTab(pages.size() - 1, p->address()));
-            ui.tabs->setTabData(ui.tabs->currentIndex(), p->tabColor);
+            const int tab = ui.tabs->insertTab(homeOffset() + pages.size() - 1, p->address());
+            ui.tabs->setCurrentIndex(tab);
+            ui.tabs->setTabData(tab, p->tabColor);
         }
         selectPage();
     }
     Page *take(int index) {
         QScopedValueRollback<bool> guardFocus(switching, true);
         auto p = pages.at(index);
+        const int tab = tabIndexForPage(index);
         auto neighbor = leaveGroup(p);
         pages.removeAt(index);
         p->core->set_active(false);
@@ -216,10 +257,10 @@ class Window final : public QMainWindow {
         p->term->notice = {};
         {
             QSignalBlocker guard(ui.tabs);
-            const bool wasCurrent = ui.tabs->currentIndex() == index;
-            ui.tabs->removeTab(index);
+            const bool wasCurrent = ui.tabs->currentIndex() == tab;
+            ui.tabs->removeTab(tab);
             if (wasCurrent && neighbor && !neighbor->locked)
-                ui.tabs->setCurrentIndex(pages.indexOf(neighbor));
+                ui.tabs->setCurrentIndex(tabIndexForPage(neighbor));
         }
         ui.pages->removeWidget(p);
         ui.files->removeWidget(p->files);
@@ -270,7 +311,7 @@ class Window final : public QMainWindow {
             target->showNormal();
         target->raise();
         target->activateWindow();
-        if (pages.isEmpty() && !ui.tabs->count()) {
+        if (pages.isEmpty() && ui.tabs->count() <= homeOffset()) {
             desk.opened.removeOne(this);
             for (auto other : desk.opened)
                 if (other->origin == this)
@@ -289,7 +330,7 @@ class Window final : public QMainWindow {
             return nullptr;
         auto size = p->size() + QSize(6, ui.tabs->height() + 12);
         auto other = this;
-        if (ui.tabs->count() > 1) {
+        if (ui.tabs->count() > homeOffset() + 1) {
             other = new Window(desk);
             other->origin = this;
             other->setAttribute(Qt::WA_DeleteOnClose);
@@ -364,7 +405,7 @@ class Window final : public QMainWindow {
         if (p == current())
             selectPage();
         else
-            ui.tabs->setCurrentIndex(pages.indexOf(p));
+            ui.tabs->setCurrentIndex(tabIndexForPage(p));
     }
     void splitPage(Page *page, Page *other, Qt::Orientation direction) {
         if (!pages.contains(page) || !pages.contains(other) || page->locked || other->locked ||
@@ -480,9 +521,9 @@ class Window final : public QMainWindow {
                 return;
             page->tabColor = color;
             desk.changed();
-            const int index = pages.indexOf(page);
-            ui.tabs->setTabData(index, color);
-            ui.tabs->update(ui.tabs->tabRect(index));
+            const int tab = tabIndexForPage(page);
+            ui.tabs->setTabData(tab, color);
+            ui.tabs->update(ui.tabs->tabRect(tab));
         });
         menu.addSeparator();
         menu.addAction(UiText::tr("Session information"), this, [=] {
@@ -678,7 +719,7 @@ class Window final : public QMainWindow {
         updateBook();
         if (settings != desk.settings) {
             settings = desk.settings;
-            if (desk.config["show_image"].toBool())
+            if (kWelcomeImageEnabled && desk.config["show_image"].toBool())
                 artwork->apply({}, desk.config["welcome_image"].toString());
             else
                 artwork->apply(desk.config["welcome_art"].toString());
@@ -695,6 +736,8 @@ class Window final : public QMainWindow {
             if (language != selected) {
                 language = selected;
                 captions.refresh();
+                if (hasHomeTab())
+                    ui.tabs->setTabText(0, UiText::tr("Home"));
                 ui.book->setTabText(0, UiText::tr("History"));
                 ui.book->setTabText(1, UiText::tr("Favorites"));
                 statusBar()->clearMessage();
@@ -730,8 +773,9 @@ class Window final : public QMainWindow {
             QString title = p->address() + " · " + p->label + (p->files->transferring ? " ↕" : "");
             if (p->group())
                 p->showHeading(QString("#%1  ").arg(i + 1) + title, p == current());
-            if (title != ui.tabs->tabText(i))
-                ui.tabs->setTabText(i, title);
+            const int tab = tabIndexForPage(i);
+            if (title != ui.tabs->tabText(tab))
+                ui.tabs->setTabText(tab, title);
             if (p == current() && p->notice != old)
                 statusBar()->showMessage(p->notice, 12000);
         }
@@ -839,14 +883,16 @@ class Window final : public QMainWindow {
         connect(lock, &QAction::triggered, this, [this] { desk.accounts.lock(); });
         auto welcome = new QWidget;
         auto intro = new QVBoxLayout(welcome);
-        prompt = new QLabel(">_");
+        prompt = new QPushButton(">_");
         QFont promptFont("D2Coding", 25, QFont::Bold);
         Theme::smooth(promptFont);
         prompt->setFont(promptFont);
-        prompt->setAlignment(Qt::AlignCenter);
-        prompt->setTextFormat(Qt::PlainText);
-        prompt->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        prompt->setFlat(true);
+        prompt->setAutoDefault(false);
+        prompt->setCursor(Qt::PointingHandCursor);
         prompt->setObjectName("prompt");
+        captions.bind(prompt, QT_TRANSLATE_NOOP("UiText", "New SSH connection"), "toolTip");
+        connect(prompt, &QPushButton::clicked, this, [this] { begin(); });
         auto hint = captions.bind(
             new QLabel, QT_TRANSLATE_NOOP(
                             "UiText", "Select Connect or double-click an item in connection history."));
@@ -865,7 +911,7 @@ class Window final : public QMainWindow {
         artView->setWidget(artwork);
         artView->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
         intro->addWidget(artView, 1);
-        intro->addWidget(prompt);
+        intro->addWidget(prompt, 0, Qt::AlignHCenter);
         intro->addWidget(hint);
         intro->addStretch(1);
         ui.pages->addWidget(welcome);
@@ -889,10 +935,14 @@ class Window final : public QMainWindow {
         });
         ui.pages->addWidget(lockedView);
         ui.files->addWidget(home);
+        syncHomeTab();
         connect(ui.tabs, &QTabBar::currentChanged, this, [this] { selectPage(); });
-        connect(ui.tabs, &QTabBar::tabCloseRequested, this, [this](int i) { closeTab(i); });
+        connect(ui.tabs, &QTabBar::tabCloseRequested, this, [this](int i) {
+            if (const int page = pageIndexForTab(i); page >= 0)
+                closeTab(page);
+        });
         connect(ui.tabs, &QWidget::customContextMenuRequested, this, [this](QPoint pos) {
-            auto page = pages.value(ui.tabs->tabAt(pos));
+            auto page = pageAtTab(ui.tabs->tabAt(pos));
             if (!page || page->locked || ui.tabs->dragging)
                 return;
             QMenu menu;
@@ -900,15 +950,23 @@ class Window final : public QMainWindow {
             menu.exec(ui.tabs->mapToGlobal(pos));
         });
         setAcceptDrops(true);
-        ui.tabs->preview = [this](int i, bool active) { previewTab(i, active); };
-        ui.tabs->moveTabTo = [this](int i, SessionTabs *target, QPoint point) {
-            if (!target) {
-                detach(i, point);
-            } else if (auto dest = dynamic_cast<Window *>(target->window()); dest && dest != this)
-                returnTab(i, dest);
+        ui.tabs->preview = [this](int i, bool active) {
+            if (const int page = pageIndexForTab(i); page >= 0)
+                previewTab(page, active);
         };
-        connect(ui.dock, &QToolButton::clicked, this,
-                [this] { returnTab(ui.tabs->currentIndex(), origin); });
+        ui.tabs->moveTabTo = [this](int i, SessionTabs *target, QPoint point) {
+            const int page = pageIndexForTab(i);
+            if (page < 0)
+                return;
+            if (!target) {
+                detach(page, point);
+            } else if (auto dest = dynamic_cast<Window *>(target->window()); dest && dest != this)
+                returnTab(page, dest);
+        };
+        connect(ui.dock, &QToolButton::clicked, this, [this] {
+            if (const int page = pageIndexForTab(ui.tabs->currentIndex()); page >= 0)
+                returnTab(page, origin);
+        });
         addAction(search);
         setupList(ui.history);
         setupList(ui.favorites);

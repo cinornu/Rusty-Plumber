@@ -118,7 +118,16 @@ QLabel#connectionFailure {
     border-left: 3px solid #ff8182;
     padding: 9px 12px;
 }
-QLabel#prompt { color: #69dfbf; }
+QLabel#prompt, QPushButton#prompt {
+    color: #69dfbf;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    padding: 4px 14px;
+}
+QPushButton#prompt:hover { background: #1e2d3f; border-color: #33475f; }
+QPushButton#prompt:pressed { background: #27546a; }
+QPushButton#prompt:focus { border-color: #69dfbf; }
 
 QPushButton#resetMaster, QPushButton#resetYes {
     background: #b83140;

@@ -29,6 +29,14 @@ struct Settings {
     copy: String,
     paste: String,
     recover_output: bool,
+    highlight_enabled: bool,
+    highlight_preserve_colors: bool,
+    highlight_warn: String,
+    highlight_error: String,
+    highlight_critical: String,
+    highlight_warn_color: String,
+    highlight_error_color: String,
+    highlight_critical_color: String,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -55,6 +63,14 @@ impl Default for Settings {
             copy: "Ctrl+Shift+C".into(),
             paste: "Ctrl+Shift+V".into(),
             recover_output: false,
+            highlight_enabled: true,
+            highlight_preserve_colors: false,
+            highlight_warn: crate::highlight::DEFAULT_WARN.into(),
+            highlight_error: crate::highlight::DEFAULT_ERROR.into(),
+            highlight_critical: crate::highlight::DEFAULT_CRITICAL.into(),
+            highlight_warn_color: crate::highlight::DEFAULT_WARN_COLOR.into(),
+            highlight_error_color: crate::highlight::DEFAULT_ERROR_COLOR.into(),
+            highlight_critical_color: crate::highlight::DEFAULT_CRITICAL_COLOR.into(),
         }
     }
 }
@@ -153,6 +169,12 @@ impl Settings {
             || !(6..=48).contains(&self.size)
             || !(0..=3).contains(&self.right)
             || (self.recover_output && (!self.record_history || self.workspace_mode == 0))
+            || !crate::highlight::valid_keyword_list(&self.highlight_warn)
+            || !crate::highlight::valid_keyword_list(&self.highlight_error)
+            || !crate::highlight::valid_keyword_list(&self.highlight_critical)
+            || !crate::highlight::is_valid_hex_color(&self.highlight_warn_color)
+            || !crate::highlight::is_valid_hex_color(&self.highlight_error_color)
+            || !crate::highlight::is_valid_hex_color(&self.highlight_critical_color)
         {
             return Err(io::Error::other("Invalid settings or unsupported version"));
         }
@@ -239,6 +261,100 @@ fn defaults_and_roundtrip() {
     s.record_history = true;
     s.recover_output = true;
     assert!(s.validate().is_ok());
+    let data = serde_json::to_string(&s).unwrap();
+    store_settings(path.clone(), data.clone()).unwrap();
+    assert_eq!(load_settings(path).unwrap(), data);
+}
+
+#[test]
+fn highlight_settings_validation_and_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap().to_owned();
+    let defaults: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
+    assert!(defaults.highlight_enabled);
+    assert!(!defaults.highlight_preserve_colors);
+    assert_eq!(
+        defaults.highlight_warn,
+        "CAUTION, WARN, WARNING, 주의, 경고"
+    );
+    assert_eq!(defaults.highlight_error, "ERROR, FAILED, 오류, 실패");
+    assert_eq!(defaults.highlight_critical, "CRITICAL, FATAL, 심각, 치명적");
+    assert_eq!(defaults.highlight_warn_color, "#f0c674");
+    assert_eq!(defaults.highlight_error_color, "#ff8182");
+    assert_eq!(defaults.highlight_critical_color, "#ff5572");
+    assert!(defaults.validate().is_ok());
+    std::fs::write(
+        dir.path().join("settings.toml"),
+        "schema = 1\nlanguage = \"en\"\nsize = 11\n",
+    )
+    .unwrap();
+    let legacy: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
+    assert_eq!(legacy.language, "en");
+    assert_eq!(legacy.size, 11);
+    assert!(legacy.highlight_enabled);
+    assert!(!legacy.highlight_preserve_colors);
+    assert_eq!(legacy.highlight_warn, defaults.highlight_warn);
+    assert_eq!(legacy.highlight_error, defaults.highlight_error);
+    assert_eq!(legacy.highlight_critical, defaults.highlight_critical);
+    assert_eq!(legacy.highlight_warn_color, defaults.highlight_warn_color);
+    assert_eq!(legacy.highlight_error_color, defaults.highlight_error_color);
+    assert_eq!(
+        legacy.highlight_critical_color,
+        defaults.highlight_critical_color
+    );
+    for bad_list in [
+        "a".repeat(65),
+        "가".repeat(22),
+        (0..65)
+            .map(|i| format!("kw{i}"))
+            .collect::<Vec<_>>()
+            .join(", "),
+        "a, ".repeat(342),
+    ] {
+        for field in ["warn", "error", "critical"] {
+            let mut bad = Settings::default();
+            match field {
+                "warn" => bad.highlight_warn = bad_list.clone(),
+                "error" => bad.highlight_error = bad_list.clone(),
+                _ => bad.highlight_critical = bad_list.clone(),
+            }
+            assert!(bad.validate().is_err());
+        }
+    }
+    for invalid in ["", "f0c674", "#fff", "#gggggg", "#f0c67g", "#f0c6744"] {
+        for field in ["warn", "error", "critical"] {
+            let mut bad = Settings::default();
+            match field {
+                "warn" => bad.highlight_warn_color = invalid.into(),
+                "error" => bad.highlight_error_color = invalid.into(),
+                _ => bad.highlight_critical_color = invalid.into(),
+            }
+            assert!(bad.validate().is_err());
+        }
+    }
+    let mut s = Settings::default();
+    s.highlight_enabled = true;
+    s.highlight_preserve_colors = true;
+    s.highlight_warn = "CAUTION, 주의, 경고, 위험".into();
+    s.highlight_error = "ERROR, FAILED, 오류, 실패, 장애".into();
+    s.highlight_critical = "CRITICAL, FATAL, 심각, 치명적, 파손".into();
+    s.highlight_warn_color = "#ABCDEF".into();
+    s.highlight_error_color = "#123abc".into();
+    s.highlight_critical_color = "#00ff00".into();
+    assert!(s.validate().is_ok());
+    let data = serde_json::to_string(&s).unwrap();
+    store_settings(path.clone(), data.clone()).unwrap();
+    assert_eq!(load_settings(path.clone()).unwrap(), data);
+    let reloaded: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
+    assert!(reloaded.highlight_enabled);
+    assert!(reloaded.highlight_preserve_colors);
+    assert_eq!(reloaded.highlight_warn, s.highlight_warn);
+    assert_eq!(reloaded.highlight_error, s.highlight_error);
+    assert_eq!(reloaded.highlight_critical, s.highlight_critical);
+    assert_eq!(reloaded.highlight_warn_color, "#ABCDEF");
+    assert_eq!(reloaded.highlight_error_color, "#123abc");
+    assert_eq!(reloaded.highlight_critical_color, "#00ff00");
+    s.highlight_enabled = false;
     let data = serde_json::to_string(&s).unwrap();
     store_settings(path.clone(), data.clone()).unwrap();
     assert_eq!(load_settings(path).unwrap(), data);

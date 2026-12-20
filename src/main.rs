@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod book;
 mod files;
+mod highlight;
 mod monitor;
 use book::{Book, open_book};
 mod recovery;
@@ -127,10 +128,12 @@ mod ffi {
         wide: bool,
         bold: bool,
         underline: bool,
+        highlight: u8,
     }
     struct Row {
         y: i32,
         text: String,
+        tag: u8,
         cells: Vec<Glyph>,
     }
     struct Frame {
@@ -253,6 +256,13 @@ mod ffi {
         fn input(self: &Core, id: Token, data: Vec<u8>) -> bool;
         fn resize(self: &mut Core, cols: u32, rows: u32);
         fn set_limits(self: &mut Core, lines: u32, mib: u32);
+        fn set_highlight(
+            self: &mut Core,
+            enabled: bool,
+            warn: String,
+            error: String,
+            critical: String,
+        );
         fn scroll(self: &Core, delta: i32);
         fn frame(self: &Core) -> Frame;
         fn modes(self: &Core) -> Modes;

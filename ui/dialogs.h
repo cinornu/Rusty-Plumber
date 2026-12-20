@@ -199,6 +199,8 @@ inline QString loadWelcomeImage(const QString &path) {
     return QString::fromLatin1(buffer.data().toBase64());
 }
 
+inline constexpr bool kWelcomeImageEnabled = false;
+
 inline QPixmap welcomePixmap(const QString &data) {
     QBuffer buffer;
     buffer.setData(QByteArray::fromBase64(data.toLatin1(), QByteArray::AbortOnBase64DecodingErrors));
@@ -379,7 +381,9 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     QComboBox content;
     content.setObjectName("welcomeType");
     content.addItems({UiText::tr("ASCII art"), UiText::tr("Image")});
-    content.setCurrentIndex(cfg["show_image"].toBool() ? 1 : 0);
+    content.setCurrentIndex(kWelcomeImageEnabled && cfg["show_image"].toBool() ? 1 : 0);
+    if (!kWelcomeImageEnabled)
+        content.setEnabled(false);
     QPushButton editArt, clearImage(UiText::tr("Reset"));
     editArt.setObjectName("editArt");
     auto row = new QHBoxLayout;
@@ -388,7 +392,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     row->addWidget(&clearImage);
     appearance->addRow(UiText::tr("Welcome screen"), row);
     auto updateArt = [&] {
-        const bool bitmap = content.currentIndex() == 1;
+        const bool bitmap = kWelcomeImageEnabled && content.currentIndex() == 1;
         editArt.setText(bitmap ? UiText::tr("Load image") : UiText::tr("Edit"));
         editArt.setIcon(bitmap && !image.isEmpty() ? QIcon(welcomePixmap(image)) : QIcon());
         clearImage.setVisible(bitmap && !image.isEmpty());
@@ -417,6 +421,81 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         updateArt();
     });
     updateArt();
+    QCheckBox highlightEnabled(UiText::tr("Highlight terminal keywords"));
+    highlightEnabled.setObjectName("highlightEnabled");
+    highlightEnabled.setChecked(cfg["highlight_enabled"].toBool(true));
+    QCheckBox highlightPreserve(UiText::tr("Keep server colors and show tags only"));
+    highlightPreserve.setObjectName("highlightPreserveColors");
+    highlightPreserve.setChecked(cfg["highlight_preserve_colors"].toBool(false));
+    appearance->addRow(UiText::tr("Keyword highlight"), &highlightEnabled);
+    appearance->addRow(&highlightPreserve);
+    QLineEdit highlightWarn(
+        cfg["highlight_warn"].toString("CAUTION, WARN, WARNING, 주의, 경고"));
+    QLineEdit highlightError(cfg["highlight_error"].toString("ERROR, FAILED, 오류, 실패"));
+    QLineEdit highlightCritical(
+        cfg["highlight_critical"].toString("CRITICAL, FATAL, 심각, 치명적"));
+    highlightWarn.setObjectName("highlightWarn");
+    highlightError.setObjectName("highlightError");
+    highlightCritical.setObjectName("highlightCritical");
+    QString highlightColors[3]{
+        cfg["highlight_warn_color"].toString("#f0c674"),
+        cfg["highlight_error_color"].toString("#ff8182"),
+        cfg["highlight_critical_color"].toString("#ff5572"),
+    };
+    QPushButton highlightColorButtons[3];
+    const char *colorNames[3]{"highlightWarnColor", "highlightErrorColor", "highlightCriticalColor"};
+    const char *rowLabels[3]{QT_TRANSLATE_NOOP("UiText", "Warning"),
+                             QT_TRANSLATE_NOOP("UiText", "Error"),
+                             QT_TRANSLATE_NOOP("UiText", "Critical")};
+    QLineEdit *highlightEdits[3]{&highlightWarn, &highlightError, &highlightCritical};
+    auto paintSwatch = [&](int i) {
+        QPixmap px(14, 14);
+        QColor c(highlightColors[i]);
+        px.fill(c.isValid() ? c : QColor("#f0c674"));
+        highlightColorButtons[i].setIcon(QIcon(px));
+        highlightColorButtons[i].setText(highlightColors[i]);
+    };
+    for (int i = 0; i < 3; ++i) {
+        highlightColorButtons[i].setObjectName(colorNames[i]);
+        paintSwatch(i);
+        QObject::connect(&highlightColorButtons[i], &QPushButton::clicked, &d, [&, i] {
+            const auto picked = QColorDialog::getColor(QColor(highlightColors[i]), &d,
+                                                       UiText::tr("Highlight color"));
+            if (picked.isValid()) {
+                highlightColors[i] = picked.name(QColor::HexRgb);
+                paintSwatch(i);
+            }
+        });
+        auto hrow = new QHBoxLayout;
+        hrow->addWidget(highlightEdits[i], 1);
+        hrow->addWidget(&highlightColorButtons[i]);
+        appearance->addRow(UiText::tr(rowLabels[i]), hrow);
+    }
+    QPushButton resetHighlight(UiText::tr("Restore default highlights"));
+    resetHighlight.setObjectName("resetHighlight");
+    QObject::connect(&resetHighlight, &QPushButton::clicked, &d, [&] {
+        highlightEnabled.setChecked(true);
+        highlightPreserve.setChecked(false);
+        highlightWarn.setText("CAUTION, WARN, WARNING, 주의, 경고");
+        highlightError.setText("ERROR, FAILED, 오류, 실패");
+        highlightCritical.setText("CRITICAL, FATAL, 심각, 치명적");
+        highlightColors[0] = "#f0c674";
+        highlightColors[1] = "#ff8182";
+        highlightColors[2] = "#ff5572";
+        for (int i = 0; i < 3; ++i)
+            paintSwatch(i);
+    });
+    appearance->addRow(&resetHighlight);
+    auto updateHighlightUi = [&] {
+        const bool on = highlightEnabled.isChecked();
+        highlightPreserve.setEnabled(on);
+        for (int i = 0; i < 3; ++i) {
+            highlightEdits[i]->setEnabled(on);
+            highlightColorButtons[i].setEnabled(on);
+        }
+    };
+    QObject::connect(&highlightEnabled, &QCheckBox::toggled, &d, updateHighlightUi);
+    updateHighlightUi();
     QComboBox right;
     right.addItems({UiText::tr("Menu"), UiText::tr("Paste"), UiText::tr("Copy selection or paste"),
                     UiText::tr("Do nothing")});
@@ -501,7 +580,45 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["recover_output"] = recoverOutput.isEnabled() && recoverOutput.isChecked();
             next["welcome_art"] = art;
             next["welcome_image"] = image;
-            next["show_image"] = content.currentIndex() == 1;
+            next["show_image"] =
+                kWelcomeImageEnabled ? (content.currentIndex() == 1) : cfg["show_image"].toBool();
+            auto validKeywords = [](const QString &raw) {
+                if (raw.toUtf8().size() > 1024)
+                    return false;
+                QSet<QByteArray> seen;
+                for (const auto &part : raw.split(',')) {
+                    const auto trimmed = part.trimmed();
+                    if (trimmed.isEmpty())
+                        continue;
+                    auto utf8 = trimmed.toUtf8();
+                    if (utf8.size() > 64)
+                        return false;
+                    for (char &ch : utf8)
+                        if (ch >= 'A' && ch <= 'Z')
+                            ch += 'a' - 'A';
+                    seen.insert(utf8);
+                    if (seen.size() > 64)
+                        return false;
+                }
+                return true;
+            };
+            if (!validKeywords(highlightWarn.text()) || !validKeywords(highlightError.text()) ||
+                !validKeywords(highlightCritical.text())) {
+                tabs.setCurrentWidget(appearance->parentWidget());
+                QMessageBox::warning(
+                    &d, UiText::tr("Keyword highlight"),
+                    UiText::tr("Each keyword must be up to 64 bytes, with at most 64 keywords and "
+                               "1,024 bytes per level."));
+                continue;
+            }
+            next["highlight_enabled"] = highlightEnabled.isChecked();
+            next["highlight_preserve_colors"] = highlightPreserve.isChecked();
+            next["highlight_warn"] = highlightWarn.text();
+            next["highlight_error"] = highlightError.text();
+            next["highlight_critical"] = highlightCritical.text();
+            next["highlight_warn_color"] = highlightColors[0];
+            next["highlight_error_color"] = highlightColors[1];
+            next["highlight_critical_color"] = highlightColors[2];
             next["size"] = size.value();
             next["right"] = right.currentIndex();
             next["copy"] = c.toString(QKeySequence::PortableText);

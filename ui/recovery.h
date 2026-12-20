@@ -149,7 +149,6 @@ inline void Workspace::restore(const QJsonArray &layout) {
             }
             first->group()->setSizes(weights);
         }
-        w->ui.tabs->setCurrentIndex(data["active"].toInt());
         w->ui.book->setCurrentIndex(data["book"].toInt());
         auto sizes = [&](QSplitter *split, QString key) {
             auto values = data[key].toArray();
@@ -159,6 +158,10 @@ inline void Workspace::restore(const QJsonArray &layout) {
         sizes(w->ui.left, "left");
         w->origin = opened.value(data["origin"].toInt());
         w->setFloating(data["floating"].toBool());
+        if (const int activeTab = w->tabIndexForPage(data["active"].toInt()); activeTab >= 0)
+            w->ui.tabs->setCurrentIndex(activeTab);
+        else if (w->hasHomeTab())
+            w->ui.tabs->setCurrentIndex(0);
         if (data["maximized"].toBool())
             w->setWindowState(Qt::WindowMaximized);
         w->selectPage();
@@ -194,10 +197,12 @@ inline void Workspace::refreshAccess() {
         auto tabs = w->ui.tabs;
         QSignalBlocker block(tabs);
         auto active = w->current();
+        const bool onHome = w->onHomeTab();
         const bool grouped = w->onLockedGroup();
+        const int offset = w->homeOffset();
         const int n = w->pages.size();
-        if (tabs->count() > n)
-            tabs->removeTab(n);
+        if (tabs->count() > offset + n)
+            tabs->removeTab(offset + n);
         if (count && w == anchor) {
             const auto group = tabs->addTab(UiText::tr("Locked tabs (%1)").arg(count));
             for (auto side : {QTabBar::LeftSide, QTabBar::RightSide})
@@ -222,11 +227,11 @@ inline void Workspace::refreshAccess() {
                 if (auto group = p->group(); group && !group->property("lockedSizes").isValid())
                     group->setProperty("lockedSizes", QVariant::fromValue(group->sizes()));
                 p->hide();
-                tabs->setTabText(i, {});
+                tabs->setTabText(offset + i, {});
             } else if (p->group()) {
                 p->show();
             }
-            tabs->setTabVisible(i, !lock);
+            tabs->setTabVisible(offset + i, !lock);
         }
         if (!lock) {
             for (auto p : w->pages)
@@ -237,32 +242,39 @@ inline void Workspace::refreshAccess() {
                     split->setProperty("lockedSizes", {});
                 }
         }
-        if (active && !active->locked) {
-            tabs->setCurrentIndex(w->pages.indexOf(active));
+        if (onHome) {
+            tabs->setCurrentIndex(0);
+        } else if (active && !active->locked) {
+            tabs->setCurrentIndex(offset + w->pages.indexOf(active));
         } else if (count && w == anchor && (grouped || !active || active->locked)) {
-            tabs->setCurrentIndex(n);
+            tabs->setCurrentIndex(offset + n);
         } else if (lock && w != anchor && (!active || active->locked)) {
             for (int i = 0; i < n; ++i)
-                if (!w->pages[i]->locked && tabs->isTabVisible(i)) {
-                    tabs->setCurrentIndex(i);
+                if (!w->pages[i]->locked && tabs->isTabVisible(offset + i)) {
+                    tabs->setCurrentIndex(offset + i);
                     break;
                 }
         } else if (!lock && w->beforeLock) {
             const int before = w->pages.indexOf(w->beforeLock);
             if (before >= 0)
-                tabs->setCurrentIndex(before);
+                tabs->setCurrentIndex(offset + before);
         }
         if (!lock && (tabs->currentIndex() < 0 || !tabs->isTabVisible(tabs->currentIndex()))) {
+            bool picked = false;
             for (int i = 0; i < n; ++i)
-                if (tabs->isTabVisible(i)) {
-                    tabs->setCurrentIndex(i);
+                if (tabs->isTabVisible(offset + i)) {
+                    tabs->setCurrentIndex(offset + i);
+                    picked = true;
                     break;
                 }
+            if (!picked && w->hasHomeTab())
+                tabs->setCurrentIndex(0);
         }
         if (!lock)
             w->beforeLock.clear();
-        const bool hide =
-            count && w != anchor && (tabs->currentIndex() < 0 || !tabs->isTabVisible(tabs->currentIndex()));
+        const bool hasUnlockedPage =
+            std::any_of(w->pages.cbegin(), w->pages.cend(), [](Page *p) { return !p->locked; });
+        const bool hide = count && w != anchor && !hasUnlockedPage;
         if (hide)
             w->hide();
         if (w->floating)

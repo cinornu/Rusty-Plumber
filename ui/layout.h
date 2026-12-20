@@ -62,7 +62,8 @@ class SessionTabs final : public NoWheelTabBar {
     }
     void mousePressEvent(QMouseEvent *e) override {
         pressed = e->button() == Qt::LeftButton ? tabAt(e->pos()) : -1;
-        if (pressed >= 0 && tabData(pressed).toString() == "locked")
+        if (pressed >= 0 &&
+            (tabData(pressed).toString() == "locked" || tabData(pressed).toString() == "home"))
             pressed = -1;
         start = e->pos();
         QTabBar::mousePressEvent(e);

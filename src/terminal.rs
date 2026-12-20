@@ -1,4 +1,7 @@
-use crate::ffi::{Frame, Glyph, Row};
+use crate::{
+    ffi::{Frame, Glyph, Row},
+    highlight::{self, HighlightRules},
+};
 use alacritty_terminal::{
     event::{Event, EventListener},
     grid::{Dimensions, Scroll},
@@ -53,6 +56,11 @@ pub struct Screen {
     history: usize,
     archive_bytes: usize,
     bytes: u64,
+    highlight: HighlightRules,
+    highlight_dirty: bool,
+    last_alt: bool,
+    last_bytes: u64,
+    last_wrapped: Vec<bool>,
 }
 
 fn color(c: Color) -> u32 {
@@ -92,6 +100,17 @@ impl Screen {
             history: HISTORY,
             archive_bytes: 4 * MIB,
             bytes: 0,
+            highlight: HighlightRules::default(),
+            highlight_dirty: false,
+            last_alt: false,
+            last_bytes: 0,
+            last_wrapped: Vec::new(),
+        }
+    }
+    pub fn set_highlight(&mut self, rules: HighlightRules) {
+        if self.highlight != rules {
+            self.highlight = rules;
+            self.highlight_dirty = true;
         }
     }
     pub fn set_limits(&mut self, lines: u32, mib: u32) {
@@ -132,18 +151,114 @@ impl Screen {
     }
     pub fn snapshot(&mut self) -> Frame {
         let rows = self.term.screen_lines();
-        let lines: Vec<usize> = match self.term.damage() {
-            TermDamage::Full => (0..rows).collect(),
-            TermDamage::Partial(it) => it.map(|dirty| dirty.line).collect(),
+        let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let force_full = self.highlight_dirty || alt != self.last_alt;
+        self.highlight_dirty = false;
+        self.last_alt = alt;
+        let mut lines: Vec<usize> = if force_full {
+            (0..rows).collect()
+        } else {
+            match self.term.damage() {
+                TermDamage::Full => (0..rows).collect(),
+                TermDamage::Partial(it) => it.map(|dirty| dirty.line).collect(),
+            }
         };
         self.term.reset_damage();
         let view = self.term.renderable_content();
         let grid = self.term.grid();
-        let mut changes = Vec::with_capacity(lines.len());
-        for y in lines {
-            let row = &grid[Line(y as i32 - view.display_offset as i32)];
+        let offset = view.display_offset as i32;
+        let top_grid = grid.topmost_line().0;
+        let bot_grid = grid.bottommost_line().0;
+        let wraps = |gy: i32| -> bool {
+            gy >= top_grid
+                && gy <= bot_grid
+                && grid[Line(gy)][grid.last_column()]
+                    .flags
+                    .contains(Flags::WRAPLINE)
+        };
+        let vis_top = -offset;
+        let vis_bot = rows as i32 - 1 - offset;
+        let cols = grid.columns().max(1);
+        let extra_above = (16_384usize.div_ceil(cols) + 1) as i32;
+        let extra_below = (68usize.div_ceil(cols) + 1) as i32;
+        let logical_bounds = |gy: i32| -> (i32, i32) {
+            let mut first = gy;
+            let mut off_above = 0;
+            while first > top_grid && wraps(first - 1) {
+                if first - 1 < vis_top {
+                    if off_above >= extra_above {
+                        break;
+                    }
+                    off_above += 1;
+                }
+                first -= 1;
+            }
+            let mut last = gy;
+            let mut off_below = 0;
+            while last < bot_grid && wraps(last) {
+                if last + 1 > vis_bot {
+                    if off_below >= extra_below {
+                        break;
+                    }
+                    off_below += 1;
+                }
+                last += 1;
+            }
+            (first, last)
+        };
+        let apply_highlight = !alt && self.highlight.enabled;
+        let bytes_changed = self.bytes != self.last_bytes;
+        self.last_bytes = self.bytes;
+        if apply_highlight
+            && offset > 0
+            && bytes_changed
+            && rows > 0
+            && (wraps(vis_bot) || self.last_wrapped.get(rows - 1).copied().unwrap_or(false))
+        {
+            lines.push(rows - 1);
+        }
+        let target_rows: Vec<usize> = if apply_highlight {
+            let mut set = std::collections::BTreeSet::new();
+            let mut add_logical = |sy: usize| {
+                let (first, last) = logical_bounds(sy as i32 - offset);
+                for gy in first..=last {
+                    let vis = gy + offset;
+                    if vis >= 0 && (vis as usize) < rows {
+                        set.insert(vis as usize);
+                    }
+                }
+            };
+            for y in lines {
+                if y >= rows {
+                    continue;
+                }
+                add_logical(y);
+                // If this row previously wrapped into following rows and that wrap broke,
+                // re-evaluate the detached continuation rows so stale highlights are cleared.
+                if self.last_wrapped.get(y).copied().unwrap_or(false) && !wraps(y as i32 - offset) {
+                    let mut next = y + 1;
+                    while next < rows {
+                        add_logical(next);
+                        if !self.last_wrapped.get(next).copied().unwrap_or(false) {
+                            break;
+                        }
+                        next += 1;
+                    }
+                }
+            }
+            set.into_iter().collect()
+        } else {
+            lines
+        };
+        let cur_wrapped: Vec<bool> = (0..rows).map(|sy| wraps(sy as i32 - offset)).collect();
+        let mut changes = Vec::with_capacity(target_rows.len());
+        let build_row = |sy: usize, logical: Option<&mut String>| -> (Row, Vec<(usize, usize)>) {
+            let gy = sy as i32 - offset;
+            let row = &grid[Line(gy)];
             let mut cells = Vec::with_capacity(grid.columns());
             let mut text = String::with_capacity(grid.columns());
+            let mut ranges = Vec::with_capacity(grid.columns());
+            let mut logical = logical;
             for x in 0..grid.columns() {
                 let c = &row[Column(x)];
                 if c.flags
@@ -152,16 +267,25 @@ impl Screen {
                     continue;
                 }
                 let start = text.len();
-                if !c.flags.contains(Flags::HIDDEN) {
-                    append(&mut text, c)
+                let m_start = logical.as_ref().map_or(0, |s| s.len());
+                if c.flags.contains(Flags::HIDDEN) {
+                    if let Some(buf) = logical.as_deref_mut() {
+                        buf.push(' ');
+                    }
+                } else {
+                    append(&mut text, c);
+                    if let Some(buf) = logical.as_deref_mut() {
+                        buf.push_str(&text[start..]);
+                    }
                 }
+                let m_end = logical.as_ref().map_or(0, |s| s.len());
                 let (mut fg, mut bg) = (color(c.fg), color(c.bg));
                 if c.flags.contains(Flags::INVERSE) {
                     std::mem::swap(&mut fg, &mut bg)
                 }
                 cells.push(Glyph {
                     x: x as i32,
-                    y: y as i32,
+                    y: sy as i32,
                     start,
                     len: text.len() - start,
                     fg,
@@ -169,15 +293,80 @@ impl Screen {
                     wide: c.flags.contains(Flags::WIDE_CHAR),
                     bold: c.flags.contains(Flags::BOLD),
                     underline: c.flags.contains(Flags::UNDERLINE),
+                    highlight: highlight::NONE,
                 });
+                ranges.push((m_start, m_end));
             }
-            changes.push(Row {
-                y: y as i32,
-                text,
-                cells,
-            });
+            (
+                Row {
+                    y: sy as i32,
+                    text,
+                    tag: highlight::NONE,
+                    cells,
+                },
+                ranges,
+            )
+        };
+        let mut idx = 0;
+        while idx < target_rows.len() {
+            let sy = target_rows[idx];
+            if !apply_highlight {
+                let (row, _) = build_row(sy, None);
+                changes.push(row);
+                idx += 1;
+                continue;
+            }
+            let (first, last) = logical_bounds(sy as i32 - offset);
+            let mut logical = String::new();
+            let mut group: Vec<(Row, Vec<(usize, usize)>)> = Vec::new();
+            for gy in first..=last {
+                let vis = gy + offset;
+                if vis >= 0 && idx < target_rows.len() && target_rows[idx] == vis as usize {
+                    group.push(build_row(vis as usize, Some(&mut logical)));
+                    idx += 1;
+                } else {
+                    let row = &grid[Line(gy)];
+                    for x in 0..grid.columns() {
+                        let c = &row[Column(x)];
+                        if c.flags
+                            .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                        {
+                            continue;
+                        }
+                        if c.flags.contains(Flags::HIDDEN) {
+                            logical.push(' ');
+                        } else {
+                            append(&mut logical, c);
+                        }
+                    }
+                }
+            }
+            let (_, spans) = highlight::match_line(&logical, &self.highlight);
+            for (mut row, ranges) in group {
+                if !spans.is_empty() {
+                    let mut span_idx = 0;
+                    let mut row_tag = highlight::NONE;
+                    for (g, &(m_start, m_end)) in row.cells.iter_mut().zip(ranges.iter()) {
+                        if g.len == 0 || m_start == m_end {
+                            continue;
+                        }
+                        while span_idx < spans.len() && spans[span_idx].1 <= m_start {
+                            span_idx += 1;
+                        }
+                        if span_idx < spans.len()
+                            && m_start < spans[span_idx].1
+                            && spans[span_idx].0 < m_end
+                        {
+                            g.highlight = spans[span_idx].2;
+                            row_tag = row_tag.max(g.highlight);
+                        }
+                    }
+                    row.tag = row_tag;
+                }
+                changes.push(row);
+            }
         }
-        Frame {
+        let frame = Frame {
             changes,
             rows: rows as u32,
             x: view.cursor.point.column.0 as i32,
@@ -186,7 +375,10 @@ impl Screen {
             bytes: self.bytes,
             offset: view.display_offset as u32,
             full: self.term.history_size() >= self.history,
-        }
+        };
+        drop(view);
+        self.last_wrapped = cur_wrapped;
+        frame
     }
     fn record_line(&self, y: i32) -> String {
         let grid = self.term.grid();
@@ -337,5 +529,203 @@ mod tests {
         assert!(screen.snapshot().changes.len() < 4);
         screen.feed(b"\x1b[?1049hALT\x1b[?1049l");
         assert!(screen.record().contains("한글"));
+    }
+    #[test]
+    fn highlight_t09_split_packet_alt_screen_and_original_record() {
+        let mut screen = Screen::new(Size(80, 6), None);
+        screen.feed(b"warning \x1b[31mERROR\x1b[0m CAU");
+        screen.feed(b"TION warningsample\r\n");
+        screen.feed("[경고] 실패\r\n".as_bytes());
+        let record_with_hl = screen.record();
+        let frame = screen.snapshot();
+        let row0 = frame.changes.iter().find(|r| r.y == 0).unwrap();
+        assert_eq!(row0.tag, highlight::ERROR);
+        let highlighted = |row: &Row, needle: &str| -> Vec<u8> {
+            let start = row.text.find(needle).unwrap();
+            let end = start + needle.len();
+            row.cells
+                .iter()
+                .filter(|g| g.len > 0 && g.start >= start && g.start + g.len <= end)
+                .map(|g| g.highlight)
+                .collect()
+        };
+        assert!(
+            highlighted(row0, "warning")
+                .iter()
+                .all(|&h| h == highlight::WARN)
+        );
+        assert!(
+            highlighted(row0, "ERROR")
+                .iter()
+                .all(|&h| h == highlight::ERROR)
+        );
+        assert!(
+            highlighted(row0, "CAUTION")
+                .iter()
+                .all(|&h| h == highlight::WARN)
+        );
+        assert!(
+            highlighted(row0, "warningsample")
+                .iter()
+                .all(|&h| h == highlight::NONE)
+        );
+        let err_pos = row0.text.find("ERROR").unwrap();
+        let err_cell = row0.cells.iter().find(|g| g.start == err_pos).unwrap();
+        assert_eq!(err_cell.fg, 1);
+
+        let row1 = frame.changes.iter().find(|r| r.y == 1).unwrap();
+        assert_eq!(row1.tag, highlight::ERROR);
+        assert!(
+            highlighted(row1, "경고")
+                .iter()
+                .all(|&h| h == highlight::WARN)
+        );
+        assert!(
+            highlighted(row1, "실패")
+                .iter()
+                .all(|&h| h == highlight::ERROR)
+        );
+
+        // Alternate screen (vim/top) disables keyword highlighting automatically.
+        screen.feed(b"\x1b[?1049hCRITICAL ERROR warning");
+        let alt_frame = screen.snapshot();
+        assert!(alt_frame.changes.iter().all(|r| r.tag == highlight::NONE));
+        assert!(
+            alt_frame
+                .changes
+                .iter()
+                .flat_map(|r| &r.cells)
+                .all(|g| g.highlight == highlight::NONE)
+        );
+        screen.feed(b"\x1b[?1049l");
+        let restored = screen.snapshot();
+        assert_eq!(
+            restored.changes.iter().find(|r| r.y == 0).unwrap().tag,
+            highlight::ERROR
+        );
+
+        // Toggling highlight off never alters recorded output.
+        screen.set_highlight(HighlightRules::new(false, "", "", ""));
+        assert_eq!(screen.record(), record_with_hl);
+        let off = screen.snapshot();
+        assert!(off.changes.iter().all(|r| r.tag == highlight::NONE));
+    }
+    #[test]
+    fn highlight_respects_wrapline_and_hidden_cells() {
+        let mut screen = Screen::new(Size(8, 6), None);
+        screen.feed(b"12345 CA");
+        let _ = screen.snapshot();
+        screen.feed(b"UTION\r\n");
+        let wrapped = screen.snapshot();
+        let r0 = wrapped.changes.iter().find(|r| r.y == 0).unwrap();
+        let r1 = wrapped.changes.iter().find(|r| r.y == 1).unwrap();
+        assert_eq!(r0.tag, highlight::WARN);
+        assert_eq!(r1.tag, highlight::WARN);
+        assert!(
+            r0.cells[6..8]
+                .iter()
+                .all(|g| g.highlight == highlight::WARN)
+        );
+        assert!(
+            r1.cells[0..5]
+                .iter()
+                .all(|g| g.highlight == highlight::WARN)
+        );
+
+        let mut split_word = Screen::new(Size(8, 6), None);
+        split_word.feed(b" warning");
+        assert_eq!(split_word.snapshot().changes[0].tag, highlight::WARN);
+        split_word.feed(b"sample");
+        let after = split_word.snapshot();
+        let s0 = after.changes.iter().find(|r| r.y == 0).unwrap();
+        let s1 = after.changes.iter().find(|r| r.y == 1).unwrap();
+        assert_eq!(s0.tag, highlight::NONE);
+        assert_eq!(s1.tag, highlight::NONE);
+        assert!(s0.cells.iter().all(|g| g.highlight == highlight::NONE));
+
+        let mut hidden = Screen::new(Size(20, 4), None);
+        hidden.feed(b"ER\x1b[8mX\x1b[28mROR\r\n");
+        let hframe = hidden.snapshot();
+        assert_eq!(hframe.changes[0].tag, highlight::NONE);
+        assert!(
+            hframe.changes[0]
+                .cells
+                .iter()
+                .all(|g| g.highlight == highlight::NONE)
+        );
+
+        // Long wrapped logical lines (>16 rows) must not split keywords or cause false matches.
+        let mut long_false = Screen::new(Size(8, 20), None);
+        long_false.feed(format!("{}warningsample", " ".repeat(129)).as_bytes());
+        let lf = long_false.snapshot();
+        assert!(lf.changes.iter().all(|r| r.tag == highlight::NONE));
+        assert!(
+            lf.changes
+                .iter()
+                .flat_map(|r| &r.cells)
+                .all(|g| g.highlight == highlight::NONE)
+        );
+
+        let mut long_match = Screen::new(Size(8, 20), None);
+        long_match.feed(format!("{}CAUTION", " ".repeat(134)).as_bytes());
+        let lm = long_match.snapshot();
+        let r16 = lm.changes.iter().find(|r| r.y == 16).unwrap();
+        let r17 = lm.changes.iter().find(|r| r.y == 17).unwrap();
+        assert_eq!(r16.tag, highlight::WARN);
+        assert_eq!(r17.tag, highlight::WARN);
+        assert!(
+            r16.cells[6..8]
+                .iter()
+                .all(|g| g.highlight == highlight::WARN)
+        );
+        assert!(
+            r17.cells[0..5]
+                .iter()
+                .all(|g| g.highlight == highlight::WARN)
+        );
+
+        // Breaking a WRAPLINE clears stale highlight on detached continuation rows.
+        let mut unwrap = Screen::new(Size(8, 4), None);
+        unwrap.feed(b"12345 CAUTION\x1b[1;8H");
+        let before = unwrap.snapshot();
+        assert_eq!(
+            before.changes.iter().find(|r| r.y == 1).unwrap().tag,
+            highlight::WARN
+        );
+        unwrap.feed(b"X");
+        let after_unwrap = unwrap.snapshot();
+        let u1 = after_unwrap.changes.iter().find(|r| r.y == 1).unwrap();
+        assert_eq!(u1.tag, highlight::NONE);
+        assert!(u1.cells.iter().all(|g| g.highlight == highlight::NONE));
+
+        // Scrolled viewport re-evaluates visible bottom row when off-screen wrap continuation arrives.
+        let mut scrolled = Screen::new(Size(8, 3), None);
+        scrolled.feed(b"1\r\n2\r\n12345 CAU");
+        scrolled.scroll(1);
+        let s_before = scrolled.snapshot();
+        assert_eq!(
+            s_before.changes.iter().find(|r| r.y == 2).unwrap().tag,
+            highlight::NONE
+        );
+        scrolled.feed(b"TION");
+        let s_after = scrolled.snapshot();
+        let s_bot = s_after.changes.iter().find(|r| r.y == 2).unwrap();
+        assert_eq!(s_bot.tag, highlight::WARN);
+        assert!(
+            s_bot.cells[6..8]
+                .iter()
+                .all(|g| g.highlight == highlight::WARN)
+        );
+
+        // Repeated symbol keyword stays consistent across scroll offsets.
+        let mut dots = Screen::new(Size(8, 3), None);
+        dots.set_highlight(HighlightRules::new(true, "...", "", ""));
+        dots.feed(format!("{}\r\n\r\n", ".".repeat(89)).as_bytes());
+        let d0 = dots.snapshot();
+        let last_dot_before = d0.changes.iter().find(|r| r.y == 0).unwrap().cells[0].highlight;
+        dots.scroll(1);
+        let d1 = dots.snapshot();
+        let last_dot_after = d1.changes.iter().find(|r| r.y == 1).unwrap().cells[0].highlight;
+        assert_eq!(last_dot_before, last_dot_after);
     }
 }
