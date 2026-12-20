@@ -2,6 +2,7 @@
 mod book;
 mod files;
 mod highlight;
+mod logger;
 mod monitor;
 use book::{Book, open_book};
 mod recovery;
@@ -152,6 +153,16 @@ mod ffi {
         sgr: bool,
         app_cursor: bool,
     }
+    struct LogStatus {
+        active: bool,
+        paused: bool,
+        failed: bool,
+        written_bytes: u64,
+        buffered_bytes: u64,
+        dropped_bytes: u64,
+        path: String,
+        detail: String,
+    }
     unsafe extern "C++" {
         include!("rusty-plumber/app.h");
         fn run_ui(test: bool, safe: bool) -> i32;
@@ -263,6 +274,18 @@ mod ffi {
             error: String,
             critical: String,
         );
+        fn set_log_config(
+            self: &mut Core,
+            enabled: bool,
+            dir: String,
+            buffer_mib: u32,
+            flush_secs: u32,
+        );
+        fn set_log_paused(self: &mut Core, paused: bool);
+        fn poll_log_flush(self: &Core, force: bool) -> bool;
+        fn start_finish_log(self: &Core);
+        fn wait_finish_log(self: &Core, timeout_ms: u32) -> bool;
+        fn log_status(self: &Core) -> LogStatus;
         fn scroll(self: &Core, delta: i32);
         fn frame(self: &Core) -> Frame;
         fn modes(self: &Core) -> Modes;

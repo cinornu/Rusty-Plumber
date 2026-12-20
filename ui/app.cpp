@@ -95,7 +95,8 @@ class Window final : public QMainWindow {
     QPointer<Window> origin;
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
-    QLabel *stats, *status, *recoveryStatus;
+    QLabel *stats, *status, *recoveryStatus, *logStatus;
+    QTimer logFlushTimer;
     QPushButton *prompt;
     WelcomeArt *artwork;
     QScrollArea *artView;
@@ -223,10 +224,9 @@ class Window final : public QMainWindow {
                 return;
             if (key == Qt::Key_S)
                 p->saveRecord();
-            else if (key == Qt::Key_R) {
-                p->start(true);
-                sync();
-            } else
+            else if (key == Qt::Key_R)
+                reconnectTab(p);
+            else
                 QTimer::singleShot(0, this, [this, page = QPointer<Page>(p), id = p->term->id] {
                     if (page && page == current() && page->term->phase == Phase::Closed &&
                         sameTarget(id, page->core->state().id))
@@ -350,6 +350,46 @@ class Window final : public QMainWindow {
             desk.refreshAccess();
         return other;
     }
+    void updateLogTimer() {
+        const bool need =
+            desk.config["log_enabled"].toBool(false) && desk.config["log_flush_secs"].toInt(10) > 0;
+        if (need && !logFlushTimer.isActive())
+            logFlushTimer.start(5000);
+        else if (!need && logFlushTimer.isActive())
+            logFlushTimer.stop();
+    }
+    void warnLogFlushFailure(const QList<Page *> &targets) {
+        QList<Page *> active;
+        for (auto p : targets) {
+            if (!p || p->locked)
+                continue;
+            p->core->start_finish_log();
+            active.append(p);
+        }
+        QElapsedTimer budget;
+        budget.start();
+        QStringList failedSessions;
+        for (auto p : active) {
+            const qint64 elapsed = budget.elapsed();
+            const quint32 waitMs = elapsed < 1500 ? quint32(1500 - elapsed) : 0;
+            const bool ok = p->core->wait_finish_log(waitMs);
+            const auto after = p->core->log_status();
+            if (!ok || after.failed || after.dropped_bytes > 0) {
+                auto line = p->address();
+                if (after.dropped_bytes > 0)
+                    line += " · " + UiText::tr("dropped %1").arg(capacity(after.dropped_bytes));
+                if (!after.detail.empty())
+                    line += " · " + qs(after.detail);
+                failedSessions.append(line);
+            }
+        }
+        if (!failedSessions.isEmpty()) {
+            QMessageBox::warning(
+                this, UiText::tr("Continuous logging"),
+                UiText::tr("Some continuous log data could not be saved and may be lost:") + "\n" +
+                    failedSessions.join("\n"));
+        }
+    }
     static QString closeQuestion(const Page *page) {
         return page->address() + "\n" + UiText::tr("Close the session without saving its log?");
     }
@@ -370,6 +410,7 @@ class Window final : public QMainWindow {
             if (question.exec() != QMessageBox::Yes || pages.value(index) != p || p->locked || p->saving)
                 return;
         }
+        warnLogFlushFailure({p});
         delete take(index);
         if (desk.outputEnabled() &&
             std::any_of(pages.cbegin(), pages.cend(), [](Page *page) { return page->locked; }))
@@ -397,6 +438,8 @@ class Window final : public QMainWindow {
                 return;
             page->core->stop(state.id);
         }
+        if (state.phase != Phase::Idle)
+            warnLogFlushFailure({page});
         if (!page->start(state.phase != Phase::Idle))
             output(page, UiText::tr("Cannot connect"));
         sync();
@@ -508,6 +551,17 @@ class Window final : public QMainWindow {
             if (valid())
                 page->inspect(false);
         });
+        if (desk.config["log_enabled"].toBool(false)) {
+            const auto logSt = page->core->log_status();
+            menu.addAction(logSt.paused ? UiText::tr("Resume continuous log")
+                                        : UiText::tr("Pause continuous log"),
+                           this, [this, page, valid, nextPaused = !logSt.paused] {
+                               if (valid()) {
+                                   page->core->set_log_paused(nextPaused);
+                                   renderStatus();
+                               }
+                           });
+        }
         menu.addSeparator();
         splitMenu(menu, page);
         menu.addSeparator();
@@ -589,6 +643,36 @@ class Window final : public QMainWindow {
             stats->clear();
         }
         stats->setToolTip(online ? p->address() : QString());
+        if (p) {
+            const auto st = p->core->log_status();
+            if (st.failed) {
+                logStatus->setText(
+                    UiText::tr("Log failed (dropped %1)").arg(capacity(st.dropped_bytes)));
+                logStatus->setToolTip(QStringList{qs(st.detail), qs(st.path)}.join("\n").trimmed());
+                logStatus->show();
+            } else if (st.paused) {
+                logStatus->setText(UiText::tr("Log paused"));
+                logStatus->setToolTip(qs(st.path));
+                logStatus->show();
+            } else if (st.active) {
+                auto label = UiText::tr("Logging · RAM %1 / Disk %2")
+                                 .arg(capacity(st.buffered_bytes), capacity(st.written_bytes));
+                if (st.dropped_bytes > 0)
+                    label += " · " + UiText::tr("dropped %1").arg(capacity(st.dropped_bytes));
+                logStatus->setText(label);
+                logStatus->setToolTip(st.path.empty() ? UiText::tr("Waiting for first flush")
+                                                      : qs(st.path));
+                logStatus->show();
+            } else {
+                logStatus->clear();
+                logStatus->setToolTip(QString());
+                logStatus->hide();
+            }
+        } else {
+            logStatus->clear();
+            logStatus->setToolTip(QString());
+            logStatus->hide();
+        }
     }
     void showSites(const Sites &data) {
         ui.history->clear();
@@ -751,9 +835,11 @@ class Window final : public QMainWindow {
                                     : key);
             for (auto p : pages) {
                 p->term->apply(desk.config);
+                p->applyLogConfig(desk.config);
                 if (p->recovered)
                     p->recovered->setFont(p->term->font());
             }
+            updateLogTimer();
         }
         const bool recordHistory = desk.config["record_history"].toBool(true);
         for (int i = 0; i < pages.size(); ++i) {
@@ -778,6 +864,7 @@ class Window final : public QMainWindow {
                 ui.tabs->setTabText(tab, title);
             if (p == current() && p->notice != old)
                 statusBar()->showMessage(p->notice, 12000);
+            p->core->poll_log_flush(false);
         }
         renderStatus();
         if (!QApplication::activeModalWidget()) {
@@ -807,8 +894,7 @@ class Window final : public QMainWindow {
         auto add = action(QT_TRANSLATE_NOOP("UiText", "Connect"), Tool::Connect, [this] { begin(); });
         reconnect = action(QT_TRANSLATE_NOOP("UiText", "Reconnect"), Tool::Reconnect, [this] {
             if (auto page = current())
-                page->start(true);
-            sync();
+                reconnectTab(page);
         });
         stop = action(QT_TRANSLATE_NOOP("UiText", "Disconnect"), Tool::Disconnect, [this] {
             auto p = current();
@@ -977,7 +1063,19 @@ class Window final : public QMainWindow {
         recoveryStatus = new QLabel;
         recoveryStatus->setTextFormat(Qt::PlainText);
         recoveryStatus->hide();
+        logStatus = new QLabel;
+        logStatus->setObjectName("logStatus");
+        logStatus->setTextFormat(Qt::PlainText);
+        logStatus->hide();
+        connect(&logFlushTimer, &QTimer::timeout, this, [this] {
+            for (auto p : pages)
+                if (!p->locked)
+                    p->core->poll_log_flush(false);
+            renderStatus();
+        });
+        updateLogTimer();
         statusBar()->addPermanentWidget(recoveryStatus);
+        statusBar()->addPermanentWidget(logStatus);
         statusBar()->addPermanentWidget(stats);
         for (auto split : {ui.outer, ui.left})
             connect(split, &QSplitter::splitterMoved, this, [this] { desk.changed(); });
@@ -1126,11 +1224,33 @@ class Window final : public QMainWindow {
             if (desk.outputEnabled())
                 desk.refreshAccess();
         }
+        QList<Page *> closingPages;
+        for (auto target : targets)
+            for (auto p : target->pages)
+                closingPages.append(p);
+        warnLogFlushFailure(closingPages);
         desk.checkpoint(desk.quitting);
         for (auto other : targets)
             if (other != this)
                 other->close();
         e->accept();
+    }
+    void startFinishLogs() {
+        for (auto p : pages)
+            if (!p->locked)
+                p->core->start_finish_log();
+    }
+    void waitFinishLogs(QElapsedTimer &budget, qint64 limitMs, QStringList &failed) {
+        for (auto p : pages) {
+            if (p->locked)
+                continue;
+            const qint64 elapsed = budget.elapsed();
+            const quint32 waitMs = elapsed < limitMs ? quint32(limitMs - elapsed) : 0;
+            const bool ok = p->core->wait_finish_log(waitMs);
+            const auto after = p->core->log_status();
+            if (!ok || after.failed || after.dropped_bytes > 0)
+                failed.append(p->address());
+        }
     }
     bool check();
 };
@@ -1249,6 +1369,16 @@ int32_t run_ui(bool test, bool safe) {
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&] {
         if (!desk.quitting) {
             desk.quitting = true;
+            for (auto w : desk.opened)
+                w->startFinishLogs();
+            QElapsedTimer budget;
+            budget.start();
+            QStringList failed;
+            for (auto w : desk.opened)
+                w->waitFinishLogs(budget, 1000, failed);
+            if (!failed.isEmpty())
+                qWarning("Continuous log flush incomplete on quit for %lld session(s).",
+                         static_cast<long long>(failed.size()));
             desk.checkpoint(true);
         }
         desk.finishWrite();

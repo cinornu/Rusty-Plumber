@@ -128,6 +128,18 @@
         <translation>호스트를 확인하세요. IPv6는 대괄호 없이 입력하세요.</translation>
     </message>
     <message>
+        <source>dropped %1</source>
+        <translation>누락 %1</translation>
+    </message>
+    <message>
+        <source>Continuous logging</source>
+        <translation>지속 로그</translation>
+    </message>
+    <message>
+        <source>Some continuous log data could not be saved and may be lost:</source>
+        <translation>일부 지속 로그 데이터를 저장하지 못해 유실되었을 수 있습니다:</translation>
+    </message>
+    <message>
         <source>Wait for the log to finish saving before closing.</source>
         <translation>저장 완료 후 닫으세요.</translation>
     </message>
@@ -148,6 +160,14 @@
         <translation>연결 상태 점검</translation>
     </message>
     <message>
+        <source>Resume continuous log</source>
+        <translation>지속 로그 재개</translation>
+    </message>
+    <message>
+        <source>Pause continuous log</source>
+        <translation>지속 로그 일시 정지</translation>
+    </message>
+    <message>
         <source>Duplicate tab</source>
         <translation>탭 복제</translation>
     </message>
@@ -162,6 +182,22 @@
     <message>
         <source>Idle</source>
         <translation>대기</translation>
+    </message>
+    <message>
+        <source>Log failed (dropped %1)</source>
+        <translation>로그 실패 (누락 %1)</translation>
+    </message>
+    <message>
+        <source>Log paused</source>
+        <translation>로그 일시 정지</translation>
+    </message>
+    <message>
+        <source>Logging · RAM %1 / Disk %2</source>
+        <translation>로그 기록 중 · RAM %1 / 디스크 %2</translation>
+    </message>
+    <message>
+        <source>Waiting for first flush</source>
+        <translation>첫 디스크 기록 대기 중</translation>
     </message>
     <message>
         <source>Cannot access connection history. Check the database and folder permissions.</source>
@@ -866,6 +902,66 @@
         <translation>재접속 이전 기록 (MiB)</translation>
     </message>
     <message>
+        <source>Save continuous session logs</source>
+        <translation>지속 세션 로그 저장</translation>
+    </message>
+    <message>
+        <source>Default (logs folder)</source>
+        <translation>기본값 (logs 폴더)</translation>
+    </message>
+    <message>
+        <source>Choose folder</source>
+        <translation>폴더 선택</translation>
+    </message>
+    <message>
+        <source>Choose log folder</source>
+        <translation>로그 폴더 선택</translation>
+    </message>
+    <message>
+        <source>Log folder</source>
+        <translation>로그 폴더</translation>
+    </message>
+    <message>
+        <source>RAM buffer per session before flushing to disk. Larger values reduce SSD wear.</source>
+        <translation>디스크에 쓰기 전 세션별 RAM 버퍼 크기입니다. 값이 클수록 SSD 수명 소모를 줄입니다.</translation>
+    </message>
+    <message>
+        <source>Log RAM buffer (MiB)</source>
+        <translation>로그 RAM 버퍼 (MiB)</translation>
+    </message>
+    <message>
+        <source>Buffer full or close only (SSD saver)</source>
+        <translation>버퍼 가득 찰 때·종료 시만 (SSD 절약)</translation>
+    </message>
+    <message>
+        <source>10 s (Default)</source>
+        <translation>10초 (기본)</translation>
+    </message>
+    <message>
+        <source>30 s</source>
+        <translation>30초</translation>
+    </message>
+    <message>
+        <source>60 s</source>
+        <translation>60초</translation>
+    </message>
+    <message>
+        <source>300 s (5 min)</source>
+        <translation>300초 (5분)</translation>
+    </message>
+    <message>
+        <source>600 s (10 min)</source>
+        <translation>600초 (10분)</translation>
+    </message>
+    <message>
+        <source>%1 s</source>
+        <translation>%1초</translation>
+    </message>
+    <message>
+        <source>Log flush interval</source>
+        <translation>로그 쓰기 주기</translation>
+    </message>
+    <message>
         <source>Never</source>
         <translation>사용 안 함</translation>
     </message>
@@ -916,6 +1012,10 @@
     <message>
         <source>Restore default highlights</source>
         <translation>강조 기본값 복원</translation>
+    </message>
+    <message>
+        <source>Log folder path must be up to 1,024 UTF-8 bytes without line breaks.</source>
+        <translation>로그 폴더 경로는 줄바꿈 없이 최대 1,024 UTF-8 바이트여야 합니다.</translation>
     </message>
     <message>
         <source>Each keyword must be up to 64 bytes, with at most 64 keywords and 1,024 bytes per level.</source>
@@ -1000,6 +1100,10 @@
     <message>
         <source>Older output may be discarded in open sessions. Continue?</source>
         <translation>열려 있는 세션의 오래된 출력이 지워질 수 있습니다. 계속할까요?</translation>
+    </message>
+    <message>
+        <source>Save continuous plain-text session logs? Shell output may include tokens, commands and sensitive data. You can pause logging per tab.</source>
+        <translation>지속 세션 로그를 평문으로 저장할까요? 셸 출력에 토큰, 명령, 민감한 정보가 포함될 수 있습니다. 탭마다 기록을 일시 정지할 수 있습니다.</translation>
     </message>
     <message>
         <source>Cannot save settings</source>
@@ -1638,6 +1742,10 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>60 (Balanced)</source>
         <translation>60 (균형)</translation>
+    </message>
+    <message>
+        <source>Off by default. Saves plain-text logs after buffering in RAM; shell output may contain sensitive data.</source>
+        <translation>기본 꺼짐. 출력을 RAM에 모았다가 평문 로그로 저장합니다. 셸 출력에 민감한 정보가 포함될 수 있습니다.</translation>
     </message>
     <message>
         <source>Lock accounts when idle (minutes)</source>

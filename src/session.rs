@@ -57,9 +57,18 @@ pub struct Link {
     prior: Mutex<Option<(Arc<Link>, String)>>,
     status: Mutex<Progress>,
     pub screen: Mutex<Screen>,
+    logger: Mutex<crate::logger::SessionLogger>,
+    pending_finish: Mutex<Option<crate::logger::FlushWait>>,
 }
 impl Link {
-    fn new(id: Token, size: Size, tx: Option<mpsc::Sender<Vec<u8>>>) -> Self {
+    fn new(
+        id: Token,
+        size: Size,
+        tx: Option<mpsc::Sender<Vec<u8>>>,
+        log_config: crate::logger::LogConfig,
+        host: String,
+        port: u16,
+    ) -> Self {
         Self {
             #[cfg(test)]
             changed: Default::default(),
@@ -80,6 +89,10 @@ impl Link {
                 fingerprint: String::new(),
             }),
             screen: Mutex::new(Screen::new(size, tx)),
+            logger: Mutex::new(crate::logger::SessionLogger::new(
+                log_config, host, port, id,
+            )),
+            pending_finish: Mutex::new(None),
         }
     }
     pub fn set_peer(&self, ip: std::net::IpAddr) {
@@ -117,6 +130,12 @@ impl Link {
         true
     }
     pub fn close(&self, reason: String) {
+        {
+            // Hold screen lock before logger lock (same lock order as feed()) so any
+            // bytes already rendered into screen cannot race past logger.finish().
+            let _screen = self.screen.lock().unwrap();
+            self.logger.lock().unwrap().finish();
+        }
         self.publish(Phase::Closed, reason, None);
     }
     fn record(&self) -> String {
@@ -138,7 +157,15 @@ impl Link {
         }
     }
     pub fn feed(&self, data: &[u8]) {
-        self.screen.lock().unwrap().feed(data);
+        {
+            let mut screen = self.screen.lock().unwrap();
+            let mut logger = self.logger.lock().unwrap();
+            if logger.is_closed() {
+                return;
+            }
+            screen.feed(data);
+            logger.push(data);
+        }
         self.dirty.store(true, std::sync::atomic::Ordering::Release);
         ffi::wake()
     }
@@ -171,6 +198,8 @@ pub struct Core {
     endpoint: Option<(String, u16)>,
     limits: (u32, u32),
     highlight: crate::highlight::HighlightRules,
+    log_config: crate::logger::LogConfig,
+    log_paused: bool,
 }
 fn shared_runtime() -> Arc<Runtime> {
     thread_local! {
@@ -197,9 +226,24 @@ fn next_session() -> u64 {
 }
 pub fn new_core(root: String) -> Box<Core> {
     let size = Size(80, 24);
+    let root_path = PathBuf::from(root);
+    let log_config = crate::logger::LogConfig::from_settings(
+        &root_path,
+        false,
+        "",
+        crate::logger::DEFAULT_BUFFER_MIB,
+        crate::logger::DEFAULT_FLUSH_SECS,
+    );
     Box::new(Core {
-        root: root.into(),
-        link: Arc::new(Link::new(Token::default(), size, None)),
+        root: root_path,
+        link: Arc::new(Link::new(
+            Token::default(),
+            size,
+            None,
+            log_config.clone(),
+            String::new(),
+            0,
+        )),
         size: watch::channel(size).0,
         tx: mpsc::channel(1).0,
         task: None,
@@ -208,6 +252,8 @@ pub fn new_core(root: String) -> Box<Core> {
         endpoint: None,
         limits: (2048, 4),
         highlight: crate::highlight::HighlightRules::default(),
+        log_config,
+        log_paused: false,
     })
 }
 impl Core {
@@ -294,7 +340,17 @@ impl Core {
         self.endpoint = Some((host.clone(), port));
         let (tx, input) = mpsc::channel(128);
         let size = self.size.subscribe();
-        let link = Arc::new(Link::new(id, *size.borrow(), Some(tx.clone())));
+        let link = Arc::new(Link::new(
+            id,
+            *size.borrow(),
+            Some(tx.clone()),
+            self.log_config.clone(),
+            host.clone(),
+            port,
+        ));
+        if self.log_paused {
+            link.logger.lock().unwrap().set_paused(true);
+        }
         {
             let mut screen = link.screen.lock().unwrap();
             screen.set_limits(self.limits.0, self.limits.1);
@@ -304,6 +360,10 @@ impl Core {
             link.set_peer(ip);
         }
         let old = std::mem::replace(&mut self.link, link.clone());
+        {
+            let _screen = old.screen.lock().unwrap();
+            old.logger.lock().unwrap().finish();
+        }
         self.tx = tx;
         link.publish(Phase::Connecting, String::new(), None);
         let keys = self.root.join("hosts");
@@ -396,6 +456,49 @@ impl Core {
         let rules = crate::highlight::HighlightRules::new(enabled, &warn, &error, &critical);
         self.highlight = rules.clone();
         self.link.screen.lock().unwrap().set_highlight(rules);
+    }
+    pub fn set_log_config(&mut self, enabled: bool, dir: String, buffer_mib: u32, flush_secs: u32) {
+        let cfg = crate::logger::LogConfig::from_settings(
+            &self.root, enabled, &dir, buffer_mib, flush_secs,
+        );
+        self.log_config = cfg.clone();
+        self.link.logger.lock().unwrap().update_config(cfg);
+    }
+    pub fn set_log_paused(&mut self, paused: bool) {
+        self.log_paused = paused;
+        self.link.logger.lock().unwrap().set_paused(paused);
+    }
+    pub fn poll_log_flush(&self, force: bool) -> bool {
+        let wait = self.link.logger.lock().unwrap().begin_flush(force);
+        wait.wait()
+    }
+    pub fn start_finish_log(&self) {
+        let wait = {
+            let _screen = self.link.screen.lock().unwrap();
+            self.link.logger.lock().unwrap().begin_finish()
+        };
+        let mut slot = self.link.pending_finish.lock().unwrap();
+        if let Some(existing) = slot.as_mut() {
+            existing.merge(wait);
+        } else {
+            *slot = Some(wait);
+        }
+    }
+    pub fn wait_finish_log(&self, timeout_ms: u32) -> bool {
+        let wait = self
+            .link
+            .pending_finish
+            .lock()
+            .unwrap()
+            .take()
+            .unwrap_or_else(|| {
+                let _screen = self.link.screen.lock().unwrap();
+                self.link.logger.lock().unwrap().begin_finish()
+            });
+        wait.wait_timeout(std::time::Duration::from_millis(timeout_ms as u64))
+    }
+    pub fn log_status(&self) -> ffi::LogStatus {
+        self.link.logger.lock().unwrap().status()
     }
     pub fn scroll(&self, delta: i32) {
         self.link.screen.lock().unwrap().scroll(delta)

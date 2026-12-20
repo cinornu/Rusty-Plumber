@@ -37,6 +37,10 @@ struct Settings {
     highlight_warn_color: String,
     highlight_error_color: String,
     highlight_critical_color: String,
+    log_enabled: bool,
+    log_dir: String,
+    log_buffer_mib: u32,
+    log_flush_secs: u32,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -71,6 +75,10 @@ impl Default for Settings {
             highlight_warn_color: crate::highlight::DEFAULT_WARN_COLOR.into(),
             highlight_error_color: crate::highlight::DEFAULT_ERROR_COLOR.into(),
             highlight_critical_color: crate::highlight::DEFAULT_CRITICAL_COLOR.into(),
+            log_enabled: false,
+            log_dir: String::new(),
+            log_buffer_mib: crate::logger::DEFAULT_BUFFER_MIB,
+            log_flush_secs: crate::logger::DEFAULT_FLUSH_SECS,
         }
     }
 }
@@ -175,6 +183,9 @@ impl Settings {
             || !crate::highlight::is_valid_hex_color(&self.highlight_warn_color)
             || !crate::highlight::is_valid_hex_color(&self.highlight_error_color)
             || !crate::highlight::is_valid_hex_color(&self.highlight_critical_color)
+            || !crate::logger::valid_log_dir(&self.log_dir)
+            || !crate::logger::valid_buffer_mib(self.log_buffer_mib)
+            || !crate::logger::valid_flush_secs(self.log_flush_secs)
         {
             return Err(io::Error::other("Invalid settings or unsupported version"));
         }
@@ -356,6 +367,38 @@ fn highlight_settings_validation_and_roundtrip() {
     assert_eq!(reloaded.highlight_critical_color, "#00ff00");
     s.highlight_enabled = false;
     let data = serde_json::to_string(&s).unwrap();
+    store_settings(path.clone(), data.clone()).unwrap();
+    assert_eq!(load_settings(path).unwrap(), data);
+}
+
+#[test]
+fn persistent_log_settings_defaults_and_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap().to_owned();
+    let defaults: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
+    assert!(!defaults.log_enabled);
+    assert!(defaults.log_dir.is_empty());
+    assert_eq!(defaults.log_buffer_mib, 1);
+    assert_eq!(defaults.log_flush_secs, 10);
+
+    let mut bad = Settings::default();
+    bad.log_buffer_mib = 0;
+    assert!(bad.validate().is_err());
+    bad.log_buffer_mib = 33;
+    assert!(bad.validate().is_err());
+    bad.log_buffer_mib = 16;
+    bad.log_flush_secs = 4;
+    assert!(bad.validate().is_err());
+    bad.log_flush_secs = 601;
+    assert!(bad.validate().is_err());
+    bad.log_flush_secs = 0;
+    assert!(bad.validate().is_ok());
+    bad.log_dir = "bad\0path".into();
+    assert!(bad.validate().is_err());
+    bad.log_dir = "custom/logs".into();
+    bad.log_enabled = true;
+    bad.log_flush_secs = 60;
+    let data = serde_json::to_string(&bad).unwrap();
     store_settings(path.clone(), data.clone()).unwrap();
     assert_eq!(load_settings(path).unwrap(), data);
 }

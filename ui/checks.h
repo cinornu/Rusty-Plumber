@@ -658,6 +658,33 @@ inline bool Window::check() {
             return;
         }
         auto archive = d->findChild<QSpinBox *>("archiveMiB");
+        tabs->setCurrentIndex(4);
+        auto logEnabled = d->findChild<QCheckBox *>("logEnabled");
+        auto logDir = d->findChild<QLineEdit *>("logDir");
+        auto chooseLogDir = d->findChild<QPushButton *>("chooseLogDir");
+        auto logBufferMiB = d->findChild<QSpinBox *>("logBufferMiB");
+        auto logFlushSecs = d->findChild<QComboBox *>("logFlushSecs");
+        const bool logDefaultsOk =
+            logEnabled && !logEnabled->isChecked() && logDir && !logDir->isEnabled() &&
+            chooseLogDir && !chooseLogDir->isEnabled() && logBufferMiB &&
+            !logBufferMiB->isEnabled() && logBufferMiB->value() == 1 &&
+            logBufferMiB->minimum() == 1 && logBufferMiB->maximum() == 32 && logFlushSecs &&
+            !logFlushSecs->isEnabled() && logFlushSecs->currentData().toInt() == 10 &&
+            logFlushSecs->findData(0) >= 0;
+        if (!logDefaultsOk) {
+            d->reject();
+            return;
+        }
+        logEnabled->setChecked(true);
+        const bool logToggledOnOk = logDir->isEnabled() && chooseLogDir->isEnabled() &&
+                                    logBufferMiB->isEnabled() && logFlushSecs->isEnabled();
+        logEnabled->setChecked(false);
+        const bool logToggledOffOk = !logDir->isEnabled() && !chooseLogDir->isEnabled() &&
+                                     !logBufferMiB->isEnabled() && !logFlushSecs->isEnabled();
+        if (!logToggledOnOk || !logToggledOffOk) {
+            d->reject();
+            return;
+        }
         tabs->setCurrentIndex(3);
         if (editor)
             editor->clear();
@@ -678,6 +705,44 @@ inline bool Window::check() {
     };
     if (configure(this, desk.root, config, "OpenGL", "Test GPU") || !settingsShown)
         return uiCheckFailed(__LINE__);
+    if (QFileInfo::exists(desk.root + "/logs"))
+        return uiCheckFailed(__LINE__);
+    {
+        auto logLabel = statusBar()->findChild<QLabel *>("logStatus");
+        auto activePage = current();
+        if (!logLabel || !activePage || !logLabel->isHidden())
+            return uiCheckFailed(__LINE__);
+        auto logCfg = desk.config;
+        logCfg["log_enabled"] = true;
+        logCfg["log_dir"] = desk.root + "/test-logs";
+        logCfg["log_buffer_mib"] = 1;
+        logCfg["log_flush_secs"] = 0;
+        activePage->applyLogConfig(logCfg);
+        activePage->core->set_log_paused(true);
+        renderStatus();
+        const bool pausedVisible = !logLabel->isHidden();
+        activePage->core->set_log_paused(false);
+        renderStatus();
+        const bool activeVisible = !logLabel->isHidden();
+        activePage->applyLogConfig(desk.config);
+        renderStatus();
+        const bool offHidden = logLabel->isHidden();
+        if (!pausedVisible || !activeVisible || !offHidden || logFlushTimer.isActive())
+            return uiCheckFailed(__LINE__);
+        // Verify logFlushTimer tracks log_enabled && log_flush_secs > 0.
+        auto savedCfg = desk.config;
+        desk.config["log_enabled"] = true;
+        desk.config["log_flush_secs"] = 10;
+        updateLogTimer();
+        const bool timerOn = logFlushTimer.isActive();
+        desk.config["log_flush_secs"] = 0;
+        updateLogTimer();
+        const bool timerOffZero = !logFlushTimer.isActive();
+        desk.config = savedCfg;
+        updateLogTimer();
+        if (!timerOn || !timerOffZero || logFlushTimer.isActive())
+            return uiCheckFailed(__LINE__);
+    }
     auto keyCore = new_core(rs(desk.root));
     Terminal keyTest(*keyCore);
     keyTest.apply(config);

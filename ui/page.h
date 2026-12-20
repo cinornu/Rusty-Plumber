@@ -213,6 +213,12 @@ class Page final : public QWidget {
                 command(key);
         };
         term->apply(cfg);
+        applyLogConfig(cfg);
+    }
+    void applyLogConfig(const QJsonObject &cfg) {
+        core->set_log_config(cfg["log_enabled"].toBool(false), rs(cfg["log_dir"].toString()),
+                             uint32_t(qBound(1, cfg["log_buffer_mib"].toInt(1), 32)),
+                             uint32_t(cfg["log_flush_secs"].toInt(10)));
     }
     ~Page() override {
         if (accounts)

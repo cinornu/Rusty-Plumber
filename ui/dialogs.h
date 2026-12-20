@@ -346,6 +346,56 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     memory.setSingleStep(64);
     memory.setValue(cfg["memory_warning_mib"].toInt(1024));
     other->addRow(UiText::tr("Total history warning (MiB)"), &memory);
+    QCheckBox logEnabled(UiText::tr("Save continuous session logs"));
+    logEnabled.setObjectName("logEnabled");
+    logEnabled.setChecked(cfg["log_enabled"].toBool(false));
+    logEnabled.setToolTip(
+        UiText::tr("Off by default. Saves plain-text logs after buffering in RAM; shell output may "
+                   "contain sensitive data."));
+    other->addRow(&logEnabled);
+    QLineEdit logDir(cfg["log_dir"].toString());
+    logDir.setObjectName("logDir");
+    logDir.setPlaceholderText(UiText::tr("Default (logs folder)"));
+    QPushButton chooseLogDir(UiText::tr("Choose folder"));
+    chooseLogDir.setObjectName("chooseLogDir");
+    QObject::connect(&chooseLogDir, &QPushButton::clicked, &d, [&] {
+        const auto folder = chooseLocalPath(&d, UiText::tr("Choose log folder"), true);
+        if (!folder.isEmpty())
+            logDir.setText(folder);
+    });
+    auto logDirRow = new QHBoxLayout;
+    logDirRow->addWidget(&logDir, 1);
+    logDirRow->addWidget(&chooseLogDir);
+    other->addRow(UiText::tr("Log folder"), logDirRow);
+    QSpinBox logBufferMiB;
+    logBufferMiB.setObjectName("logBufferMiB");
+    logBufferMiB.setRange(1, 32);
+    logBufferMiB.setValue(cfg["log_buffer_mib"].toInt(1));
+    logBufferMiB.setToolTip(
+        UiText::tr("RAM buffer per session before flushing to disk. Larger values reduce SSD wear."));
+    other->addRow(UiText::tr("Log RAM buffer (MiB)"), &logBufferMiB);
+    QComboBox logFlushSecs;
+    logFlushSecs.setObjectName("logFlushSecs");
+    logFlushSecs.addItem(UiText::tr("Buffer full or close only (SSD saver)"), 0);
+    logFlushSecs.addItem(UiText::tr("10 s (Default)"), 10);
+    logFlushSecs.addItem(UiText::tr("30 s"), 30);
+    logFlushSecs.addItem(UiText::tr("60 s"), 60);
+    logFlushSecs.addItem(UiText::tr("300 s (5 min)"), 300);
+    logFlushSecs.addItem(UiText::tr("600 s (10 min)"), 600);
+    const int savedFlush = cfg["log_flush_secs"].toInt(10);
+    if (savedFlush >= 5 && savedFlush <= 600 && logFlushSecs.findData(savedFlush) < 0)
+        logFlushSecs.addItem(UiText::tr("%1 s").arg(savedFlush), savedFlush);
+    logFlushSecs.setCurrentIndex(qMax(0, logFlushSecs.findData(savedFlush)));
+    other->addRow(UiText::tr("Log flush interval"), &logFlushSecs);
+    auto updateLogUi = [&] {
+        const bool on = logEnabled.isChecked();
+        logDir.setEnabled(on);
+        chooseLogDir.setEnabled(on);
+        logBufferMiB.setEnabled(on);
+        logFlushSecs.setEnabled(on);
+    };
+    QObject::connect(&logEnabled, &QCheckBox::toggled, &d, updateLogUi);
+    updateLogUi();
     QSpinBox lockMinutes;
     lockMinutes.setObjectName("lockMinutes");
     lockMinutes.setRange(0, 1440);
@@ -574,6 +624,20 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["history_lines"] = history.value();
             next["archive_mib"] = archive.value();
             next["memory_warning_mib"] = memory.value();
+            const auto logDirText = logDir.text().trimmed();
+            const auto logDirUtf8 = logDirText.toUtf8();
+            if (logDirUtf8.size() > 1024 || logDirUtf8.contains('\0') || logDirUtf8.contains('\n') ||
+                logDirUtf8.contains('\r')) {
+                tabs.setCurrentWidget(other->parentWidget());
+                QMessageBox::warning(
+                    &d, UiText::tr("Continuous logging"),
+                    UiText::tr("Log folder path must be up to 1,024 UTF-8 bytes without line breaks."));
+                continue;
+            }
+            next["log_enabled"] = logEnabled.isChecked();
+            next["log_dir"] = logDirText;
+            next["log_buffer_mib"] = logBufferMiB.value();
+            next["log_flush_secs"] = logFlushSecs.currentData().toInt();
             next["lock_minutes"] = lockMinutes.value();
             next["record_history"] = recordHistory.isChecked();
             next["workspace_mode"] = workspaceMode.currentIndex();
@@ -623,6 +687,14 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["right"] = right.currentIndex();
             next["copy"] = c.toString(QKeySequence::PortableText);
             next["paste"] = v.toString(QKeySequence::PortableText);
+        }
+        if (next["log_enabled"].toBool(false) && !cfg["log_enabled"].toBool(false)) {
+            if (QMessageBox::question(
+                    &d, UiText::tr("Continuous logging"),
+                    UiText::tr("Save continuous plain-text session logs? Shell output may include "
+                               "tokens, commands and sensitive data. You can pause logging per tab."),
+                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+                continue;
         }
         const bool enable = next["recover_output"].toBool();
         const bool hadOutput = cfg["recover_output"].toBool();
