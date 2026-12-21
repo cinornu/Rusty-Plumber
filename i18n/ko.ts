@@ -886,28 +886,20 @@
         <translation>파일 업로드 확인</translation>
     </message>
     <message>
-        <source>Upload this file from your computer to the remote server?</source>
-        <translation>내 PC에서 원격 서버로 파일을 업로드할까요?</translation>
+        <source>Transfer this file to this remote server?</source>
+        <translation>이 원격 서버로 파일을 전송하시겠습니까?</translation>
     </message>
     <message>
         <source>File name</source>
         <translation>파일명</translation>
     </message>
     <message>
-        <source>From</source>
-        <translation>보내는 곳</translation>
+        <source>Destination server</source>
+        <translation>수신 서버</translation>
     </message>
     <message>
-        <source>This computer · </source>
-        <translation>내 PC · </translation>
-    </message>
-    <message>
-        <source>Server</source>
-        <translation>받는 서버</translation>
-    </message>
-    <message>
-        <source>Save to</source>
-        <translation>저장 경로</translation>
+        <source>File path</source>
+        <translation>파일 경로</translation>
     </message>
     <message>
         <source>Upload</source>
@@ -1370,8 +1362,8 @@
         <translation>복사</translation>
     </message>
     <message>
-        <source>Ctrl+Shift+C is registered by another application. Try Ctrl+Insert or change the shortcut.</source>
-        <translation>다른 프로그램이 Ctrl+Shift+C를 사용 중입니다. Ctrl+Insert로 복사하거나 단축키를 변경하세요.</translation>
+        <source>Ctrl+Shift+C is registered by another application. Change the shortcut in settings or disable it in the other app.</source>
+        <translation>다른 프로그램이 Ctrl+Shift+C를 사용 중입니다. 설정에서 복사 단축키를 변경하거나 해당 프로그램의 단축키를 해제하세요.</translation>
     </message>
     <message>
         <source>Restore default shortcuts</source>
@@ -1446,6 +1438,10 @@
         <translation>붙여넣기 크기가 입력 상한을 초과했습니다.</translation>
     </message>
     <message>
+        <source>Clipboard is busy in another application. Try again.</source>
+        <translation>다른 프로그램이 클립보드를 사용 중입니다. 잠시 후 다시 시도하세요.</translation>
+    </message>
+    <message>
         <source>Paste blocked because it contains ESC or NUL.</source>
         <translation>ESC 또는 NUL이 포함된 붙여넣기를 차단했습니다.</translation>
     </message>
@@ -1454,8 +1450,8 @@
         <translation>여러 줄 붙여넣기 확인</translation>
     </message>
     <message>
-        <source>Line breaks may execute commands.</source>
-        <translation>줄바꿈이 명령을 실행할 수 있습니다.</translation>
+        <source>Pasting text containing line breaks may execute commands.</source>
+        <translation>줄바꿈 문자가 포함된 텍스트를 붙여넣을 시, 명령이 실행될 수 있습니다.</translation>
     </message>
     <message>
         <source>Checking</source>

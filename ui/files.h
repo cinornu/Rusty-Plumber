@@ -12,7 +12,7 @@ inline bool confirmUpload(QWidget *parent, const QString &local, const QString &
     dialog.setWindowTitle(UiText::tr("Confirm upload"));
     dialog.setMinimumWidth(430);
     QFormLayout form(&dialog);
-    form.addRow(new QLabel(UiText::tr("Upload this file from your computer to the remote server?")));
+    form.addRow(new QLabel(UiText::tr("Transfer this file to this remote server?")));
     auto field = [&](const QString &title, const QString &text) {
         auto label = new QLabel;
         label->setTextFormat(Qt::PlainText);
@@ -22,10 +22,8 @@ inline bool confirmUpload(QWidget *parent, const QString &local, const QString &
         form.addRow(title, label);
     };
     field(UiText::tr("File name"), file.fileName());
-    field(UiText::tr("From"),
-          UiText::tr("This computer · ") + QDir::toNativeSeparators(file.absolutePath()));
-    field(UiText::tr("Server"), endpoint);
-    field(UiText::tr("Save to"), folder + '/' + file.fileName());
+    field(UiText::tr("Destination server"), endpoint);
+    field(UiText::tr("File path"), folder + '/' + file.fileName());
     QDialogButtonBox actions;
     auto upload = actions.addButton(UiText::tr("Upload"), QDialogButtonBox::AcceptRole);
     auto cancel = actions.addButton(UiText::tr("Cancel"), QDialogButtonBox::RejectRole);
@@ -73,7 +71,7 @@ class FilePanel final : public QWidget {
     QTimer expiry;
     const char *dragStatus = nullptr;
     bool enabled = false;
-    bool retryMode = false, navigating = false;
+    bool retryMode = false, navigating = false, confirmingUpload = false;
     bool ready() const { return enabled && editor->text() == path; }
     bool sameListing(Token target, quint64 listing) const {
         return ready() && isVisible() && target.session == id.session && target.attempt == id.attempt &&
@@ -251,7 +249,7 @@ class FilePanel final : public QWidget {
             request(FileOp::Download, name, folder);
     }
     bool put(QString local) {
-        if (local.isEmpty() || !ready())
+        if (local.isEmpty() || !ready() || confirmingUpload)
             return false;
         auto name = QFileInfo(local).fileName();
         if (local.contains(
@@ -262,7 +260,12 @@ class FilePanel final : public QWidget {
         }
         const auto target = id;
         const auto listing = revision;
-        if (!confirmUpload(this, local, "[" + endpoint + "]", path))
+        bool confirmed = false;
+        {
+            QScopedValueRollback<bool> uploadGuard(confirmingUpload, true);
+            confirmed = confirmUpload(this, local, "[" + endpoint + "]", path);
+        }
+        if (!confirmed)
             return false;
         if (!sameListing(target, listing)) {
             QMessageBox::warning(
@@ -506,10 +509,20 @@ class FilePanel final : public QWidget {
         }
     }
     void dropEvent(QDropEvent *e) override {
-        if (acceptsUpload(e) && put(e->mimeData()->urls().first().toLocalFile())) {
-            e->setDropAction(Qt::CopyAction);
-            e->accept();
-        } else
+        if (!acceptsUpload(e) || confirmingUpload) {
             e->ignore();
+            return;
+        }
+        const QString local = e->mimeData()->urls().first().toLocalFile();
+        const auto target = id;
+        const auto listing = revision;
+        e->setDropAction(Qt::CopyAction);
+        e->accept();
+        // Return from Windows OLE IDropTarget::Drop before opening a modal confirmation dialog.
+        QPointer<FilePanel> self(this);
+        QTimer::singleShot(0, this, [self, target, listing, local] {
+            if (self && self->sameListing(target, listing))
+                self->put(local);
+        });
     }
 };

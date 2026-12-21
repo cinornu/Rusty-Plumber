@@ -505,6 +505,19 @@ impl Core {
     pub fn scroll(&self, delta: i32) {
         self.link.screen.lock().unwrap().scroll(delta)
     }
+    pub fn selected_text(
+        &self,
+        start_line: i32,
+        start_col: i32,
+        end_line: i32,
+        end_col: i32,
+    ) -> String {
+        self.link
+            .screen
+            .lock()
+            .unwrap()
+            .selected_text(start_line, start_col, end_line, end_col)
+    }
     pub fn frame(&self) -> Frame {
         self.link.screen.lock().unwrap().snapshot()
     }

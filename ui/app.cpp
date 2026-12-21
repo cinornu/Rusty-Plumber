@@ -1480,8 +1480,21 @@ class WindowsCopyInput final : public QAbstractNativeEventFilter {
         auto focus = QApplication::focusWidget();
         if (!focus || !focus->isActiveWindow() || !focus->isEnabled())
             return false;
-        if (!dispatchCopyChord(focus, msg->lParam & (1L << 30)))
+        auto *editor = qobject_cast<QKeySequenceEdit *>(focus);
+        if (!editor)
+            editor = qobject_cast<QKeySequenceEdit *>(focus->parentWidget());
+        auto *term = dynamic_cast<Terminal *>(focus);
+        if (term && (QApplication::activeModalWidget() || !term->wantsCopyChord()))
             return false;
+        if (!term && !editor)
+            return false;
+        const bool repeat = (msg->lParam & (1L << 30)) != 0;
+        QPointer<QWidget> target(focus);
+        // Defer clipboard/shortcut handling out of the native Win32 message filter.
+        QTimer::singleShot(0, focus, [target, repeat] {
+            if (target && target->isActiveWindow() && target->isEnabled())
+                dispatchCopyChord(target, repeat);
+        });
         if (result)
             *result = 0;
         return true;

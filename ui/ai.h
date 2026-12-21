@@ -155,7 +155,7 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
 
     QObject::connect(&copyEndpoint, &QPushButton::clicked, &d, [&] {
         if (!endpointEdit.text().isEmpty())
-            QApplication::clipboard()->setText(endpointEdit.text());
+            setClipboardText(&d, endpointEdit.text());
     });
     QObject::connect(&togglePairing, &QPushButton::clicked, &d, [&] {
         const bool hidden = pairingEdit.echoMode() == QLineEdit::Password;
@@ -165,7 +165,7 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
     QObject::connect(&copyPairing, &QPushButton::clicked, &d, [&] {
         const QString code = qs(hub.pairing_code());
         if (!code.isEmpty())
-            QApplication::clipboard()->setText(code);
+            setClipboardText(&d, code);
     });
     QObject::connect(&toggleLocalPairing, &QPushButton::clicked, &d, [&] {
         const bool hidden = localPairingEdit.echoMode() == QLineEdit::Password;
@@ -175,7 +175,7 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
     QObject::connect(&copyLocalPairing, &QPushButton::clicked, &d, [&] {
         const QString localCode = qs(hub.local_pairing_code());
         if (!localCode.isEmpty())
-            QApplication::clipboard()->setText(localCode);
+            setClipboardText(&d, localCode);
     });
     QObject::connect(&regenPairing, &QPushButton::clicked, &d, [&] {
         hub.regenerate_pairing_code();
@@ -193,7 +193,7 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
         refresh();
     });
     QObject::connect(&copyMcp, &QPushButton::clicked, &d, [&] {
-        QApplication::clipboard()->setText(aiMcpSnippet());
+        setClipboardText(&d, aiMcpSnippet());
     });
     QObject::connect(&closeBtn, &QPushButton::clicked, &d, &QDialog::accept);
 

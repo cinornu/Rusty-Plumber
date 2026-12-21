@@ -135,6 +135,75 @@ impl Screen {
     pub fn scroll(&mut self, delta: i32) {
         self.term.scroll_display(Scroll::Delta(delta))
     }
+    pub fn selected_text(
+        &self,
+        start_line: i32,
+        start_col: i32,
+        end_line: i32,
+        end_col: i32,
+    ) -> String {
+        let grid = self.term.grid();
+        let top = grid.topmost_line().0;
+        let bot = grid.bottommost_line().0;
+        let cols = grid.columns();
+        if cols == 0 {
+            return String::new();
+        }
+        let (sl, sc, el, ec) = if (start_line, start_col) <= (end_line, end_col) {
+            (start_line, start_col, end_line, end_col)
+        } else {
+            (end_line, end_col, start_line, start_col)
+        };
+        if el < top || sl > bot {
+            return String::new();
+        }
+        let first_y = sl.max(top);
+        let last_y = el.min(bot);
+        let max_col = (cols - 1) as i32;
+        let mut out = String::new();
+        for gy in first_y..=last_y {
+            let row = &grid[Line(gy)];
+            let c0 = if gy == sl {
+                sc.clamp(0, max_col) as usize
+            } else {
+                0
+            };
+            let c1 = if gy == el {
+                ec.clamp(0, max_col) as usize
+            } else {
+                cols - 1
+            };
+            let mut line = String::new();
+            for x in 0..cols {
+                let c = &row[Column(x)];
+                if c.flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                let x_end = if c.flags.contains(Flags::WIDE_CHAR) {
+                    x + 1
+                } else {
+                    x
+                };
+                if x_end >= c0 && x <= c1 {
+                    append(&mut line, c);
+                }
+            }
+            let wrapped = gy < last_y
+                && c1 == cols - 1
+                && row[grid.last_column()].flags.contains(Flags::WRAPLINE);
+            if !wrapped && (gy < last_y || c1 == cols - 1) {
+                let trimmed = line.trim_end_matches(' ').len();
+                line.truncate(trimmed);
+            }
+            out.push_str(&line);
+            if gy < last_y && !wrapped {
+                out.push('\n');
+            }
+        }
+        out
+    }
     pub fn mode(&self) -> TermMode {
         *self.term.mode()
     }
@@ -804,5 +873,23 @@ mod tests {
         assert!(capped.truncated);
         assert!(capped.lines < 400);
         assert!(capped.text.len() <= crate::ai::MAX_BYTES);
+    }
+
+    #[test]
+    fn selected_text_spans_scrollback_and_reverse_order() {
+        let mut screen = Screen::new(Size(16, 4), None);
+        for i in 1..=12 {
+            screen.feed(format!("row-{i:02}\r\n").as_bytes());
+        }
+        screen.feed(b"tail-line");
+        // Grid has 13 lines: bottommost is line 3 ("tail-line"), topmost is line -9 ("row-01").
+        screen.scroll(6);
+        let forward = screen.selected_text(-9, 0, -7, 5);
+        assert_eq!(forward, "row-01\nrow-02\nrow-03");
+        let reversed = screen.selected_text(-7, 5, -9, 0);
+        assert_eq!(reversed, forward);
+        // Span from scrollback into visible viewport bottom.
+        let across = screen.selected_text(-1, 0, 3, 8);
+        assert_eq!(across, "row-09\nrow-10\nrow-11\nrow-12\ntail-line");
     }
 }

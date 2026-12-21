@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <ole2.h>
 #include <shobjidl.h>
 #include <string>
 
@@ -7,8 +8,10 @@ enum class FileChoice { Open, Folder, SaveLog };
 inline bool windowsPath(HWND owner, FileChoice choice, const std::wstring &title, std::wstring &result,
                         const std::wstring &fileName = {}, const std::wstring &label = {},
                         const std::wstring &type = {}, const std::wstring &warning = {}) {
-    if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED)))
+    const HRESULT oleHr = OleInitialize(nullptr);
+    if (FAILED(oleHr) && oleHr != RPC_E_CHANGED_MODE)
         return false;
+    const bool needUninit = SUCCEEDED(oleHr);
     const bool save = choice == FileChoice::SaveLog;
     IFileDialog *dialog = nullptr;
     IFileDialogCustomize *custom = nullptr;
@@ -52,6 +55,7 @@ inline bool windowsPath(HWND owner, FileChoice choice, const std::wstring &title
         custom->Release();
     if (dialog)
         dialog->Release();
-    CoUninitialize();
+    if (needUninit)
+        OleUninitialize();
     return SUCCEEDED(hr) || hr == HRESULT_FROM_WIN32(ERROR_CANCELLED);
 }

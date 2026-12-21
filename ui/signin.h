@@ -238,8 +238,8 @@ class SignIn final : public QDialog {
                 chooseFile(path);
         });
         connect(paste, &QPushButton::clicked, this, [this] {
-            const auto text = QApplication::clipboard()->text();
-            if (text.isEmpty())
+            QString text;
+            if (!readClipboardText(this, text, 1024 * 1024) || text.isEmpty())
                 return;
             if (!body->document()->isEmpty())
                 secret->setText({});

@@ -6,6 +6,8 @@
 #include "i18n.h"
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#include <cstring>
+#include <cwchar>
 #include "windowsfile.h"
 #endif
 
@@ -27,6 +29,132 @@ inline QDialogButtonBox *buttons(QDialog &d, QFormLayout &form) {
     QObject::connect(box, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     form.addRow(box);
     return box;
+}
+
+#ifdef Q_OS_WIN
+inline HWND clipboardOwnerHwnd(QWidget *owner) {
+    if (owner) {
+        if (auto top = owner->window(); top && top->winId())
+            return reinterpret_cast<HWND>(top->winId());
+    }
+    if (auto active = QApplication::activeWindow(); active && active->winId())
+        return reinterpret_cast<HWND>(active->winId());
+    return GetActiveWindow();
+}
+
+struct WinClipboardLock {
+    bool open = false;
+    explicit WinClipboardLock(HWND hwnd) {
+        for (int attempt = 0; attempt < 8; ++attempt) {
+            if (OpenClipboard(hwnd)) {
+                open = true;
+                return;
+            }
+            Sleep(10);
+        }
+    }
+    ~WinClipboardLock() {
+        if (open)
+            CloseClipboard();
+    }
+};
+#endif
+
+inline bool setClipboardText(QWidget *owner, const QString &text) {
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == "windows") {
+        HWND hwnd = clipboardOwnerHwnd(owner);
+        if (!hwnd)
+            return false;
+        WinClipboardLock lock(hwnd);
+        if (!lock.open)
+            return false;
+        if (!EmptyClipboard())
+            return false;
+        const auto utf16 = text.utf16();
+        const size_t chars = size_t(text.size());
+        const size_t bytes = (chars + 1) * sizeof(wchar_t);
+        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (!mem)
+            return false;
+        void *dst = GlobalLock(mem);
+        if (!dst) {
+            GlobalFree(mem);
+            return false;
+        }
+        if (chars > 0)
+            std::memcpy(dst, utf16, chars * sizeof(wchar_t));
+        static_cast<wchar_t *>(dst)[chars] = L'\0';
+        GlobalUnlock(mem);
+        if (!SetClipboardData(CF_UNICODETEXT, mem)) {
+            GlobalFree(mem);
+            return false;
+        }
+        return true;
+    }
+#else
+    Q_UNUSED(owner);
+#endif
+    if (auto cb = QApplication::clipboard()) {
+        cb->setText(text);
+        return true;
+    }
+    return false;
+}
+
+inline bool readClipboardText(QWidget *owner, QString &out, int maxChars = 0,
+                              bool *tooLarge = nullptr, bool *busy = nullptr) {
+    out.clear();
+    if (tooLarge)
+        *tooLarge = false;
+    if (busy)
+        *busy = false;
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == "windows") {
+        WinClipboardLock lock(clipboardOwnerHwnd(owner));
+        if (!lock.open) {
+            if (busy)
+                *busy = true;
+            return false;
+        }
+        if (!IsClipboardFormatAvailable(CF_UNICODETEXT))
+            return true;
+        HANDLE data = GetClipboardData(CF_UNICODETEXT);
+        if (!data)
+            return true;
+        const size_t totalBytes = GlobalSize(data);
+        const size_t totalWchars = totalBytes / sizeof(wchar_t);
+        if (totalWchars == 0)
+            return true;
+        const auto *src = static_cast<const wchar_t *>(GlobalLock(data));
+        if (!src)
+            return false;
+        const size_t limit = maxChars > 0 ? qMin(totalWchars, size_t(maxChars) + 1) : totalWchars;
+        const size_t len = wcsnlen(src, limit);
+        if (maxChars > 0 && len > size_t(maxChars)) {
+            GlobalUnlock(data);
+            if (tooLarge)
+                *tooLarge = true;
+            return false;
+        }
+        out = QString::fromWCharArray(src, qsizetype(len));
+        GlobalUnlock(data);
+        return true;
+    }
+#else
+    Q_UNUSED(owner);
+#endif
+    if (auto cb = QApplication::clipboard()) {
+        out = cb->text();
+        if (maxChars > 0 && out.size() > maxChars) {
+            out.clear();
+            if (tooLarge)
+                *tooLarge = true;
+            return false;
+        }
+        return true;
+    }
+    return false;
 }
 
 inline void addLocalPlaces(QFileDialog &dialog) {
@@ -708,8 +836,9 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         if (RegisterHotKey(nullptr, probe, MOD_CONTROL | MOD_SHIFT, 'C')) {
             UnregisterHotKey(nullptr, probe);
         } else if (GetLastError() == ERROR_HOTKEY_ALREADY_REGISTERED) {
-            auto conflict = new QLabel(UiText::tr("Ctrl+Shift+C is registered by another application. "
-                                                  "Try Ctrl+Insert or change the shortcut."));
+            auto conflict = new QLabel(UiText::tr(
+                "Ctrl+Shift+C is registered by another application. "
+                "Change the shortcut in settings or disable it in the other app."));
             conflict->setWordWrap(true);
             shortcuts->addRow(conflict);
         }

@@ -85,9 +85,46 @@ inline bool Terminal::checkClipboard() {
         frame = std::move(next);
     };
     output("한", 3);
-    anchor = 0;
-    tip = 1;
+    hasSelection = true;
+    selAnchor = {0, 0};
+    selTip = {0, 1};
     output("한", 6);
+    // Scrolling must preserve the active selection (and extend tip while dragging).
+    {
+        Frame scrolled{};
+        scrolled.rows = 1;
+        scrolled.offset = 3;
+        scrolled.bytes = 6;
+        Row row{};
+        Glyph glyph{};
+        row.text = rs("한");
+        glyph.len = row.text.size();
+        glyph.wide = true;
+        row.cells.push_back(std::move(glyph));
+        scrolled.changes.push_back(std::move(row));
+        updateRows(scrolled);
+        frame = std::move(scrolled);
+        if (!hasSelection || selAnchor.y != 0 || selTip.y != 0)
+            return false;
+        dragging = true;
+        dragPos = cell(1, 0).center().toPoint();
+        Frame scrolledBack{};
+        scrolledBack.rows = 1;
+        scrolledBack.offset = 0;
+        scrolledBack.bytes = 6;
+        Row row2{};
+        Glyph glyph2{};
+        row2.text = rs("한");
+        glyph2.len = row2.text.size();
+        glyph2.wide = true;
+        row2.cells.push_back(std::move(glyph2));
+        scrolledBack.changes.push_back(std::move(row2));
+        updateRows(scrolledBack);
+        frame = std::move(scrolledBack);
+        dragging = false;
+        if (!hasSelection || selAnchor.y != 0 || selTip.y != 0 || selTip.x != 1)
+            return false;
+    }
     QKeyEvent copyEvent(QEvent::KeyPress, Qt::Key_C, ctrlShift);
     QApplication::sendEvent(this, &copyEvent);
     bool copied = QApplication::clipboard()->text() == "한";
@@ -99,7 +136,7 @@ inline bool Terminal::checkClipboard() {
     copied &= QApplication::clipboard()->text() == "한";
     QApplication::clipboard()->clear();
     output("글", 9);
-    if (!copied || anchor != -1)
+    if (!copied || hasSelection)
         return false;
     // F6/T09: compact fixed left margin, coordinate round-trip, highlight toggle, and cursor bounds.
     const qreal marginBefore = leftMargin();
@@ -134,8 +171,9 @@ inline bool Terminal::checkClipboard() {
             img.pixelColor(midX, aboveY) != bg)
             return false;
     }
-    anchor = 0;
-    tip = 1;
+    hasSelection = true;
+    selAnchor = {0, 0};
+    selTip = {0, 1};
     const int colsBefore = columns;
     QJsonObject hcfg;
     hcfg["font"] = font().family();
@@ -143,17 +181,20 @@ inline bool Terminal::checkClipboard() {
     hcfg["highlight_enabled"] = false;
     apply(hcfg);
     bool highlightOk = !highlightEnabled && columns == colsBefore &&
-                       qFuzzyCompare(leftMargin(), marginBefore) && anchor == 0 && tip == 1;
+                       qFuzzyCompare(leftMargin(), marginBefore) && hasSelection &&
+                       selAnchor == CellPos{0, 0} && selTip == CellPos{0, 1};
     hcfg["highlight_enabled"] = true;
     hcfg["highlight_preserve_colors"] = true;
     apply(hcfg);
     highlightOk &= highlightEnabled && highlightPreserveColors && columns == colsBefore &&
-                   qFuzzyCompare(leftMargin(), marginBefore) && anchor == 0 && tip == 1;
+                   qFuzzyCompare(leftMargin(), marginBefore) && hasSelection &&
+                   selAnchor == CellPos{0, 0} && selTip == CellPos{0, 1};
     hcfg["highlight_preserve_colors"] = false;
     apply(hcfg);
     highlightOk &= highlightEnabled && !highlightPreserveColors && columns == colsBefore &&
-                   qFuzzyCompare(leftMargin(), marginBefore) && anchor == 0 && tip == 1;
-    anchor = tip = -1;
+                   qFuzzyCompare(leftMargin(), marginBefore) && hasSelection &&
+                   selAnchor == CellPos{0, 0} && selTip == CellPos{0, 1};
+    clearSelection();
     return highlightOk;
 }
 inline bool Window::check() {
@@ -833,7 +874,24 @@ inline bool Window::check() {
         keyTest.notice = {};
         dialogs.inspect = [&](QDialog *d) {
             auto preview = d->findChild<QPlainTextEdit *>();
-            confirmed = preview && preview->isReadOnly() && preview->toPlainText() == "first\nsecond\n";
+            auto box = d->findChild<QDialogButtonBox *>();
+            auto ok = box ? box->button(QDialogButtonBox::Ok) : nullptr;
+            auto cancel = box ? box->button(QDialogButtonBox::Cancel) : nullptr;
+            bool hasWarning = false;
+            for (auto label : d->findChildren<QLabel *>())
+                if (label->text().contains("줄바꿈 문자가 포함된 텍스트를 붙여넣을 시"))
+                    hasWarning = true;
+            const QSize base = d->sizeHint();
+            QSize expected(qRound(base.width() * 2.5), qRound(base.height() * 1.5));
+            if (auto scr = d->screen()) {
+                const QSize avail = scr->availableGeometry().size();
+                expected = expected.boundedTo(
+                    QSize(qMax(320, avail.width() - 48), qMax(240, avail.height() - 48)));
+            }
+            confirmed = preview && preview->isReadOnly() &&
+                        preview->toPlainText() == "first\nsecond\n" && ok && ok->isDefault() &&
+                        (!cancel || !cancel->isDefault()) && hasWarning &&
+                        d->width() >= expected.width() - 2 && d->height() >= expected.height() - 2;
             d->reject();
         };
         QApplication::clipboard()->setText("first\nsecond\n");
@@ -1516,21 +1574,25 @@ inline bool Window::check() {
     for (QString folder : {QString("/한글/"), QString("/")}) {
         bool uploadChecked = false;
         dialogs.inspect = [&](QDialog *d) {
-            QStringList fields;
-            for (auto label : d->findChildren<QLabel *>())
+            QStringList fields, labels;
+            for (auto label : d->findChildren<QLabel *>()) {
                 if (label->textFormat() == Qt::PlainText)
                     fields.append(label->text());
+                else
+                    labels.append(label->text());
+            }
             auto box = d->findChild<QDialogButtonBox *>();
             if (box) {
                 for (auto button : box->buttons())
                     if (auto b = qobject_cast<QPushButton *>(button); b && b->isDefault())
                         uploadChecked =
                             box->buttonRole(b) == QDialogButtonBox::RejectRole &&
-                            fields.contains("[test-a:22]") && fields.contains("report 1.txt") &&
+                            fields.size() == 3 && fields.contains("[test-a:22]") &&
+                            fields.contains("report 1.txt") &&
                             fields.contains(folder + "report 1.txt") &&
-                            fields.contains("내 PC · " +
-                                            QDir::toNativeSeparators(
-                                                QFileInfo("/local/report 1.txt").absolutePath()));
+                            labels.contains("이 원격 서버로 파일을 전송하시겠습니까?") &&
+                            labels.contains("파일명") && labels.contains("수신 서버") &&
+                            labels.contains("파일 경로");
             }
             d->reject();
         };
@@ -1680,7 +1742,8 @@ inline bool Window::check() {
         };
         QDropEvent drop(QPointF(10, 10), Qt::CopyAction, &external, Qt::LeftButton, Qt::NoModifier);
         QApplication::sendEvent(first->files, &drop);
-        if (!prompted || drop.isAccepted())
+        qApp->processEvents();
+        if (!prompted || !drop.isAccepted() || first->files->transferring)
             return uiCheckFailed(__LINE__);
     }
     if (QFileInfo::exists(folderPath))

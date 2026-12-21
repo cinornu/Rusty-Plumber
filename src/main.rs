@@ -354,6 +354,13 @@ mod ffi {
         fn wait_finish_log(self: &Core, timeout_ms: u32) -> bool;
         fn log_status(self: &Core) -> LogStatus;
         fn scroll(self: &Core, delta: i32);
+        fn selected_text(
+            self: &Core,
+            start_line: i32,
+            start_col: i32,
+            end_line: i32,
+            end_col: i32,
+        ) -> String;
         fn frame(self: &Core) -> Frame;
         fn modes(self: &Core) -> Modes;
         type SearchSource;

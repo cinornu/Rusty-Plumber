@@ -67,11 +67,20 @@ class Terminal final : public QWidget {
     QColor highlightColors[3]{QColor("#f0c674"), QColor("#ff8182"), QColor("#ff5572")};
     qreal cw = 9, ch = 18, baseline = 14;
     int columns = 80, rows = 24;
+    struct CellPos {
+        int y = 0;
+        int x = 0;
+        bool operator==(const CellPos &o) const { return y == o.y && x == o.x; }
+        bool operator<(const CellPos &o) const { return y != o.y ? y < o.y : x < o.x; }
+    };
     int angleRemainder = 0, pixelRemainder = 0, remoteRemainder = 0;
-    int anchor = -1, tip = -1, right = 0;
+    bool hasSelection = false;
+    CellPos selAnchor{}, selTip{};
+    QPoint dragPos;
+    int right = 0;
     QKeySequence copyKey, pasteKey;
     QString preedit;
-    bool resettingIme = false, committed = false, hadPreedit = false;
+    bool resettingIme = false, committed = false, hadPreedit = false, pasting = false;
     Qt::MouseButton reported = Qt::NoButton;
     qreal gutterWidth() const { return qMax<qreal>(10, qCeil(cw) + 2); }
     qreal leftMargin() const { return 3 + gutterWidth(); }
@@ -82,13 +91,23 @@ class Terminal final : public QWidget {
         return {qBound(0, int((p.x() - leftMargin()) / cw), columns - 1),
                 qBound(0, int((p.y() - 6) / ch), rows - 1)};
     }
-    int index(QPoint p) const {
+    CellPos gridPos(QPoint p, int offset) const {
         auto at = position(p);
-        return at.y() * columns + at.x();
+        return {at.y() - offset, at.x()};
     }
-    bool selected(const Glyph &g) const {
-        int i = g.y * columns + g.x;
-        return i + (g.wide ? 1 : 0) >= qMin(anchor, tip) && i <= qMax(anchor, tip);
+    void clearSelection() {
+        hasSelection = false;
+        selAnchor = selTip = {};
+    }
+    bool selected(const Glyph &g, int offset) const {
+        if (!hasSelection)
+            return false;
+        const CellPos lo = selAnchor < selTip ? selAnchor : selTip;
+        const CellPos hi = selAnchor < selTip ? selTip : selAnchor;
+        const int gy = g.y - offset;
+        const CellPos cellStart{gy, g.x};
+        const CellPos cellEnd{gy, g.x + (g.wide ? 1 : 0)};
+        return !(cellEnd < lo) && !(hi < cellStart);
     }
     QColor color(uint n) const { return Theme::color(n, light); }
     void draw(QPainter &p, const QRegion &region = {}) {
@@ -123,7 +142,7 @@ class Terminal final : public QWidget {
                 auto r = cell(g.x, g.y, g.wide ? 2 : 1);
                 if (!region.isEmpty() && !region.intersects(r.toAlignedRect().adjusted(-2, -2, 2, 2)))
                     continue;
-                const bool marked = selected(g);
+                const bool marked = selected(g, int(frame.offset));
                 const bool hasServerColor = g.fg != 256 || g.bg != 257;
                 const bool applyHighlight = highlightEnabled && g.highlight >= 1 && g.highlight <= 3 &&
                                             (!highlightPreserveColors || !hasServerColor);
@@ -181,7 +200,7 @@ class Terminal final : public QWidget {
             rows = heightInRows;
             core.resize(columns, rows);
             dragging = false;
-            anchor = tip = -1;
+            clearSelection();
         }
         if (gl)
             gl->setGeometry(rect());
@@ -293,40 +312,56 @@ class Terminal final : public QWidget {
     static QString glyphText(const Row &row, const Glyph &g) {
         return g.len ? QString::fromUtf8(row.text.data() + g.start, g.len) : QString();
     }
-    QString selectedRow(const Row &row) const {
+    QString selectedRow(const Row &row, int offset) const {
         QString text;
         for (const auto &g : row.cells)
-            if (selected(g))
+            if (selected(g, offset))
                 text += glyphText(row, g);
         return text;
     }
     QRegion updateRows(Frame &next) {
         QRegion damage;
-        if (next.offset != frame.offset || next.rows != lines.size()) {
+        const bool scrolled = next.offset != frame.offset;
+        if (next.rows != lines.size()) {
             dragging = false;
-            anchor = tip = -1;
+            clearSelection();
+        } else if (scrolled && dragging) {
+            selTip = gridPos(dragPos, int(next.offset));
         }
         lines.resize(next.rows);
+        const int curOffset = int(next.offset);
+        const CellPos lo = selAnchor < selTip ? selAnchor : selTip;
+        const CellPos hi = selAnchor < selTip ? selTip : selAnchor;
         for (auto &row : next.changes) {
             damage += QRectF(0, 6 + row.y * ch, width(), ch).toAlignedRect().adjusted(0, -2, 0, 2);
             auto &old = lines.at(row.y);
-            if (anchor >= 0 && !dragging && row.y >= qMin(anchor, tip) / columns &&
-                row.y <= qMax(anchor, tip) / columns && selectedRow(old) != selectedRow(row))
-                anchor = tip = -1;
+            const int gy = row.y - curOffset;
+            if (!scrolled && hasSelection && !dragging && gy >= lo.y && gy <= hi.y &&
+                selectedRow(old, curOffset) != selectedRow(row, curOffset))
+                clearSelection();
             old = std::move(row);
         }
         return damage;
     }
     void copy() {
         const auto text = selectedText();
-        if (!text.isEmpty())
-            QApplication::clipboard()->setText(text);
+        if (!text.isEmpty() && !setClipboardText(this, text))
+            notice(UiText::tr("Clipboard is busy in another application. Try again."));
     }
     void paste() {
-        if (!inputFocused() || phase != Phase::Online)
+        if (pasting || previewDialog || !inputFocused() || phase != Phase::Online)
             return;
+        QScopedValueRollback<bool> pastingGuard(pasting, true);
         const auto target = id;
-        const auto text = QApplication::clipboard()->text();
+        QString text;
+        bool tooLarge = false, busy = false;
+        if (!readClipboardText(this, text, 65536, &tooLarge, &busy)) {
+            if (tooLarge)
+                notice(UiText::tr("The pasted text exceeds the input limit."));
+            else if (busy)
+                notice(UiText::tr("Clipboard is busy in another application. Try again."));
+            return;
+        }
         if (text.size() > 65536 || text.toUtf8().size() + (core.modes().paste ? 12 : 0) > 65536) {
             notice(UiText::tr("The pasted text exceeds the input limit."));
             return;
@@ -342,15 +377,46 @@ class Terminal final : public QWidget {
         if (text.contains('\n') || text.contains('\r')) {
             QDialog d(this);
             d.setWindowTitle(UiText::tr("Confirm multiline paste"));
-            QFormLayout form(&d);
+            QVBoxLayout layout(&d);
+            auto destRow = new QHBoxLayout;
+            destRow->addWidget(new QLabel(UiText::tr("Destination")));
+            auto destValue = new QLabel(endpoint);
+            destValue->setTextFormat(Qt::PlainText);
+            destValue->setTextInteractionFlags(Qt::TextSelectableByMouse);
+            destRow->addWidget(destValue, 1);
+            layout.addLayout(destRow);
             QPlainTextEdit preview;
             preview.setPlainText(text);
             preview.setReadOnly(true);
-            form.addRow(UiText::tr("Destination"), new QLabel(endpoint));
-            form.addRow(&preview);
-            form.addRow(new QLabel(UiText::tr("Line breaks may execute commands.")));
-            auto box = buttons(d, form);
-            box->button(QDialogButtonBox::Cancel)->setDefault(true);
+            preview.setFocusPolicy(Qt::ClickFocus);
+            preview.setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+            layout.addWidget(&preview, 1);
+            auto warning = new QLabel(
+                UiText::tr("Pasting text containing line breaks may execute commands."));
+            warning->setWordWrap(true);
+            warning->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+            layout.addWidget(warning);
+            auto box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
+            QObject::connect(box, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+            QObject::connect(box, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+            layout.addWidget(box);
+            if (auto cancel = box->button(QDialogButtonBox::Cancel)) {
+                cancel->setAutoDefault(false);
+                cancel->setDefault(false);
+            }
+            if (auto ok = box->button(QDialogButtonBox::Ok)) {
+                ok->setAutoDefault(true);
+                ok->setDefault(true);
+                ok->setFocus();
+            }
+            const QSize base = d.sizeHint();
+            QSize targetSize(qRound(base.width() * 2.5), qRound(base.height() * 1.5));
+            if (auto scr = screen()) {
+                const QSize avail = scr->availableGeometry().size();
+                targetSize = targetSize.boundedTo(QSize(qMax(320, avail.width() - 48),
+                                                        qMax(240, avail.height() - 48)));
+            }
+            d.resize(targetSize);
             connect(qApp, &QGuiApplication::applicationStateChanged, &d, [&](Qt::ApplicationState s) {
                 if (s != Qt::ApplicationActive)
                     d.reject();
@@ -371,7 +437,7 @@ class Terminal final : public QWidget {
     void menu(QPoint point) {
         QMenu m;
         auto c = m.addAction(UiText::tr("Copy")), v = m.addAction(UiText::tr("Paste"));
-        c->setEnabled(anchor >= 0);
+        c->setEnabled(hasSelection);
         v->setEnabled(phase == Phase::Online);
         auto token = id;
         auto choice = m.exec(point);
@@ -404,15 +470,26 @@ class Terminal final : public QWidget {
     std::function<void()> scheduleFrame, activated;
     bool inputTarget = false;
     QString selectedText() const {
-        if (anchor < 0)
+        if (!hasSelection)
             return {};
-        QStringList selectedLines;
-        for (int y = qMin(anchor, tip) / columns;
-             y <= qMax(anchor, tip) / columns && y < int(lines.size()); ++y)
-            selectedLines.append(selectedRow(lines[y]));
-        return selectedLines.join('\n');
+        const CellPos lo = selAnchor < selTip ? selAnchor : selTip;
+        const CellPos hi = selAnchor < selTip ? selTip : selAnchor;
+        const int offset = int(frame.offset);
+        const int visStart = lo.y + offset;
+        const int visEnd = hi.y + offset;
+        if (visStart >= 0 && visEnd >= visStart && visEnd < int(lines.size())) {
+            QStringList selectedLines;
+            for (int y = visStart; y <= visEnd; ++y)
+                selectedLines.append(selectedRow(lines[y], offset));
+            return selectedLines.join('\n');
+        }
+        return qs(core.selected_text(lo.y, lo.x, hi.y, hi.x));
     }
     bool checkClipboard();
+    bool wantsCopyChord() const {
+        QKeyEvent key(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier, {}, false);
+        return clipboardAction(key) != ClipboardAction::None;
+    }
     bool handleCopyChord(bool repeat) {
         QKeyEvent key(QEvent::KeyPress, Qt::Key_C, Qt::ControlModifier | Qt::ShiftModifier, {}, repeat);
         if (clipboardAction(key) == ClipboardAction::None)
@@ -428,7 +505,7 @@ class Terminal final : public QWidget {
         auto next = core.frame();
         const bool cursorMoved =
             frame.cursor != next.cursor || frame.x != next.x || frame.y != next.y;
-        bool all = localChange || next.offset != frame.offset || anchor >= 0 ||
+        bool all = localChange || next.offset != frame.offset || hasSelection ||
                    !preedit.isEmpty() || hadPreedit;
         hadPreedit = !preedit.isEmpty();
         localChange = false;
@@ -463,7 +540,9 @@ class Terminal final : public QWidget {
     std::function<void(int)> closedAction;
     bool recoveredKey(QKeyEvent *e, QPlainTextEdit *view) {
         if (clipboardAction(*e) == ClipboardAction::Copy) {
-            view->copy();
+            const auto text = view->textCursor().selectedText().replace(QChar(0x2029), '\n');
+            if (!text.isEmpty() && !setClipboardText(view, text))
+                notice(UiText::tr("Clipboard is busy in another application. Try again."));
             return true;
         }
         return closedKey(e);
@@ -551,7 +630,7 @@ class Terminal final : public QWidget {
             dragging = false;
         }
         if (!sameTarget(id, s.id)) {
-            anchor = tip = -1;
+            clearSelection();
             angleRemainder = pixelRemainder = remoteRemainder = 0;
             frame = Frame{};
             lines.clear();
@@ -696,28 +775,32 @@ class Terminal final : public QWidget {
             if (shift || right == 0) {
                 if (commitComposition())
                     menu(e->globalPosition().toPoint());
-            } else if (right == 1 || (right == 2 && anchor < 0))
+            } else if (right == 1 || (right == 2 && !hasSelection))
                 paste();
             else if (right == 2)
                 copy();
         } else if (e->button() == Qt::LeftButton) {
             dragging = true;
-            anchor = tip = index(e->pos());
+            dragPos = e->pos();
+            selAnchor = selTip = gridPos(dragPos, int(frame.offset));
+            hasSelection = true;
             dirty();
         }
     }
     void mouseMoveEvent(QMouseEvent *e) override {
         if (dragging) {
-            tip = index(e->pos());
+            dragPos = e->pos();
+            selTip = gridPos(dragPos, int(frame.offset));
             dirty();
         }
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
         if (dragging) {
-            tip = index(e->pos());
+            dragPos = e->pos();
+            selTip = gridPos(dragPos, int(frame.offset));
             dragging = false;
-            if (anchor == tip)
-                anchor = tip = -1;
+            if (selAnchor == selTip)
+                clearSelection();
             dirty();
         } else if (reported == e->button()) {
             reported = Qt::NoButton;
@@ -742,6 +825,8 @@ class Terminal final : public QWidget {
             int lines = pixel ? scrollSteps(pixelRemainder, pixel, qMax(1, qRound(ch)))
                               : scrollSteps(angleRemainder, angle * 3, 120);
             if (lines) {
+                if (dragging)
+                    dragPos = e->position().toPoint();
                 core.scroll(lines);
                 dirty();
             }
