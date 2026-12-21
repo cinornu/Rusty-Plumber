@@ -368,7 +368,7 @@ impl Core {
         }
         self.tx = tx;
         link.publish(Phase::Connecting, String::new(), None);
-        let keys = self.root.join("hosts");
+        let keys = crate::paths::resolve_data_entry(&self.root, "hosts");
         if again && state.id.attempt != 0 {
             let label = if host.contains(':') {
                 format!("[{host}]")

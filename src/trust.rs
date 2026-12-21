@@ -70,6 +70,7 @@ impl Trust {
     }
 
     fn stored(&self) -> io::Result<Option<String>> {
+        crate::paths::check_directory(&self.dir)?;
         match small_file(&self.path) {
             Ok(value) if matches!(value.parse::<Fingerprint>(), Ok(Fingerprint::Sha256(_))) => {
                 Ok(Some(value))
@@ -87,13 +88,15 @@ impl Trust {
         })
     }
     fn writer(&self) -> io::Result<fs::File> {
-        fs::create_dir_all(&self.dir)?;
+        crate::paths::ensure_directory(&self.dir)?;
+        let lock = self.dir.join(".lock");
+        crate::paths::check_entry(&lock)?;
         let file = fs::File::options()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(self.dir.join(".lock"))?;
+            .open(lock)?;
         file.try_lock()?;
         Ok(file)
     }
@@ -142,7 +145,8 @@ impl Trust {
 }
 
 pub fn host_keys(root: String, known: Sites) -> io::Result<HostKeys> {
-    let dir = Path::new(&root).join("hosts");
+    let dir = crate::paths::resolve_data_entry(Path::new(&root), "hosts");
+    crate::paths::check_directory(&dir)?;
     let mut result = HostKeys::default();
     let files = match fs::read_dir(&dir) {
         Ok(files) => files,
@@ -201,16 +205,24 @@ pub fn host_fingerprint(root: String, host: String, port: u16) -> io::Result<Str
     if !valid_target(&host, port) {
         return Err(io::Error::other("Invalid destination"));
     }
-    Ok(Trust::new(Path::new(&root).join("hosts"), &host, port)
-        .stored()?
-        .unwrap_or_default())
+    Ok(Trust::new(
+        crate::paths::resolve_data_entry(Path::new(&root), "hosts"),
+        &host,
+        port,
+    )
+    .stored()?
+    .unwrap_or_default())
 }
 
 pub fn forget_host_key(root: String, host: String, port: u16, expected: String) -> bool {
     valid_target(&host, port)
-        && Trust::new(Path::new(&root).join("hosts"), &host, port)
-            .forget(&expected)
-            .is_ok()
+        && Trust::new(
+            crate::paths::resolve_data_entry(Path::new(&root), "hosts"),
+            &host,
+            port,
+        )
+        .forget(&expected)
+        .is_ok()
 }
 
 #[cfg(test)]

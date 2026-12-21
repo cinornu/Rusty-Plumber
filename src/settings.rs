@@ -195,7 +195,10 @@ impl Settings {
     }
 }
 pub fn load_settings(root: String) -> io::Result<String> {
-    let s: Settings = match std::fs::read_to_string(Path::new(&root).join("settings.toml")) {
+    let path = crate::paths::settings_read_path(Path::new(&root));
+    crate::paths::check_directory(path.parent().unwrap())?;
+    crate::paths::check_entry(&path)?;
+    let s: Settings = match std::fs::read_to_string(path) {
         Ok(t) => toml::from_str(&t).map_err(|_| io::Error::other("Invalid TOML"))?,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
         Err(e) => return Err(e),
@@ -206,11 +209,14 @@ pub fn load_settings(root: String) -> io::Result<String> {
 pub fn store_settings(root: String, data: String) -> io::Result<()> {
     let s: Settings = serde_json::from_str(&data)?;
     s.validate()?;
-    std::fs::create_dir_all(&root)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(&root)?;
+    let path = crate::paths::settings_write_path(Path::new(&root));
+    let parent = path.parent().unwrap();
+    crate::paths::ensure_directory(parent)?;
+    crate::paths::check_entry(&path)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
     tmp.write_all(toml::to_string(&s).map_err(io::Error::other)?.as_bytes())?;
     tmp.as_file().sync_all()?;
-    tmp.persist(Path::new(&root).join("settings.toml"))?;
+    tmp.persist(path)?;
     Ok(())
 }
 #[test]

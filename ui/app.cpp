@@ -1452,6 +1452,13 @@ int32_t run_ui(bool test, bool safe) {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication app(argc, argv);
+    Languages languages;
+    languages.select("ko");
+    const auto startupError = startup_error();
+    if (!startupError.empty()) {
+        QMessageBox::critical(nullptr, UiText::tr("Cannot load settings"), qs(startupError));
+        return 2;
+    }
 #ifdef Q_OS_WIN
     WindowsCopyInput copyInput;
     app.installNativeEventFilter(&copyInput);
@@ -1463,8 +1470,6 @@ int32_t run_ui(bool test, bool safe) {
     app.setApplicationVersion(QString::fromUtf8(version.data(), version.size()));
     app.setDesktopFileName("rusty-plumber");
     app.setWindowIcon(QIcon(":/rusty-plumber.png"));
-    Languages languages;
-    languages.select("ko");
     const int font = QFontDatabase::addApplicationFont(":/D2Coding/D2Coding.ttc");
     const int uiId = QFontDatabase::addApplicationFont(":/Pretendard/PretendardVariable.ttf");
     const auto families = QFontDatabase::applicationFontFamilies(uiId);
@@ -1484,8 +1489,7 @@ int32_t run_ui(bool test, bool safe) {
         if (!dir->isValid())
             return 2;
     }
-    QString root =
-        test ? dir->path() : QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    const QString root = test ? dir->path() : qs(resolved_root());
     if (root.isEmpty())
         return 2;
     QJsonObject cfg;
@@ -1494,7 +1498,8 @@ int32_t run_ui(bool test, bool safe) {
     } catch (const std::exception &) {
         QMessageBox::critical(
             nullptr, UiText::tr("Cannot load settings"),
-            root + UiText::tr("/settings.toml · Check the version, format and permissions."));
+            QDir::toNativeSeparators(qs(settings_file_path(rs(root)))) +
+                UiText::tr(" · Check the version, format and permissions."));
         return 2;
     }
     languages.select(cfg["language"].toString());

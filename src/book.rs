@@ -13,7 +13,26 @@ pub struct Book {
     worker: Option<thread::JoinHandle<()>>,
 }
 fn open(root: PathBuf) -> rusqlite::Result<Connection> {
-    let mut db = Connection::open(root.join("sessions.sqlite3"))?;
+    let path = crate::paths::resolve_data_entry(&root, "sessions.sqlite3");
+    let check_paths = || {
+        crate::paths::ensure_directory(path.parent().unwrap())?;
+        crate::paths::check_entry(&path)?;
+        for name in [
+            "sessions.sqlite3-journal",
+            "sessions.sqlite3-wal",
+            "sessions.sqlite3-shm",
+        ] {
+            crate::paths::check_entry(&path.with_file_name(name))?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
+    check_paths().map_err(|e| {
+        rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CANTOPEN),
+            Some(e.to_string()),
+        )
+    })?;
+    let mut db = Connection::open(path)?;
     db.busy_timeout(std::time::Duration::from_millis(500))?;
     let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS sites(
@@ -207,4 +226,31 @@ fn migrate_profiles_and_clear_only_history() {
             && !valid_alias("\u{202e}test")
             && !valid_alias(&"a".repeat(65))
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn sqlite_rejects_linked_sidecars() {
+    use std::{fs, os::unix::fs::symlink};
+
+    for name in [
+        "sessions.sqlite3-journal",
+        "sessions.sqlite3-wal",
+        "sessions.sqlite3-shm",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let data = crate::paths::data_dir(dir.path());
+        fs::create_dir(&data).unwrap();
+        let target = dir.path().join("outside");
+        fs::write(&target, b"untouched").unwrap();
+        symlink(&target, data.join(name)).unwrap();
+        let error = open(dir.path().into()).unwrap_err();
+        assert!(
+            matches!(error, rusqlite::Error::SqliteFailure(code, Some(message))
+            if code.extended_code.get() == rusqlite::ffi::SQLITE_CANTOPEN
+                && message.contains("Symbolic link or reparse point"))
+        );
+        assert_eq!(fs::read(&target).unwrap(), b"untouched");
+        assert!(!data.join("sessions.sqlite3").exists());
+    }
 }

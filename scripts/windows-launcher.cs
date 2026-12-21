@@ -6,7 +6,9 @@ using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
+using System.Threading.Tasks;
 
 public static class WindowsLauncher
 {
@@ -142,14 +144,74 @@ public static class WindowsLauncher
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     static extern int MessageBox(IntPtr owner, string message, string title, uint style);
 
+    // Encode one argument for the Windows CRT/CommandLineToArgvW parsing rules.
+    static string QuoteArgument(string value)
+    {
+        var result = new StringBuilder().Append('"');
+        int slashes = 0;
+        foreach (char c in value)
+        {
+            if (c == '\\')
+            {
+                slashes++;
+                continue;
+            }
+            if (c == '"')
+                result.Append('\\', slashes + 1);
+            result.Append('\\', slashes);
+            result.Append(c);
+            slashes = 0;
+        }
+        return result.Append('\\', slashes * 2).Append('"').ToString();
+    }
+
+    static void ParseOptions(string[] args, out bool test, out bool mcp)
+    {
+        test = false;
+        mcp = false;
+        for (int i = 0; i < args.Length; i++)
+        {
+            string arg = args[i];
+            if (arg == "--self-test")
+                test = true;
+            else if (arg == "--mcp")
+                mcp = true;
+            else if (arg == "--data-dir")
+            {
+                if (++i >= args.Length || args[i].Length == 0 || args[i].StartsWith("--", StringComparison.Ordinal))
+                    throw new ArgumentException("--data-dir requires a path.");
+            }
+            else if (arg == "--data-dir=")
+                throw new ArgumentException("--data-dir requires a path.");
+            else if (arg != "--cpu" && !arg.StartsWith("--data-dir=", StringComparison.Ordinal))
+                throw new ArgumentException("Supported options: --cpu, --self-test, --mcp, --data-dir <path>");
+        }
+    }
+
+    static async Task ForwardStandardError(Stream source)
+    {
+        using (source)
+        {
+            try
+            {
+                using (var target = Console.OpenStandardError())
+                    await source.CopyToAsync(target).ConfigureAwait(false);
+                return;
+            }
+            catch (IOException) { }
+            catch (ObjectDisposedException) { }
+
+            // Keep draining if the parent closed stderr, so the child can still exit.
+            await source.CopyToAsync(Stream.Null).ConfigureAwait(false);
+        }
+    }
+
     public static int Main(string[] args)
     {
-        bool test = Array.IndexOf(args, "--self-test") >= 0;
+        bool test = false, mcp = false;
         try
         {
-            foreach (string arg in args)
-                if (arg != "--cpu" && arg != "--self-test")
-                    throw new ArgumentException("Supported options: --cpu, --self-test");
+            ParseOptions(args, out test, out mcp);
             string cache = test ? Environment.GetEnvironmentVariable("RP_PACKAGE_TEST_ROOT") : null;
             if (String.IsNullOrEmpty(cache))
             {
@@ -163,22 +225,43 @@ public static class WindowsLauncher
             using (var manifest = assembly.GetManifestResourceStream("files.sha256"))
             using (var payload = assembly.GetManifestResourceStream("package.zip"))
                 folder = Prepare(cache, manifest, payload);
-            var start = new ProcessStartInfo(Path.Combine(folder, Application), String.Join(" ", args));
+            var arguments = String.Join(" ", Array.ConvertAll(args, QuoteArgument));
+            var start = new ProcessStartInfo(Path.Combine(folder, Application), arguments);
             start.UseShellExecute = false;
-            start.WorkingDirectory = folder;
+            // Preserve the caller's base for relative --data-dir and RP_PORTABLE_ROOT values.
+            start.WorkingDirectory = Environment.CurrentDirectory;
             start.EnvironmentVariables["QT_PLUGIN_PATH"] = folder;
             start.EnvironmentVariables.Remove("QT_QPA_PLATFORM_PLUGIN_PATH");
+            if (!test && String.IsNullOrEmpty(start.EnvironmentVariables["RP_PORTABLE_ROOT"]))
+            {
+                string exeDir = !String.IsNullOrEmpty(assembly.Location)
+                    ? Path.GetDirectoryName(assembly.Location) : AppDomain.CurrentDomain.BaseDirectory;
+                if (!String.IsNullOrEmpty(exeDir))
+                    start.EnvironmentVariables["RP_PORTABLE_ROOT"] = exeDir;
+            }
+
+            // Redirecting one stream makes .NET pass STARTF_USESTDHANDLES; the GUI
+            // child then receives the launcher's MCP stdin/stdout pipes unchanged.
+            start.RedirectStandardError = mcp;
             using (var child = Process.Start(start))
             {
-                if (!test)
+                if (!test && !mcp)
                     return 0;
+                var stderr = mcp ? ForwardStandardError(child.StandardError.BaseStream) : null;
                 child.WaitForExit();
+                if (stderr != null)
+                {
+                    try { stderr.GetAwaiter().GetResult(); }
+                    catch (IOException) { }
+                    catch (ObjectDisposedException) { }
+                }
                 return child.ExitCode;
             }
         }
         catch (Exception error)
         {
-            if (test)
+            // Invalid MCP options must report on stderr rather than block on a dialog.
+            if (test || mcp || Array.IndexOf(args, "--self-test") >= 0 || Array.IndexOf(args, "--mcp") >= 0)
                 Console.Error.WriteLine(error.Message);
             else
                 MessageBox(IntPtr.Zero, error.Message, "Rusty Plumber", 0x10);

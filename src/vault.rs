@@ -9,7 +9,7 @@ use aes_gcm::{
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
@@ -70,13 +70,16 @@ fn derive(password: &str, salt: &[u8; 16]) -> Option<Key> {
     Some(key)
 }
 fn exclusive(path: &Path) -> Option<Arc<File>> {
-    fs::create_dir_all(path.parent()?).ok()?;
+    crate::paths::ensure_directory(path.parent()?).ok()?;
+    crate::paths::check_entry(path).ok()?;
+    let lock = path.with_extension("lock");
+    crate::paths::check_entry(&lock).ok()?;
     let file = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(path.with_extension("lock"))
+        .open(lock)
         .ok()?;
     file.try_lock().ok()?;
     Some(Arc::new(file))
@@ -152,7 +155,10 @@ impl Opened {
         if FORMAT.len() + 28 + encrypted.len() > LIMIT {
             return None;
         }
-        let mut tmp = tempfile::NamedTempFile::new_in(path.parent()?).ok()?;
+        let parent = path.parent()?;
+        crate::paths::ensure_directory(parent).ok()?;
+        crate::paths::check_entry(path).ok()?;
+        let mut tmp = tempfile::NamedTempFile::new_in(parent).ok()?;
         for bytes in [FORMAT, &self.salt, &nonce, &encrypted] {
             tmp.write_all(bytes).ok()?;
         }
@@ -205,14 +211,17 @@ struct Pending {
     account: Account,
 }
 pub struct Vault {
+    root: PathBuf,
     path: PathBuf,
     opened: Option<Opened>,
     revision: u64,
     pending: Vec<Pending>,
 }
 pub fn new_vault(root: String) -> Box<Vault> {
+    let root = PathBuf::from(root);
     Box::new(Vault {
-        path: Path::new(&root).join("accounts.rpv"),
+        path: crate::paths::resolve_data_entry(&root, "accounts.rpv"),
+        root,
         opened: None,
         revision: 0,
         pending: Vec::new(),
@@ -244,7 +253,7 @@ impl Vault {
         true
     }
     pub fn output_job(&self) -> Box<crate::recovery::OutputJob> {
-        crate::recovery::OutputJob::new(self.path.parent().unwrap(), self.output_key())
+        crate::recovery::OutputJob::new(&self.root, self.output_key())
     }
     fn output_key(&self) -> std::sync::Weak<Key> {
         self.opened
@@ -502,6 +511,7 @@ impl Vault {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     fn master(v: &mut Vault, old: &str, next: &str) -> bool {
         let mut job = v.prepare_master(old.into(), next.into()).unwrap();
         job.derive_master() && v.apply_master(job)

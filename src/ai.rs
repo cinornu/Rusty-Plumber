@@ -277,7 +277,7 @@ pub fn sanitize_and_cap(raw: &str, max_lines: u32) -> AiExtract {
 pub fn endpoint_for_root(root: &Path) -> String {
     #[cfg(unix)]
     {
-        let candidate = root.join("ai").join("api.sock");
+        let candidate = crate::paths::ai_socket_dir(root).join("api.sock");
         if candidate.as_os_str().len() <= 96 {
             return candidate.to_string_lossy().into_owned();
         }
@@ -684,6 +684,14 @@ impl AiHub {
         }
         if self.task.is_some() || self.runtime.is_some() {
             self.stop_listener();
+        }
+        #[cfg(unix)]
+        if let Err(error) = crate::paths::check_directory(&crate::paths::ai_socket_dir(&self.root))
+        {
+            let mut st = self.state.lock().unwrap();
+            st.failed = true;
+            st.detail = format!("Invalid portable AI socket directory: {error}");
+            return false;
         }
         let runtime = match tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)

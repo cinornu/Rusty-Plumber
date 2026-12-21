@@ -6,8 +6,14 @@ mod highlight;
 mod logger;
 mod mcp;
 mod monitor;
+mod paths;
 use ai::{AiHub, new_ai_hub, sanitize_and_cap as ai_sanitize_text};
 use book::{Book, open_book};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 mod recovery;
 use recovery::{OutputJob, Recovery, open_recovery};
 mod session;
@@ -362,21 +368,184 @@ mod ffi {
         fn load_settings(root: String) -> Result<String>;
         fn store_settings(root: String, data: String) -> Result<()>;
         fn default_fps() -> u32;
+        fn startup_error() -> String;
+        fn resolved_root() -> String;
+        fn custom_data_dir() -> bool;
+        fn settings_file_path(root: String) -> String;
+        fn data_dir_path(root: String) -> String;
     }
 }
 fn default_fps() -> u32 {
     60
 }
-fn main() {
-    if std::env::args().any(|a| a == "--mcp") {
-        std::process::exit(mcp::run_stdio());
+static STARTUP_ERROR: OnceLock<String> = OnceLock::new();
+static RESOLVED_ROOT: OnceLock<String> = OnceLock::new();
+static CUSTOM_DATA_DIR: OnceLock<bool> = OnceLock::new();
+
+fn startup_error() -> String {
+    STARTUP_ERROR.get().cloned().unwrap_or_default()
+}
+
+fn resolved_root() -> String {
+    RESOLVED_ROOT.get().cloned().unwrap_or_default()
+}
+
+fn custom_data_dir() -> bool {
+    CUSTOM_DATA_DIR.get().copied().unwrap_or_default()
+}
+
+fn settings_file_path(root: String) -> String {
+    paths::settings_write_path(Path::new(&root))
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn data_dir_path(root: String) -> String {
+    paths::data_dir(Path::new(&root))
+        .to_string_lossy()
+        .into_owned()
+}
+
+#[derive(Debug, Default)]
+struct Options {
+    mcp: bool,
+    test: bool,
+    safe: bool,
+    data_dir: Option<PathBuf>,
+}
+
+fn parse_options(mut args: impl Iterator<Item = String>) -> io::Result<Options> {
+    let mut options = Options::default();
+    while let Some(arg) = args.next() {
+        let path = match arg.as_str() {
+            "--mcp" => {
+                options.mcp = true;
+                continue;
+            }
+            "--self-test" => {
+                options.test = true;
+                continue;
+            }
+            "--cpu" => {
+                options.safe = true;
+                continue;
+            }
+            "--data-dir" => args.next().filter(|v| !v.starts_with("--")),
+            value => {
+                let Some(path) = value.strip_prefix("--data-dir=") else {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Supported options: --cpu, --self-test, --mcp, --data-dir <path>",
+                    ));
+                };
+                Some(path.to_owned())
+            }
+        };
+        options.data_dir = Some(
+            path.filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "--data-dir requires a path")
+                })?,
+        );
     }
-    std::process::exit(ffi::run_ui(
-        std::env::args().any(|a| a == "--self-test"),
-        std::env::args().any(|a| a == "--cpu"),
-    ));
+    Ok(options)
+}
+
+fn run() -> io::Result<i32> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let headless_error = args
+        .iter()
+        .any(|arg| arg == "--mcp" || arg == "--self-test");
+    let safe = args.iter().any(|arg| arg == "--cpu");
+    let result = (|| {
+        let args = args
+            .into_iter()
+            .map(|arg| {
+                arg.into_string().map_err(|_| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "Arguments must be valid Unicode",
+                    )
+                })
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let options = parse_options(args.into_iter())?;
+        if options.test && !options.mcp {
+            // Self-test supplies its own isolated root in run_ui.
+            return Ok(ffi::run_ui(true, options.safe));
+        }
+
+        let explicit = options.data_dir.is_some();
+        let selected = options
+            .data_dir
+            .map_or_else(paths::resolve_portable_root, Ok)?;
+        if options.mcp {
+            return mcp::run_stdio(Some(&selected));
+        }
+        let root = paths::normalize_root(&selected)?;
+        let root = root.into_os_string().into_string().map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Portable root must be valid Unicode",
+            )
+        })?;
+        let _ = RESOLVED_ROOT.set(root);
+        let _ = CUSTOM_DATA_DIR.set(explicit);
+        Ok(ffi::run_ui(false, options.safe))
+    })();
+    match result {
+        Err(error) if !headless_error => {
+            let _ = STARTUP_ERROR.set(error.to_string());
+            Ok(ffi::run_ui(false, safe))
+        }
+        result => result,
+    }
+}
+
+fn main() {
+    let status = run().unwrap_or_else(|error| {
+        eprintln!("Rusty Plumber: {error}");
+        1
+    });
+    std::process::exit(status);
 }
 
 fn app_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_options_accepts_supported_flags_and_data_dir_forms() {
+        for args in [
+            ["--cpu", "--self-test", "--mcp", "--data-dir", "sample"].as_slice(),
+            ["--cpu", "--self-test", "--mcp", "--data-dir=sample"].as_slice(),
+        ] {
+            let options = parse_options(args.iter().map(|arg| (*arg).to_owned())).unwrap();
+            assert!(options.safe && options.test && options.mcp);
+            assert_eq!(options.data_dir.as_deref(), Some(Path::new("sample")));
+        }
+    }
+
+    #[test]
+    fn parse_options_rejects_empty_paths_and_unknown_options() {
+        let missing = "--data-dir requires a path";
+        let unknown = "Supported options: --cpu, --self-test, --mcp, --data-dir <path>";
+        for (args, message) in [
+            (["--data-dir"].as_slice(), missing),
+            (["--data-dir", ""].as_slice(), missing),
+            (["--data-dir", "--cpu"].as_slice(), missing),
+            (["--data-dir="].as_slice(), missing),
+            (["--datadir", "/tmp/x"].as_slice(), unknown),
+            (["--unknown"].as_slice(), unknown),
+        ] {
+            let error = parse_options(args.iter().map(|arg| (*arg).to_owned())).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert_eq!(error.to_string(), message);
+        }
+    }
 }

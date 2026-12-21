@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use std::{
     io::{self, BufRead, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::io::{AsyncWriteExt, BufReader};
@@ -29,11 +29,11 @@ pub struct McpConfig {
 }
 
 impl McpConfig {
-    pub fn from_env() -> Self {
+    pub fn from_env(root: &Path) -> Self {
         let endpoint = std::env::var("RP_AI_ENDPOINT")
             .ok()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| crate::ai::endpoint_for_root(&default_config_root()));
+            .unwrap_or_else(|| crate::ai::endpoint_for_root(root));
         let pairing_code = Zeroizing::new(std::env::var("RP_AI_PAIRING_CODE").unwrap_or_default());
         let client_name = std::env::var("RP_AI_CLIENT_NAME")
             .ok()
@@ -69,35 +69,21 @@ fn parse_destination_env(raw: Option<&str>) -> &'static str {
 }
 
 fn default_config_root() -> PathBuf {
-    #[cfg(windows)]
-    {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            return PathBuf::from(local).join("RustyPlumber");
-        }
-        PathBuf::from("RustyPlumber")
-    }
-    #[cfg(not(windows))]
-    {
-        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            if !xdg.is_empty() {
-                return PathBuf::from(xdg).join("RustyPlumber");
-            }
-        }
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(".config").join("RustyPlumber");
-        }
-        PathBuf::from("RustyPlumber")
-    }
+    crate::paths::default_portable_root()
 }
 
-pub fn run_stdio() -> i32 {
-    let cfg = McpConfig::from_env();
+pub fn run_stdio(root: Option<&Path>) -> io::Result<i32> {
+    let selected = root
+        .map(Path::to_path_buf)
+        .unwrap_or_else(default_config_root);
+    let root = crate::paths::normalize_root(&selected)?;
+    let cfg = McpConfig::from_env(&root);
     let stdin = io::stdin();
     let stdout = io::stdout();
-    match handle_mcp_stream(stdin.lock(), stdout.lock(), &cfg) {
+    Ok(match handle_mcp_stream(stdin.lock(), stdout.lock(), &cfg) {
         Ok(()) => 0,
         Err(_) => 1,
-    }
+    })
 }
 
 pub fn handle_mcp_stream<R: BufRead, W: Write>(

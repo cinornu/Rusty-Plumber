@@ -636,7 +636,13 @@ inline bool Window::check() {
     dialogs.inspect = [&](QDialog *d) {
         auto tabs = d->findChild<QTabWidget *>();
         auto fps = d->findChild<QComboBox *>("fps");
-        if (!tabs || !fps || !wheelKeepsTab(tabs->tabBar())) {
+        auto storageMode = d->findChild<QLabel *>("storageMode");
+        auto settingsPath = d->findChild<QLabel *>("settingsPath");
+        auto dataPath = d->findChild<QLabel *>("dataPath");
+        if (!tabs || !fps || !wheelKeepsTab(tabs->tabBar()) || !storageMode ||
+            storageMode->text().isEmpty() || !settingsPath ||
+            !settingsPath->text().endsWith("settings.toml") || !dataPath ||
+            dataPath->text().isEmpty()) {
             d->reject();
             return;
         }
@@ -909,7 +915,8 @@ inline bool Window::check() {
         prefs->trigger();
         sync();
         auto stored = QJsonDocument::fromJson(qs(load_settings(rs(desk.root))).toUtf8()).object();
-        return prompt->text() == ">_" &&
+        return QFileInfo::exists(QDir(desk.root).filePath("settings.toml")) &&
+               !QFileInfo::exists(QDir(desk.root).filePath("logs")) && prompt->text() == ">_" &&
                artwork->text() == (code == "en" ? "   <test>\n  /--/" : "") &&
                stored["language"].toString() == code &&
                stored["record_history"].toBool() == (code != "en") &&

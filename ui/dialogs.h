@@ -247,12 +247,27 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     auto appearance = addTab(UiText::tr("Appearance"));
     auto shortcuts = addTab(UiText::tr("Keyboard shortcuts"));
     auto other = addTab(UiText::tr("Other"));
+    QLabel mode;
+    mode.setObjectName("storageMode");
+    mode.setTextFormat(Qt::PlainText);
+    mode.setTextInteractionFlags(Qt::TextSelectableByMouse);
+    mode.setText(custom_data_dir() ? UiText::tr("Custom data folder (--data-dir)")
+                                   : UiText::tr("Portable (userdata folder)"));
+    general->addRow(UiText::tr("Storage mode"), &mode);
     QLabel path;
+    path.setObjectName("settingsPath");
     path.setTextFormat(Qt::PlainText);
     path.setTextInteractionFlags(Qt::TextSelectableByMouse);
     path.setWordWrap(true);
-    path.setText(QDir::toNativeSeparators(QDir(root).filePath("settings.toml")));
+    path.setText(QDir::toNativeSeparators(qs(settings_file_path(rs(root)))));
     general->addRow(UiText::tr("Settings file path"), &path);
+    QLabel dataDir;
+    dataDir.setObjectName("dataPath");
+    dataDir.setTextFormat(Qt::PlainText);
+    dataDir.setTextInteractionFlags(Qt::TextSelectableByMouse);
+    dataDir.setWordWrap(true);
+    dataDir.setText(QDir::toNativeSeparators(qs(data_dir_path(rs(root)))));
+    general->addRow(UiText::tr("Data folder"), &dataDir);
     QComboBox language;
     for (const auto &code : Languages::available())
         language.addItem(code == "en" ? QString("English") : QLocale(code).nativeLanguageName(), code);
@@ -745,7 +760,10 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         } catch (const std::exception &) {
             QMessageBox::critical(
                 parent, UiText::tr("Cannot save settings"),
-                root + UiText::tr(" · Check write permissions and free space in this folder."));
+                QDir::toNativeSeparators(qs(settings_file_path(rs(root)))) +
+                    UiText::tr(" · Check write permissions and free space in this folder. If this "
+                               "is a read-only folder (for example, Program Files), move the app "
+                               "to a writable folder."));
             continue;
         }
         cfg = next;

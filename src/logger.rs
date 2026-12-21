@@ -63,7 +63,7 @@ impl LogConfig {
             flush_secs.clamp(MIN_FLUSH_SECS, MAX_FLUSH_SECS)
         };
         let target_dir = if dir.trim().is_empty() || !valid_log_dir(dir) {
-            root.join("logs")
+            crate::paths::logs_dir(root)
         } else {
             PathBuf::from(dir.trim())
         };

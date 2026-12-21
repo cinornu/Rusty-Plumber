@@ -428,6 +428,10 @@
         <translation>호스트 키 관리</translation>
     </message>
     <message>
+        <source> · Check the version, format and permissions.</source>
+        <translation> 파일의 버전, 형식과 권한을 확인하세요.</translation>
+    </message>
+    <message>
         <source>Could not update the list</source>
         <translation>목록 변경 실패</translation>
     </message>
@@ -542,10 +546,6 @@
     <message>
         <source>Cannot load settings</source>
         <translation>설정 읽기 실패</translation>
-    </message>
-    <message>
-        <source>/settings.toml · Check the version, format and permissions.</source>
-        <translation>/settings.toml 파일의 버전, 형식과 권한을 확인하세요.</translation>
     </message>
     <message>
         <source>Session</source>
@@ -1050,6 +1050,22 @@
         <translation>Rusty Plumber · 첫 실행</translation>
     </message>
     <message>
+        <source>Portable (userdata folder)</source>
+        <translation>Portable (userdata 폴더)</translation>
+    </message>
+    <message>
+        <source>Custom data folder (--data-dir)</source>
+        <translation>사용자 지정 데이터 폴더 (--data-dir)</translation>
+    </message>
+    <message>
+        <source>Storage mode</source>
+        <translation>저장 모드</translation>
+    </message>
+    <message>
+        <source>Data folder</source>
+        <translation>데이터 폴더</translation>
+    </message>
+    <message>
         <source>Use GPU acceleration · May increase power consumption</source>
         <translation>GPU 가속 사용  ·  전력 사용량이 늘어날 수 있습니다</translation>
     </message>
@@ -1238,6 +1254,10 @@
         <translation>암호화된 출력만 삭제하고 배치는 유지할까요? 직접 저장한 로그는 유지합니다.</translation>
     </message>
     <message>
+        <source> · Check write permissions and free space in this folder. If this is a read-only folder (for example, Program Files), move the app to a writable folder.</source>
+        <translation> · 이 폴더의 쓰기 권한과 여유 공간을 확인하세요. 읽기 전용 폴더(예: Program Files)라면 쓰기 가능한 폴더로 옮겨 실행하세요.</translation>
+    </message>
+    <message>
         <source>Workspace recovery</source>
         <translation>작업 공간 복구</translation>
     </message>
@@ -1320,10 +1340,6 @@
     <message>
         <source>Cannot save settings</source>
         <translation>설정 저장 실패</translation>
-    </message>
-    <message>
-        <source> · Check write permissions and free space in this folder.</source>
-        <translation> 폴더의 쓰기 권한과 여유 공간을 확인하세요.</translation>
     </message>
     <message>
         <source>Select Connect to start an SSH session</source>

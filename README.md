@@ -39,7 +39,7 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release
 | test | Rust 기본 테스트와 패키지의 Qt 자체 검사 | `target/rusty-plumber-windows-x64-test.zip` |
 | release | 최적화 빌드와 패키지의 Qt 자체 검사 | `target/rusty-plumber-windows-x64-release.zip` |
 
-두 모드 모두 [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html)로 Qt 런타임을 수집한다. 패키지 사본에서 Qt 개발 폴더를 PATH에서 제외하고 offscreen 자체 검사가 성공해야 ZIP을 만든다. 수신 PC에는 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)이 필요하다. 압축을 풀고 `rusty-plumber.exe`를 실행한다. 설정은 사용자별로 저장된다. 설치판과 Portable 저장 모드는 후속 범위다.
+두 모드 모두 [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html)로 Qt 런타임을 수집한다. 패키지 사본에서 Qt 개발 폴더를 PATH에서 제외하고 offscreen 자체 검사가 성공해야 ZIP을 만든다. 수신 PC에는 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)이 필요하다. 압축을 풀고 `rusty-plumber.exe`를 실행한다. 설정과 데이터는 실행 파일 옆 `userdata/` 폴더에 Portable 전용으로 저장된다(`userdata/settings.toml`, `userdata/data/`, 지속 로그를 켠 경우에만 `userdata/logs/`). 다른 경로를 쓰려면 `--data-dir <경로>`를 지정한다. Windows의 `Program Files` 같은 읽기 전용 폴더에서는 쓰기가 실패하며 AppData로 자동 우회하지 않으므로 쓰기 가능한 일반 폴더에 두고 실행해야 한다. 단일 EXE 실행 시에도 실행 파일 옆 `userdata/`를 사용하며, 다른 PC로 옮길 때는 `userdata/` 폴더를 함께 복사하면 마스터 비밀번호로 계정을 복호화해 쓸 수 있다.
 
 실행용 ZIP과 EXE에 포함하는 Markdown은 사용자 안내서 `USAGE.md`와 제3자 고지 `THIRD_PARTY.md` 두 개다. 라이선스 원문도 함께 배포한다. 빌드 설명과 아이콘 출처는 공개 소스 묶음에서 확인할 수 있다.
 

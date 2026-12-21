@@ -7,8 +7,15 @@ Windows x64에서는 테스트 또는 릴리스 ZIP 전체를 하나의 폴더�
 **Windows 단일 EXE**를 받은 경우 `rusty-plumber-windows-x64-release.exe` 또는 `rusty-plumber-windows-x64-test.exe` 하나를 실행한다. 별도 압축 프로그램은 필요 없다. [.NET Framework 4.8 이상](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server)과 위의 MSVC 런타임을 사용한다.
 
 - 처음 실행하면 `%LOCALAPPDATA%\RustyPlumber\packages\` 아래에 패키지별로 실행 파일과 DLL을 푼다. 이후에는 파일 해시를 확인하고 같은 내용을 재사용한다. 캐시 확인은 배포자 서명 확인을 대체하지 않는다.
-- 설정과 접속 기록은 기존 ZIP과 같은 사용자별 저장소를 사용한다. EXE만 다른 PC로 옮기면 설정과 기록은 따라가지 않는다.
-- 손상된 캐시는 별도 폴더로 옮기고 새 사본을 만든다. 공간 부족이나 파일 잠금 문제가 생기면 모든 창을 닫은 뒤 위의 `packages` 폴더만 정리하고 다시 실행한다. 상위 사용자 데이터 폴더는 유지한다.
+- 설정, 계정, 접속 기록, 호스트 신뢰 정보는 모두 실행 파일 옆 **`userdata/`** 폴더에 저장하는 Portable 전용 구조다.
+  - `userdata/settings.toml`: 앱 설정 파일
+  - `userdata/data/`: `sessions.sqlite3`(접속 기록·프로필), `accounts.rpv`(암호화된 계정), `hosts/`(호스트 키 신뢰 정보), `recovery/`(작업 공간 복구), `ai/api.sock`(Linux AI API 소켓)
+  - `userdata/logs/`: 지속 로그를 켰을 때만 생성
+  - 다른 위치에 저장하려면 `--data-dir <경로>` 옵션으로 실행한다.
+- Windows에서 `Program Files` 같은 읽기 전용 폴더에 두면 쓰기가 실패하며, `%APPDATA%` 등으로 자동 우회하지 않는다. 쓰기 가능한 일반 폴더로 옮겨 실행한다.
+- 다른 PC로 옮길 때 실행 파일과 함께 `userdata/` 폴더를 복사하면 마스터 비밀번호로 계정을 복호화해 그대로 사용할 수 있다.
+- **Windows 단일 EXE** 실행 시에도 `%LOCALAPPDATA%\RustyPlumber\packages\` 아래에 패키지별로 실행 파일과 DLL을 푼 뒤, 설정과 데이터는 **단일 EXE 파일 옆 `userdata/`**를 사용한다.
+- 손상된 캐시는 별도 폴더로 옮기고 새 사본을 만든다. 공간 부족이나 파일 잠금 문제가 생기면 모든 창을 닫은 뒤 위의 `packages` 폴더만 정리하고 다시 실행한다. `userdata/` 폴더는 유지한다.
 - 화면 문제로 GPU 없이 시작하려면 명령 프롬프트에서 `rusty-plumber-windows-x64-release.exe --cpu`를 실행한다. 테스트판은 파일 이름의 `release`를 `test`로 바꾼다.
 
 Linux에서 테스트용 앱은 `./target/debug/rusty-plumber`, 최적화된 릴리스 앱은 `./target/release/rusty-plumber`로 실행한다. 실행 파일이 없으면 프로젝트 루트에서 각각 `sh scripts/build.sh test` 또는 `sh scripts/build.sh release`를 실행한다. [빌드 환경과 검사 방법](README.md)을 참고한다.
@@ -17,7 +24,7 @@ Linux에서 테스트용 앱은 `./target/debug/rusty-plumber`, 최적화된 릴
 
 | 탭 | 변경할 수 있는 항목 |
 |---|---|
-| 일반 | 설정 파일 경로 확인, 언어, 유휴 시 계정 잠금, 서버 기록, 작업 공간 복구, 최근 터미널 출력 암호화 및 복구 |
+| 일반 | 저장 모드·설정 파일·데이터 폴더 경로 확인, 언어, 유휴 시 계정 잠금, 서버 기록, 작업 공간 복구, 최근 터미널 출력 암호화 및 복구 |
 | 장치 | 렌더러와 GPU 확인, 가속 사용, 프레임 제한 30 (절전)·60 (균형)·120 |
 | 모양 | 밝은 터미널, 글꼴과 크기, 빈 세션 화면 |
 | 단축키 | 우클릭, 복사·붙여넣기, 단축키 기본값 복원 |
@@ -309,7 +316,7 @@ Shift+PageUp과 Shift+PageDown은 로컬 기록을 넘긴다. PageUp과 PageDown
 
 - 호스트 키 확인이나 로그인 대화상자가 열려 있으면 메인 창 조작이 잠시 제한된다. 대화상자를 닫은 뒤에도 최소화할 수 없다면 GPU 설정과 발생 시점(접속 시도, 인증 취소, 로그인 완료)을 기록한다.
 - GPU 가속이 실패하면 **설정 → 장치 → 렌더러**에서 CPU 복귀 사유를 확인한다. GPU를 끄고 확인한 뒤 설정을 다시 열어 켜면 재시도한다. Windows에서 `rusty-plumber.exe --cpu`로 실행하면 저장된 가속 설정을 유지하면서 이번 실행에만 CPU를 사용한다.
-- 설정 파일 경로는 **설정 → 일반**에서 확인한다. 설정 읽기 오류 시 앱을 종료하고 해당 폴더의 `settings.toml`을 별도 이름으로 보관한 뒤 다시 시작한다. 호스트 신뢰 정보가 들어 있는 `hosts` 폴더는 유지한다.
+- 저장 모드, 설정 파일 경로, 데이터 폴더는 **설정 → 일반**에서 확인한다. 설정 읽기 오류 시 앱을 종료하고 해당 폴더의 `settings.toml`을 별도 이름으로 보관한 뒤 다시 시작한다. 호스트 신뢰 정보가 들어 있는 `data/hosts` 폴더는 유지한다. 저장 실패가 나면 읽기 전용 폴더(예: Windows `Program Files`)인지 확인하고 쓰기 가능한 일반 폴더로 옮겨 실행한다. AppData 등으로 자동 우회하지 않는다.
 - 이전 설정 형식을 사용하는 구버전으로 돌아갈 때는 앱을 종료하고 `settings.toml`을 백업한다. 구버전에서 설정을 읽지 못하면 사본에서 해당 버전에 없는 항목(예를 들어 `recover_output`, `welcome_image`, `show_image`, `memory_warning_mib`)만 제거해 사용한다. 접속 기록 설정이 없는 구버전에서는 성공한 접속이 다시 기록된다.
 - 로그인 실패, 접속 시간 초과, 키 불일치가 표시되면 대상과 포트, 서버 상태, 인증 방식과 지문을 확인한다. 키 확인을 우회하거나 운영 계정으로 시험하지 않는다.
 - 입력 대기열이 가득 차거나 한 번의 입력이 64 KiB를 넘으면 해당 입력을 거부한다. 원격 상태를 확인한 뒤 작은 단위로 전송한다. ESC 또는 NUL이 포함된 붙여넣기는 차단한다.

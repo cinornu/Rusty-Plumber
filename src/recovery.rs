@@ -155,14 +155,16 @@ fn write(dir: &Path, name: &str, data: &FileData) -> io::Result<()> {
 }
 
 pub fn open_recovery(root: String) -> io::Result<Box<Recovery>> {
-    let dir = Path::new(&root).join("data/recovery");
-    fs::create_dir_all(&dir)?;
+    let dir = crate::paths::recovery_dir(Path::new(&root));
+    crate::paths::ensure_directory(&dir)?;
+    let lock = dir.join(".lock");
+    crate::paths::check_entry(&lock)?;
     let guard = File::options()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(dir.join(".lock"))?;
+        .open(lock)?;
     guard.try_lock()?;
     let mut damaged = false;
     let mut load = |name: &str| match read(&dir.join(name)) {
@@ -289,7 +291,7 @@ pub struct OutputJob {
 impl OutputJob {
     pub(crate) fn new(root: &Path, key: Weak<Key>) -> Box<Self> {
         Box::new(Self {
-            dir: root.join("data/recovery"),
+            dir: crate::paths::recovery_dir(root),
             key,
             sources: HashMap::new(),
         })
