@@ -92,7 +92,7 @@ try {
         $names = $archive.Entries.FullName -replace '\\', '/'
         foreach ($name in 'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
             'platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'qt.conf', 'LICENSE',
-            'USAGE.md', 'THIRD_PARTY.md', 'assets/D2Coding/OFL.txt', 'assets/licenses/rust-notices.txt') {
+            'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/D2Coding/OFL.txt', 'assets/licenses/rust-notices.txt') {
             if ($name -notin $names) { throw "ZIP 필수 파일 누락 $name" }
         }
         $badPaths = @($archive.Entries.FullName | Where-Object {
@@ -102,7 +102,7 @@ try {
     } finally {
         $archive.Dispose()
     }
-    $details += 'Qt offscreen 자체 검사 및 --verify-install 통과, ZIP 필수 파일 12개 및 Portable 경로 규칙 확인'
+    $details += 'Qt offscreen 자체 검사 및 --verify-install 통과, ZIP 필수 파일 13개 및 Portable 경로 규칙 확인'
     if ($Mode -eq 'release') { $details += 'Rust 기본 테스트 미실행 (release)' }
     foreach ($file in $files) {
         $details += "$file ($((Get-Item -LiteralPath $file).Length) bytes)"

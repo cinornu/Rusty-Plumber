@@ -2,7 +2,7 @@
 
 Windows x64용 다중 탭 SSH·SFTP 클라이언트 개발판이다. Rust와 Qt 6 Widgets를 한 실행 파일로 빌드한다. 현재 Linux에서 자동 검사를 수행했으며 Windows 인수 시험은 남아 있다.
 
-[사용법](USAGE.md) · [GPL-3.0-only](LICENSE) · [제3자 고지](THIRD_PARTY.md) · [아이콘 출처](assets/ICON.md)
+[사용법](USAGE.md) · [AI API·MCP 연동 안내](AI_API.md) · [GPL-3.0-only](LICENSE) · [제3자 고지](THIRD_PARTY.md) · [아이콘 출처](assets/ICON.md)
 
 ## 테스트용 빌드와 릴리스 빌드
 
@@ -43,7 +43,7 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release
 
 Windows에서 자동화된 개발자 셸 초기화·빌드·결과 보고서 기록까지 한 번에 실행하려면 [scripts/Invoke-WindowsBuild.ps1](scripts/Invoke-WindowsBuild.ps1)을 사용할 수 있다(`pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 release -SingleExe`). `RP_UPDATE_MANIFEST_URL`과 `RP_UPDATE_PUBKEY_HEX`를 둘 중 하나만 설정한 상태에서는 오구성을 막기 위해 빌드가 즉시 중단된다.
 
-실행용 ZIP과 EXE에 포함하는 Markdown은 사용자 안내서 `USAGE.md`와 제3자 고지 `THIRD_PARTY.md` 두 개다. 라이선스 원문도 함께 배포한다. 빌드 설명과 아이콘 출처는 공개 소스 묶음에서 확인할 수 있다.
+실행용 ZIP과 EXE에 포함하는 Markdown은 사용자 안내서 `USAGE.md`, 제3자 고지 `THIRD_PARTY.md`, 타 AI 연동 매뉴얼 `AI_API.md` 세 개다. 라이선스 원문도 함께 배포한다. 빌드 설명과 아이콘 출처는 공개 소스 묶음에서 확인할 수 있다.
 
 ### 단일 EXE 추가 생성
 

@@ -193,7 +193,7 @@ function Test-PortableZip([string] $ZipPath, [string[]] $RequiredFiles) {
         foreach ($req in $RequiredFiles) {
             if (!$exactNames.Contains($req)) { throw "Portable ZIP missing required file: $req" }
         }
-        $extraMd = @($exactNames | Where-Object { $_ -like '*.md' -and $_ -notin @('USAGE.md', 'THIRD_PARTY.md') })
+        $extraMd = @($exactNames | Where-Object { $_ -like '*.md' -and $_ -notin @('USAGE.md', 'THIRD_PARTY.md', 'AI_API.md') })
         if ($extraMd.Count -gt 0) {
             throw "Portable ZIP contains unexpected Markdown: $($extraMd -join ', ')"
         }
@@ -389,7 +389,7 @@ try {
     }
     $env:PATH = $oldPath
 
-    foreach ($file in 'LICENSE','USAGE.md','THIRD_PARTY.md',
+    foreach ($file in 'LICENSE','USAGE.md','THIRD_PARTY.md','AI_API.md',
                        'assets/D2Coding/OFL.txt','assets/licenses/*.txt') {
         $folder = Split-Path -Parent $file
         if ($folder) { New-Item -ItemType Directory -Path "$stage/$folder" -Force | Out-Null }
@@ -399,7 +399,7 @@ try {
     $requiredZipFiles = @(
         'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
         'platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'qt.conf',
-        'LICENSE', 'USAGE.md', 'THIRD_PARTY.md',
+        'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
         'assets/D2Coding/OFL.txt', 'assets/licenses/rust-notices.txt'
     )
     New-ValidatedPortableZip $stage $zip $requiredZipFiles
