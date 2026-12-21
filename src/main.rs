@@ -24,9 +24,11 @@ mod terminal;
 use terminal::history_bytes;
 mod trust;
 use trust::{forget_host_key, host_fingerprint, host_keys};
+mod update;
 mod vault;
 use session::{Core, SearchSource, new_core};
 use settings::{load_settings, parse_art, store_settings};
+use update::{UpdateHub, new_test_update_hub, new_update_hub};
 use vault::{MasterJob, Vault, new_vault};
 
 #[cxx_qt::bridge]
@@ -200,6 +202,21 @@ mod ffi {
         failed: bool,
         detail: String,
     }
+    #[derive(Clone, Default)]
+    struct UpdateStatus {
+        configured: bool,
+        can_self_install: bool,
+        recovery_blocked: bool,
+        busy: bool,
+        state: u8,
+        current_version: String,
+        available_version: String,
+        notes: String,
+        package_size: u64,
+        last_check: i64,
+        last_attempt: i64,
+        detail: String,
+    }
     unsafe extern "C++" {
         include!("rusty-plumber/app.h");
         fn run_ui(test: bool, safe: bool) -> i32;
@@ -223,6 +240,19 @@ mod ffi {
         automatic: bool,
     }
     extern "Rust" {
+        type UpdateHub;
+        fn new_update_hub(root: String) -> Box<UpdateHub>;
+        fn new_test_update_hub(root: String) -> Box<UpdateHub>;
+        fn set_config(self: &UpdateHub, mode: u8, last_check: i64, last_attempt: i64);
+        fn set_log_dir(self: &UpdateHub, dir: String);
+        fn mark_settings_readonly(self: &UpdateHub);
+        fn confirm_healthy_startup(self: &UpdateHub);
+        fn check_updates(self: &UpdateHub, manual: bool, complete: bool) -> bool;
+        fn download_update(self: &UpdateHub) -> bool;
+        fn cancel_staged_update(self: &UpdateHub) -> bool;
+        fn apply_staged_on_exit(self: &UpdateHub) -> bool;
+        fn status(self: &UpdateHub) -> UpdateStatus;
+
         fn host_keys(root: String, known: Sites) -> Result<HostKeys>;
         fn host_fingerprint(root: String, host: String, port: u16) -> Result<String>;
         fn forget_host_key(root: String, host: String, port: u16, expected: String) -> bool;
@@ -411,6 +441,8 @@ struct Options {
     mcp: bool,
     test: bool,
     safe: bool,
+    recover_update: bool,
+    verify_install: bool,
     data_dir: Option<PathBuf>,
 }
 
@@ -430,12 +462,20 @@ fn parse_options(mut args: impl Iterator<Item = String>) -> io::Result<Options> 
                 options.safe = true;
                 continue;
             }
+            "--recover-update" => {
+                options.recover_update = true;
+                continue;
+            }
+            "--verify-install" => {
+                options.verify_install = true;
+                continue;
+            }
             "--data-dir" => args.next().filter(|v| !v.starts_with("--")),
             value => {
                 let Some(path) = value.strip_prefix("--data-dir=") else {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "Supported options: --cpu, --self-test, --mcp, --data-dir <path>",
+                        "Supported options: --cpu, --self-test, --mcp, --recover-update, --verify-install, --data-dir <path>",
                     ));
                 };
                 Some(path.to_owned())
@@ -454,9 +494,12 @@ fn parse_options(mut args: impl Iterator<Item = String>) -> io::Result<Options> 
 
 fn run() -> io::Result<i32> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let headless_error = args
-        .iter()
-        .any(|arg| arg == "--mcp" || arg == "--self-test");
+    let headless_error = args.iter().any(|arg| {
+        arg == "--mcp"
+            || arg == "--self-test"
+            || arg == "--recover-update"
+            || arg == "--verify-install"
+    });
     let safe = args.iter().any(|arg| arg == "--cpu");
     let result = (|| {
         let args = args
@@ -471,6 +514,11 @@ fn run() -> io::Result<i32> {
             })
             .collect::<io::Result<Vec<_>>>()?;
         let options = parse_options(args.into_iter())?;
+        if options.verify_install {
+            // Minimal post-update load/version check for detached updater helper (no GUI window).
+            println!("rusty-plumber {}", app_version());
+            return Ok(0);
+        }
         if options.test && !options.mcp {
             // Self-test supplies its own isolated root in run_ui.
             return Ok(ffi::run_ui(true, options.safe));
@@ -480,6 +528,10 @@ fn run() -> io::Result<i32> {
         let selected = options
             .data_dir
             .map_or_else(paths::resolve_portable_root, Ok)?;
+        if options.recover_update {
+            let root = paths::normalize_root(&selected)?;
+            return update::recover_update_cli(&root);
+        }
         if options.mcp {
             return mcp::run_stdio(Some(&selected));
         }
@@ -534,7 +586,7 @@ mod tests {
     #[test]
     fn parse_options_rejects_empty_paths_and_unknown_options() {
         let missing = "--data-dir requires a path";
-        let unknown = "Supported options: --cpu, --self-test, --mcp, --data-dir <path>";
+        let unknown = "Supported options: --cpu, --self-test, --mcp, --recover-update, --verify-install, --data-dir <path>";
         for (args, message) in [
             (["--data-dir"].as_slice(), missing),
             (["--data-dir", ""].as_slice(), missing),

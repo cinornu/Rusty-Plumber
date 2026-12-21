@@ -10,6 +10,7 @@ struct Workspace {
     Languages &languages;
     Accounts &accounts;
     rust::Box<AiHub> ai;
+    rust::Box<UpdateHub> updater;
     quint64 settings = 1;
     QList<Window *> opened{};
     QTimer periodic{}, changes{}, outputs{};

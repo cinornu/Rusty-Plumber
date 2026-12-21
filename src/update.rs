@@ -1,0 +1,5284 @@
+use crate::{ffi, paths};
+use ring::signature;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const DEFAULT_CHANNEL: &str = "stable";
+const FORMAT: &str = "portable-zip";
+const MANIFEST_LIMIT: u64 = 128 * 1024;
+const SIG_LIMIT: u64 = 512;
+const PACKAGE_LIMIT: u64 = 256 * 1024 * 1024;
+const EXPANDED_LIMIT: u64 = 1024 * 1024 * 1024;
+const STAGED_LIMIT: u64 = 8 * MANIFEST_LIMIT + 1024;
+const JOURNAL_LIMIT: u64 = 4 * 1024 * 1024;
+const JOURNAL_PHASE_SLACK: u64 = 64;
+const MAX_PACKAGE_FILES: usize = 8_192;
+const NOTES_LIMIT: usize = 16 * 1024;
+const CHECK_INTERVAL: i64 = 86_400;
+const FUTURE_CLOCK_SKEW_SECS: i64 = 300;
+const MAX_REDIRECTS: usize = 5;
+const GITHUB_ASSETS: &str = "https://github.com/cinornu/Rusty-Plumber/releases/download/";
+const UNCONFIGURED: &str = "Release update channel is not configured in this development build.";
+const UNSUPPORTED_INSTALL: &str =
+    "Automatic install is unavailable for this deployment; download manually from GitHub Releases.";
+const NO_PLATFORM_PACKAGE: &str = "A newer version is available, but no self-installable package is published for this platform. Download manually from GitHub Releases.";
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum State {
+    Idle,
+    Checking,
+    UpToDate,
+    Available,
+    Downloading,
+    Staged,
+    Error,
+}
+
+impl State {
+    fn busy(self) -> bool {
+        matches!(self, Self::Checking | Self::Downloading)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum StageOrigin {
+    Manual,
+    Auto,
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|t| i64::try_from(t.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+fn decode_hex<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
+    if bytes.len() != 2 * N || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let mut output = [0; N];
+    for (i, bytes) in bytes.chunks_exact(2).enumerate() {
+        output[i] = u8::from_str_radix(std::str::from_utf8(bytes).ok()?, 16).ok()?;
+    }
+    Some(output)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn sha256_file(path: &Path) -> io::Result<String> {
+    paths::check_entry(path)?;
+    let mut f = File::open(path)?;
+    if !f.metadata()?.is_file() {
+        return Err(invalid("Expected regular file for hash"));
+    }
+    let mut hasher = Sha256::new();
+    io::copy(&mut f, &mut hasher)?;
+    Ok(hex(&hasher.finalize()))
+}
+
+fn parse_semver(value: &str) -> Option<[u64; 3]> {
+    let mut parts = value.split('.');
+    let mut version = [0; 3];
+    for part in &mut version {
+        let s = parts.next()?;
+        if !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+            return None;
+        }
+        *part = s.parse().ok()?;
+    }
+    parts.next().is_none().then_some(version)
+}
+
+fn is_leap_year(y: i64) -> bool {
+    (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
+}
+
+/// Strict RFC 3339 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) -> Unix epoch seconds.
+fn parse_utc_timestamp(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return None;
+    }
+    let parse_range = |r: std::ops::Range<usize>| -> Option<i64> {
+        let slice = &s[r];
+        if !slice.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        slice.parse().ok()
+    };
+    let year = parse_range(0..4)?;
+    let month = parse_range(5..7)?;
+    let day = parse_range(8..10)?;
+    let hour = parse_range(11..13)?;
+    let minute = parse_range(14..16)?;
+    let second = parse_range(17..19)?;
+    if !(1970..=9999).contains(&year)
+        || !(1..=12).contains(&month)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => return None,
+    };
+    if !(1..=max_day).contains(&day) {
+        return None;
+    }
+    let y = year - if month <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = month;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    days.checked_mul(86_400)?
+        .checked_add(hour * 3600 + minute * 60 + second)
+}
+
+fn valid_channel_name(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 32
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+fn valid_work_dir_name(name: &str) -> bool {
+    name.starts_with(".update-")
+        && name.len() > ".update-".len()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
+        && safe_component(name)
+}
+
+fn https_host(url: &str) -> Option<&str> {
+    if url.len() > 4096
+        || !url.bytes().all(|b| (b'!'..=b'~').contains(&b))
+        || url.contains(['\\', '#'])
+    {
+        return None;
+    }
+    let (host, path_and_query) = url.strip_prefix("https://")?.split_once('/')?;
+    if host.len() > 253
+        || !host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+        || path_and_query.is_empty()
+        || path_and_query.starts_with('/')
+    {
+        return None;
+    }
+    // Validate pathname and query separately so signed CDN query parameters (e.g. %2F, %3D) work.
+    let pathname = path_and_query.split('?').next()?;
+    if pathname.is_empty() || pathname.split('/').any(|c| matches!(c, "." | "..")) {
+        return None;
+    }
+    let mut bytes = pathname.as_bytes().iter();
+    while let Some(&byte) = bytes.next() {
+        if byte == b'%' {
+            let [decoded] = decode_hex::<1>(&[*bytes.next()?, *bytes.next()?])?;
+            if decoded.is_ascii_control() || b"%/\\.?#".contains(&decoded) {
+                return None;
+            }
+        }
+    }
+    Some(host)
+}
+
+#[derive(Clone)]
+struct Channel {
+    manifest_url: String,
+    pubkey: [u8; 32],
+    channel: String,
+}
+
+impl Channel {
+    fn from_env(manifest: Option<&str>, key: Option<&str>, channel: Option<&str>) -> Option<Self> {
+        let url = manifest?;
+        https_host(url)?;
+        if url.contains('?') || url.ends_with('/') || url.len() > 4092 {
+            return None;
+        }
+        let chan = channel.unwrap_or(DEFAULT_CHANNEL);
+        if !valid_channel_name(chan) {
+            return None;
+        }
+        Some(Self {
+            manifest_url: url.into(),
+            pubkey: decode_hex(key?.as_bytes())?,
+            channel: chan.into(),
+        })
+    }
+
+    fn trusts_package(&self, url: &str) -> bool {
+        https_host(url).is_some_and(|host| {
+            url.starts_with(GITHUB_ASSETS)
+                || (host.eq_ignore_ascii_case(https_host(&self.manifest_url).unwrap())
+                    && (!host.eq_ignore_ascii_case("github.com") || url.starts_with(GITHUB_ASSETS)))
+        })
+    }
+
+    /// Strict per-hop HTTPS redirect allowlist (M1).
+    fn trusts_redirect(&self, url: &str) -> bool {
+        let Some(host) = https_host(url) else {
+            return false;
+        };
+        if url.starts_with(GITHUB_ASSETS)
+            || url == self.manifest_url
+            || url == format!("{}.sig", self.manifest_url)
+        {
+            return true;
+        }
+        if host.eq_ignore_ascii_case("objects.githubusercontent.com")
+            || host.eq_ignore_ascii_case("release-assets.githubusercontent.com")
+            || host.eq_ignore_ascii_case("raw.githubusercontent.com")
+        {
+            return true;
+        }
+        let manifest_host = https_host(&self.manifest_url).unwrap_or("");
+        !manifest_host.eq_ignore_ascii_case("github.com")
+            && host.eq_ignore_ascii_case(manifest_host)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    schema: u32,
+    channel: String,
+    version: String,
+    published_at: String,
+    expires_at: String,
+    notes: String,
+    packages: Vec<PackageEntry>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PackageEntry {
+    os: String,
+    arch: String,
+    format: String,
+    filename: String,
+    url: String,
+    sha256: String,
+    size: u64,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedManifest {
+    manifest: String,
+    signature: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StagedRecord {
+    signed: SignedManifest,
+    origin: StageOrigin,
+    files: Vec<String>,
+}
+
+/// Crash-recovery journal storing ONLY a validated relative `work_name` (never arbitrary absolute paths).
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateJournal {
+    version: String,
+    previous_version: String,
+    work_name: String,
+    phase: String, // "replacing" | "verifying" | "rollback_required" | "pending_boot"
+    replaced_files: Vec<String>,
+    replaced_file_hashes: HashMap<String, String>,
+    added_file_hashes: HashMap<String, String>,
+}
+
+/// Ownership marker stored inside `<app>/<work_name>/transaction.json` to bind a work dir to its journal.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkMarker {
+    version: String,
+    previous_version: String,
+    work_name: String,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FailedVersion {
+    version: String,
+    reason: String,
+}
+
+#[derive(Clone)]
+struct Release {
+    signed: SignedManifest,
+    package: Option<PackageEntry>,
+    version: String,
+    notes: String,
+}
+
+#[derive(Clone, Copy)]
+struct Target<'a> {
+    os: &'a str,
+    arch: &'a str,
+    format: &'a str,
+}
+
+const TARGET: Target<'static> = Target {
+    os: std::env::consts::OS,
+    arch: std::env::consts::ARCH,
+    format: FORMAT,
+};
+
+fn signature_bytes(raw: &[u8]) -> io::Result<[u8; 64]> {
+    raw.try_into()
+        .ok()
+        .or_else(|| {
+            let value = std::str::from_utf8(raw).ok()?.trim_ascii();
+            decode_hex(value.as_bytes())
+        })
+        .ok_or_else(|| invalid("Invalid detached update signature"))
+}
+
+fn validate_release(
+    channel: &Channel,
+    signed: SignedManifest,
+    current: &str,
+    target: Target<'_>,
+    now: i64,
+) -> io::Result<Option<Release>> {
+    let bytes = signed.manifest.as_bytes();
+    if bytes.len() as u64 > MANIFEST_LIMIT {
+        return Err(invalid("Release manifest is too large"));
+    }
+    signature::UnparsedPublicKey::new(&signature::ED25519, &channel.pubkey)
+        .verify(bytes, &signature_bytes(signed.signature.as_bytes())?)
+        .map_err(|_| invalid("Release manifest signature verification failed"))?;
+    let manifest: Manifest = serde_json::from_slice(bytes)?;
+    if manifest.schema != 1
+        || !valid_channel_name(&manifest.channel)
+        || manifest.channel != channel.channel
+        || manifest.notes.len() > NOTES_LIMIT
+        || manifest.packages.is_empty()
+    {
+        return Err(invalid(
+            "Invalid release manifest fields or channel mismatch",
+        ));
+    }
+    let published = parse_utc_timestamp(&manifest.published_at)
+        .ok_or_else(|| invalid("Invalid release manifest published_at timestamp"))?;
+    let expires = parse_utc_timestamp(&manifest.expires_at)
+        .ok_or_else(|| invalid("Invalid release manifest expires_at timestamp"))?;
+    if expires <= published {
+        return Err(invalid(
+            "Release manifest expires_at must be after published_at",
+        ));
+    }
+    if now > 0 && now >= expires {
+        return Err(invalid("Release manifest has expired"));
+    }
+    let candidate =
+        parse_semver(&manifest.version).ok_or_else(|| invalid("Invalid release version"))?;
+    let current = parse_semver(current).ok_or_else(|| invalid("Invalid current version"))?;
+    let mut matching = None;
+    for package in manifest.packages {
+        if [&package.os, &package.arch, &package.format]
+            .into_iter()
+            .any(|field| {
+                field.is_empty()
+                    || field.len() > 32
+                    || !field
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            || !safe_component(&package.filename)
+            || !channel.trusts_package(&package.url)
+            || decode_hex::<32>(package.sha256.as_bytes()).is_none()
+            || !(1..=PACKAGE_LIMIT).contains(&package.size)
+        {
+            return Err(invalid("Invalid or untrusted release package"));
+        }
+        if package.os == target.os
+            && package.arch == target.arch
+            && package.format == target.format
+            && matches!((target.os, target.arch), ("windows" | "linux", "x86_64"))
+        {
+            if matching.is_some() || !package.filename.to_ascii_lowercase().ends_with(".zip") {
+                return Err(invalid("Invalid or ambiguous Portable ZIP package"));
+            }
+            matching = Some(package);
+        }
+    }
+    if candidate < current {
+        return Err(invalid("Release manifest advertises an older version"));
+    }
+    if candidate == current {
+        return Ok(None);
+    }
+    // Even if no self-installable package exists for this OS/arch, still report the newer version
+    // as Available for manual download instead of failing with an error (M3 / ⑩).
+    Ok(Some(Release {
+        signed,
+        package: matching,
+        version: manifest.version,
+        notes: manifest
+            .notes
+            .chars()
+            .filter(|&c| !c.is_control() || c == '\n')
+            .collect(),
+    }))
+}
+
+trait UpdateTransport: Send + Sync {
+    fn fetch_bytes(
+        &self,
+        channel: &Channel,
+        url: &str,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> io::Result<Vec<u8>>;
+    fn download_to_file(
+        &self,
+        channel: &Channel,
+        url: &str,
+        dest: &Path,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> io::Result<u64>;
+}
+
+struct NoopTransport;
+
+impl UpdateTransport for NoopTransport {
+    fn fetch_bytes(&self, _: &Channel, _: &str, _: u64, _: &AtomicBool) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Network disabled in self-test",
+        ))
+    }
+
+    fn download_to_file(
+        &self,
+        _: &Channel,
+        _: &str,
+        _: &Path,
+        _: u64,
+        _: &AtomicBool,
+    ) -> io::Result<u64> {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Network disabled in self-test",
+        ))
+    }
+}
+
+fn parse_http_headers(raw: &[u8]) -> (Option<u16>, Option<String>) {
+    let text = String::from_utf8_lossy(raw);
+    let mut status = None;
+    let mut location = None;
+    for line in text.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.starts_with("HTTP/") {
+            status = trimmed
+                .split_whitespace()
+                .nth(1)
+                .and_then(|s| s.parse::<u16>().ok());
+            location = None;
+        } else if let Some((k, v)) = trimmed.split_once(':')
+            && k.trim().eq_ignore_ascii_case("location")
+        {
+            location = Some(v.trim().to_owned());
+        }
+    }
+    (status, location)
+}
+
+struct CurlTransport;
+
+impl CurlTransport {
+    fn single_hop(
+        url: &str,
+        dest: &Path,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> io::Result<(u16, Option<String>, u64)> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Update transfer cancelled",
+            ));
+        }
+        #[cfg(windows)]
+        let mut command = {
+            use std::os::windows::process::CommandExt;
+            let mut command = Command::new(system32()?.join("curl.exe"));
+            command.creation_flags(0x08000000); // CREATE_NO_WINDOW
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = Command::new("curl");
+
+        let header_tmp = tempfile::NamedTempFile::new()?;
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(dest)?;
+        let mut child = command
+            .args([
+                "--disable",
+                "--globoff",
+                "--proto",
+                "=https",
+                "--tlsv1.2",
+                "--silent",
+                "--show-error",
+                "--max-time",
+                "60",
+                "--max-filesize",
+            ])
+            .arg(max_bytes.to_string())
+            .arg("--dump-header")
+            .arg(header_tmp.path())
+            .args(["--output", "-", "--", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+
+        let mut stdout = child.stdout.take().unwrap();
+        let mut buf = [0u8; 16 * 1024];
+        let mut total: u64 = 0;
+        let copy_res: io::Result<u64> = loop {
+            if cancel.load(Ordering::Relaxed) {
+                break Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Update transfer cancelled",
+                ));
+            }
+            match stdout.read(&mut buf) {
+                Ok(0) => break Ok(total),
+                Ok(n) => {
+                    total = total.saturating_add(n as u64);
+                    if total > max_bytes {
+                        break Err(invalid("Update transfer exceeded its size limit"));
+                    }
+                    if let Err(e) = output.write_all(&buf[..n]) {
+                        break Err(e);
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => break Err(e),
+            }
+        };
+        if copy_res.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        let count = copy_res?;
+        if !status.success() {
+            return Err(io::Error::other(format!(
+                "HTTPS update request failed ({status})"
+            )));
+        }
+        output.sync_all()?;
+        let headers = read_limited(header_tmp.path(), 64 * 1024)?;
+        let (code, location) = parse_http_headers(&headers);
+        let code = code.ok_or_else(|| io::Error::other("Missing HTTP status line"))?;
+        Ok((code, location, count))
+    }
+}
+
+impl UpdateTransport for CurlTransport {
+    fn fetch_bytes(
+        &self,
+        channel: &Channel,
+        url: &str,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> io::Result<Vec<u8>> {
+        let tmp = tempfile::NamedTempFile::new()?;
+        self.download_to_file(channel, url, tmp.path(), max_bytes, cancel)?;
+        read_limited(tmp.path(), max_bytes)
+    }
+
+    fn download_to_file(
+        &self,
+        channel: &Channel,
+        url: &str,
+        dest: &Path,
+        max_bytes: u64,
+        cancel: &AtomicBool,
+    ) -> io::Result<u64> {
+        let mut current_url = url.to_owned();
+        for _ in 0..=MAX_REDIRECTS {
+            if !channel.trusts_redirect(&current_url) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Blocked untrusted HTTPS redirect destination",
+                ));
+            }
+            let (code, location, count) = Self::single_hop(&current_url, dest, max_bytes, cancel)?;
+            match code {
+                200 => return Ok(count),
+                301 | 302 | 303 | 307 | 308 => {
+                    let next = location
+                        .ok_or_else(|| invalid("HTTPS redirect missing Location header"))?;
+                    if !channel.trusts_redirect(&next) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::PermissionDenied,
+                            "Blocked untrusted HTTPS redirect destination",
+                        ));
+                    }
+                    current_url = next;
+                }
+                _ => {
+                    return Err(io::Error::other(format!(
+                        "HTTPS update request returned HTTP {code}"
+                    )));
+                }
+            }
+        }
+        Err(io::Error::other("Too many HTTPS redirects during update"))
+    }
+}
+
+fn read_limited(path: &Path, max_bytes: u64) -> io::Result<Vec<u8>> {
+    paths::check_entry(path)?;
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(invalid("Expected a regular update file"));
+    }
+    let mut data = Vec::new();
+    file.take(max_bytes + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > max_bytes {
+        return Err(invalid("Update file exceeded its size limit"));
+    }
+    Ok(data)
+}
+
+fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| invalid("Invalid metadata file path"))?;
+    paths::ensure_directory(parent)?;
+    paths::check_entry(path)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    Ok(())
+}
+
+fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
+    let bytes = serde_json::to_vec(value)?;
+    atomic_write_bytes(path, &bytes)
+}
+
+fn serialize_journal_checked(journal: &UpdateJournal) -> io::Result<Vec<u8>> {
+    validate_journal(journal)?;
+    let bytes = serde_json::to_vec(journal)?;
+    let max_bytes = if journal.phase == "rollback_required" {
+        JOURNAL_LIMIT
+    } else {
+        JOURNAL_LIMIT - JOURNAL_PHASE_SLACK
+    };
+    if bytes.len() as u64 > max_bytes {
+        return Err(invalid("Update journal exceeds size limit"));
+    }
+    Ok(bytes)
+}
+
+fn write_journal_atomic(path: &Path, journal: &UpdateJournal) -> io::Result<()> {
+    let bytes = serialize_journal_checked(journal)?;
+    atomic_write_bytes(path, &bytes)
+}
+
+fn write_last_error(dir: &Path, message: &str) {
+    if paths::ensure_directory(dir).is_ok() {
+        let path = dir.join("last-error.txt");
+        if paths::check_entry(&path).is_ok()
+            && let Ok(mut tmp) = tempfile::NamedTempFile::new_in(dir)
+        {
+            let truncated: String = message.chars().take(1024).collect();
+            if tmp.write_all(truncated.as_bytes()).is_ok() && tmp.as_file().sync_all().is_ok() {
+                let _ = tmp.persist(&path);
+            }
+        }
+    }
+}
+
+fn read_failed_version(dir: &Path) -> Option<FailedVersion> {
+    let bytes = read_limited(&dir.join("failed-version.json"), 4096).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn write_failed_version(dir: &Path, version: &str, reason: &str) -> io::Result<()> {
+    paths::check_directory(dir)?;
+    let rec = FailedVersion {
+        version: version.to_owned(),
+        reason: reason.chars().take(512).collect(),
+    };
+    atomic_write_json(&dir.join("failed-version.json"), &rec)
+}
+
+fn clear_failed_version_if_matches(dir: &Path, version: &str) {
+    if read_failed_version(dir).is_some_and(|f| f.version == version) {
+        let p = dir.join("failed-version.json");
+        if paths::check_entry(&p).is_ok() {
+            let _ = fs::remove_file(p);
+        }
+    }
+}
+
+struct AppUpdateLock(File);
+
+impl Drop for AppUpdateLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn acquire_app_update_lock(app_dir: &Path) -> io::Result<AppUpdateLock> {
+    paths::check_directory(app_dir)?;
+    let lock_path = app_dir.join(".update-lock");
+    paths::check_entry(&lock_path)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    file.try_lock()?;
+    Ok(AppUpdateLock(file))
+}
+
+fn download_manifest(
+    transport: &dyn UpdateTransport,
+    channel: &Channel,
+    cancel: &AtomicBool,
+) -> io::Result<SignedManifest> {
+    let raw = transport.fetch_bytes(channel, &channel.manifest_url, MANIFEST_LIMIT, cancel)?;
+    let sig = transport.fetch_bytes(
+        channel,
+        &format!("{}.sig", channel.manifest_url),
+        SIG_LIMIT,
+        cancel,
+    )?;
+    if raw.len() as u64 > MANIFEST_LIMIT || sig.len() as u64 > SIG_LIMIT {
+        return Err(invalid("Release metadata exceeded its size limit"));
+    }
+    Ok(SignedManifest {
+        manifest: String::from_utf8(raw).map_err(|_| invalid("Release manifest is not UTF-8"))?,
+        signature: hex(&signature_bytes(&sig)?),
+    })
+}
+
+fn update_dir(root: &Path) -> io::Result<PathBuf> {
+    let dir = paths::data_dir(&paths::normalize_root(root)?).join("update");
+    paths::check_directory(&dir)?;
+    Ok(dir)
+}
+
+fn stage_release_committed(
+    root: &Path,
+    channel: &Channel,
+    release: &Release,
+    origin: StageOrigin,
+    transport: &dyn UpdateTransport,
+    state: &Arc<Mutex<UpdateState>>,
+    my_job_id: u64,
+    cancel: &AtomicBool,
+) -> io::Result<Option<Vec<String>>> {
+    let Some(package) = release.package.as_ref() else {
+        return Err(invalid(NO_PLATFORM_PACKAGE));
+    };
+    if journal_exists(root) {
+        return Err(invalid(
+            "Pending update journal requires recovery before downloading updates",
+        ));
+    }
+    let parent = update_dir(root)?;
+    paths::ensure_directory(&parent)?;
+    let temp = tempfile::tempdir_in(&parent)?;
+    let zip = temp.path().join("package.zip");
+    if transport.download_to_file(channel, &package.url, &zip, package.size, cancel)?
+        != package.size
+    {
+        return Err(invalid("Update download size does not match its manifest"));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(None);
+    }
+    let files = verify_zip(&zip, package)?;
+    let record = StagedRecord {
+        signed: release.signed.clone(),
+        origin,
+        files: files.clone(),
+    };
+    let record_bytes = serde_json::to_vec(&record)?;
+    if record_bytes.len() as u64 > STAGED_LIMIT {
+        return Err(invalid("Staged update metadata exceeds size limit"));
+    }
+    let mut metadata = File::create_new(temp.path().join("staged.json"))?;
+    metadata.write_all(&record_bytes)?;
+    metadata.sync_all()?;
+    drop(metadata);
+
+    // Hold UpdateState mutex across the job_id check and atomic rename so a cancelled older
+    // worker can NEVER delete or overwrite a newer job's staged directory (⑦).
+    let mut guard = state.lock().unwrap();
+    if guard.job_id != my_job_id
+        || cancel.load(Ordering::Relaxed)
+        || (origin == StageOrigin::Auto && guard.mode != 2)
+    {
+        return Ok(None);
+    }
+    if guard.recovery_blocked || journal_exists(root) {
+        guard.recovery_blocked = true;
+        guard.active_origin = None;
+        guard.phase = State::Error;
+        guard.detail = "Pending update journal requires recovery before staging updates.".into();
+        return Ok(None);
+    }
+    let staged = parent.join("staged");
+    if staged.symlink_metadata().is_ok() {
+        if read_staged(root, channel, now_unix(), true).is_err() {
+            paths::check_directory(&staged)?;
+            fs::remove_dir_all(&staged)?;
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "An update is already staged",
+            ));
+        }
+    }
+    fs::rename(temp.path(), &staged)?;
+    guard.active_origin = None;
+    guard.phase = State::Staged;
+    guard.staged_origin = Some(origin);
+    guard.staged_files = files.clone();
+    Ok(Some(files))
+}
+
+fn read_staged(
+    root: &Path,
+    channel: &Channel,
+    now: i64,
+    verify_archive: bool,
+) -> io::Result<Option<(Release, StageOrigin, Vec<String>)>> {
+    let staged = update_dir(root)?.join("staged");
+    paths::check_directory(&staged)?;
+    let bytes = match read_limited(&staged.join("staged.json"), STAGED_LIMIT) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound && !staged.exists() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let record: StagedRecord = serde_json::from_slice(&bytes)?;
+    if record.files.is_empty() || record.files.len() > MAX_PACKAGE_FILES {
+        return Err(invalid("Staged update file list is invalid"));
+    }
+    for rel in &record.files {
+        validate_relative_file_path(rel)?;
+    }
+    let release = validate_release(channel, record.signed, CURRENT, TARGET, now)?
+        .ok_or_else(|| invalid("Staged release is not newer"))?;
+    let package = release
+        .package
+        .as_ref()
+        .ok_or_else(|| invalid(NO_PLATFORM_PACKAGE))?;
+    let zip = staged.join("package.zip");
+    paths::check_entry(&zip)?;
+    let meta = fs::metadata(&zip)?;
+    if !meta.is_file() || meta.len() != package.size {
+        return Err(invalid("Staged update archive size changed or is missing"));
+    }
+    if verify_archive {
+        // ⑩: On startup, verify full SHA-256 and ZIP structure so corrupt ZIPs are quarantined immediately.
+        let actual_files = verify_zip(&zip, package)?;
+        if actual_files != record.files {
+            return Err(invalid("Staged ZIP entries do not match staged metadata"));
+        }
+    }
+    Ok(Some((release, record.origin, record.files)))
+}
+
+fn validate_relative_file_path(rel: &str) -> io::Result<()> {
+    if rel.is_empty() || rel.starts_with('/') || rel.ends_with('/') || rel.contains('\\') {
+        return Err(zip_error());
+    }
+    for part in rel.split('/') {
+        if !safe_component(part) || protected(part) {
+            return Err(zip_error());
+        }
+    }
+    Ok(())
+}
+
+fn verify_zip(path: &Path, package: &PackageEntry) -> io::Result<Vec<String>> {
+    paths::check_entry(path)?;
+    let mut file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() != package.size || metadata.len() > PACKAGE_LIMIT {
+        return Err(invalid("Update package size does not match its manifest"));
+    }
+    let mut digest = Sha256::new();
+    let size = io::copy(&mut (&mut file).take(package.size + 1), &mut digest)?;
+    if size != package.size
+        || decode_hex::<32>(package.sha256.as_bytes()) != Some(digest.finalize().into())
+    {
+        return Err(invalid("Update package SHA-256 verification failed"));
+    }
+    validate_zip(&mut file, size, &package.os)
+}
+
+fn safe_component(name: &str) -> bool {
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    !name.is_empty()
+        && name.len() <= 255
+        && !name.ends_with(['.', ' '])
+        && name.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+        && !name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|', '~'])
+        && !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        && !["COM", "LPT"].iter().any(|p| {
+            stem.strip_prefix(p)
+                .is_some_and(|s| s.len() == 1 && s.as_bytes()[0].is_ascii_digit())
+        })
+}
+
+fn protected(name: &str) -> bool {
+    name.eq_ignore_ascii_case("userdata") || name.to_ascii_lowercase().starts_with(".update-")
+}
+
+fn zip_error() -> io::Error {
+    invalid("Unsafe or malformed Portable ZIP")
+}
+
+fn zi16(bytes: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes(bytes[i..i + 2].try_into().unwrap())
+}
+
+fn zi32(bytes: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap())
+}
+
+fn zip_read(file: &mut File, offset: u64, bytes: &mut [u8], limit: u64) -> io::Result<()> {
+    if offset > limit || bytes.len() as u64 > limit - offset {
+        return Err(zip_error());
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    file.read_exact(bytes)
+}
+
+fn zip_extra(mut extra: &[u8]) -> io::Result<()> {
+    while !extra.is_empty() {
+        if extra.len() < 4 {
+            return Err(zip_error());
+        }
+        if !matches!(zi16(extra, 0), 0x000a | 0x5455) {
+            return Err(zip_error());
+        }
+        extra = extra
+            .get(4 + usize::from(zi16(extra, 2))..)
+            .ok_or_else(zip_error)?;
+    }
+    Ok(())
+}
+
+fn zip_local(
+    file: &mut File,
+    offset: u64,
+    central: &[u8; 46],
+    name: &[u8],
+    limit: u64,
+) -> io::Result<u64> {
+    let mut header = [0; 30];
+    zip_read(file, offset, &mut header, limit)?;
+    let extra_len = usize::from(zi16(&header, 28));
+    if zi32(&header, 0) != 0x04034b50
+        || header[6..10] != central[8..12]
+        || header[14..26] != central[16..28]
+        || usize::from(zi16(&header, 26)) != name.len()
+    {
+        return Err(zip_error());
+    }
+    let mut variable = vec![0; name.len() + extra_len];
+    zip_read(file, offset + 30, &mut variable, limit)?;
+    if &variable[..name.len()] != name {
+        return Err(zip_error());
+    }
+    zip_extra(&variable[name.len()..])?;
+    let end = offset
+        .checked_add(30)
+        .and_then(|v| v.checked_add(variable.len() as u64))
+        .and_then(|v| v.checked_add(u64::from(zi32(central, 20))))
+        .ok_or_else(zip_error)?;
+    if end > limit {
+        return Err(zip_error());
+    }
+    Ok(end)
+}
+
+fn validate_zip(file: &mut File, size: u64, os: &str) -> io::Result<Vec<String>> {
+    if size < 22 || size > u64::from(u32::MAX) {
+        return Err(zip_error());
+    }
+    let tail_size = size.min(65_557) as usize;
+    let tail_start = size - tail_size as u64;
+    let mut tail = vec![0; tail_size];
+    zip_read(file, tail_start, &mut tail, size)?;
+    let index = (0..=tail_size - 22)
+        .rev()
+        .find(|&i| {
+            zi32(&tail, i) == 0x06054b50 && i + 22 + usize::from(zi16(&tail, i + 20)) == tail_size
+        })
+        .ok_or_else(zip_error)?;
+    let eocd = &tail[index..];
+    let count = zi16(eocd, 10);
+    let start = u64::from(zi32(eocd, 16));
+    let limit = tail_start + index as u64;
+    if zi32(eocd, 4) != 0
+        || count == 0
+        || count == u16::MAX
+        || zi16(eocd, 8) != count
+        || start + u64::from(zi32(eocd, 12)) != limit
+    {
+        return Err(zip_error());
+    }
+    let mut pos = start;
+    let mut expanded = 0;
+    let mut entry_paths = HashMap::new();
+    let mut extents = Vec::with_capacity(usize::from(count));
+    let mut executable = false;
+    let exe = if os == "windows" {
+        "rusty-plumber.exe"
+    } else {
+        "rusty-plumber"
+    };
+    for _ in 0..count {
+        let mut header = [0; 46];
+        zip_read(file, pos, &mut header, limit)?;
+        let flags = zi16(&header, 8);
+        let method = zi16(&header, 10);
+        let compressed = zi32(&header, 20);
+        let uncompressed = zi32(&header, 24);
+        let attrs = zi32(&header, 38);
+        let kind = (attrs >> 16) & 0o170000;
+        if zi32(&header, 0) != 0x02014b50
+            || zi16(&header, 34) != 0
+            || flags & !0x080e != 0
+            || !matches!(method, 0 | 8)
+            || (method == 0 && compressed != uncompressed)
+            || attrs & 0x400 != 0
+            || !matches!(kind, 0 | 0o100000 | 0o040000)
+        {
+            return Err(zip_error());
+        }
+        let name_len = usize::from(zi16(&header, 28));
+        let extra_len = usize::from(zi16(&header, 30));
+        if name_len == 0 || name_len > 1024 {
+            return Err(zip_error());
+        }
+        let mut variable = vec![0; name_len + extra_len];
+        zip_read(file, pos + 46, &mut variable, limit)?;
+        pos += 46 + variable.len() as u64 + u64::from(zi16(&header, 32));
+        zip_extra(&variable[name_len..])?;
+        let raw_name = &variable[..name_len];
+        let name = std::str::from_utf8(raw_name).map_err(|_| zip_error())?;
+        let dir = name.ends_with('/');
+        if (dir && (uncompressed != 0 || kind == 0o100000))
+            || (!dir && (kind == 0o040000 || attrs & 0x10 != 0))
+        {
+            return Err(zip_error());
+        }
+        let path = name.strip_suffix('/').unwrap_or(name);
+        for (end, part) in path.split('/').scan(0, |end, part| {
+            *end += part.len() + 1;
+            Some((*end - 1, part))
+        }) {
+            if !safe_component(part) || protected(part) {
+                return Err(zip_error());
+            }
+            let prefix = &path[..end];
+            let explicit = end == path.len();
+            let directory = dir || !explicit;
+            let entry = entry_paths
+                .entry(prefix.to_ascii_lowercase())
+                .or_insert_with(|| (prefix.to_owned(), directory, false));
+            if entry.0 != prefix || entry.1 != directory || (explicit && entry.2) {
+                return Err(zip_error());
+            }
+            entry.2 |= explicit;
+            if entry_paths.len() > 65_535 {
+                return Err(zip_error());
+            }
+        }
+        executable |= !dir && uncompressed > 0 && name == exe;
+        expanded += u64::from(uncompressed);
+        if expanded > EXPANDED_LIMIT {
+            return Err(zip_error());
+        }
+        let local = u64::from(zi32(&header, 42));
+        extents.push((local, zip_local(file, local, &header, raw_name, start)?));
+    }
+    extents.sort_unstable();
+    let mut end = 0;
+    for (a, b) in extents {
+        if a != end {
+            return Err(zip_error());
+        }
+        end = b;
+    }
+    if !executable || pos != limit || end != start {
+        return Err(zip_error());
+    }
+    let mut files: Vec<String> = entry_paths
+        .into_values()
+        .filter(|(_, is_dir, _)| !*is_dir)
+        .map(|(p, _, _)| p)
+        .collect();
+    if files.len() > MAX_PACKAGE_FILES {
+        return Err(zip_error());
+    }
+    files.sort();
+    Ok(files)
+}
+
+fn component_eq(
+    a: std::path::Component<'_>,
+    b: std::path::Component<'_>,
+    ignore_ascii_case: bool,
+) -> bool {
+    if !ignore_ascii_case {
+        return a == b;
+    }
+    use std::path::Component;
+    match (a, b) {
+        (Component::Prefix(pa), Component::Prefix(pb)) => pa
+            .as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&pb.as_os_str().to_string_lossy()),
+        (Component::RootDir, Component::RootDir)
+        | (Component::CurDir, Component::CurDir)
+        | (Component::ParentDir, Component::ParentDir) => true,
+        (Component::Normal(na), Component::Normal(nb)) => na
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&nb.to_string_lossy()),
+        _ => false,
+    }
+}
+
+fn strip_prefix_components(path: &Path, base: &Path, ignore_ascii_case: bool) -> Option<PathBuf> {
+    let mut path_iter = path.components();
+    for base_comp in base.components() {
+        let path_comp = path_iter.next()?;
+        if !component_eq(path_comp, base_comp, ignore_ascii_case) {
+            return None;
+        }
+    }
+    Some(path_iter.collect())
+}
+
+#[cfg(any(windows, test))]
+fn path_components_eq(a: &Path, b: &Path) -> bool {
+    strip_prefix_components(a, b, cfg!(windows)).is_some_and(|rest| rest.as_os_str().is_empty())
+}
+
+#[cfg(any(windows, test))]
+fn is_standard_portable_userdata(app_canon: &Path, root: &Path) -> io::Result<bool> {
+    let norm = paths::normalize_root(root)?;
+    let Some(parent) = norm.parent() else {
+        return Ok(false);
+    };
+    let Some(name) = norm.file_name() else {
+        return Ok(false);
+    };
+    let name_matches = if cfg!(windows) {
+        name.to_string_lossy().eq_ignore_ascii_case("userdata")
+    } else {
+        name == "userdata"
+    };
+    if !name_matches {
+        return Ok(false);
+    }
+    let Ok(parent_canon) = fs::canonicalize(parent) else {
+        return Ok(false);
+    };
+    Ok(path_components_eq(&parent_canon, app_canon))
+}
+
+fn check_no_log_dir_collision(app_dir: &Path, log_dir: &str, files: &[String]) -> io::Result<()> {
+    let trimmed = log_dir.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let log_path = match fs::canonicalize(Path::new(trimmed)) {
+        Ok(p) => p,
+        Err(_) => std::path::absolute(Path::new(trimmed))?,
+    };
+    let app_canon = fs::canonicalize(app_dir)?;
+    // Component-based prefix check (UTF-8 safe and case-insensitive on Windows — M1).
+    let Some(rel_log) = strip_prefix_components(&log_path, &app_canon, cfg!(windows)) else {
+        return Ok(());
+    };
+    for f in files {
+        let f_path = Path::new(f);
+        if rel_log.as_os_str().is_empty()
+            || strip_prefix_components(f_path, &rel_log, cfg!(windows)).is_some()
+            || strip_prefix_components(&rel_log, f_path, cfg!(windows)).is_some()
+        {
+            return Err(invalid(
+                "Update file collides with user-configured log folder",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn resolve_app_dir_for_journal(root: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        check_install_target(root)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        let exe = std::env::current_exe()?;
+        let app = exe
+            .parent()
+            .ok_or_else(|| invalid("Missing application directory"))?;
+        paths::check_directory(app)?;
+        fs::canonicalize(app)
+    }
+}
+
+fn detect_can_self_install(root: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        check_install_target(root).is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = root;
+        false
+    }
+}
+
+fn check_existing_directory(dir: &Path) -> io::Result<()> {
+    paths::check_directory(dir)?;
+    let meta = fs::symlink_metadata(dir)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(invalid("Expected existing non-symlink directory"));
+    }
+    Ok(())
+}
+
+fn check_ancestors_under(base: &Path, rel: &str) -> io::Result<()> {
+    validate_relative_file_path(rel)?;
+    let mut cur = base.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for part in &parts[..parts.len().saturating_sub(1)] {
+        cur.push(part);
+        paths::check_entry(&cur)?;
+        match fs::symlink_metadata(&cur) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return Err(invalid("Expected directory in update ancestor path")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn validate_journal(journal: &UpdateJournal) -> io::Result<()> {
+    if !valid_work_dir_name(&journal.work_name) {
+        return Err(invalid("Invalid update journal work directory name"));
+    }
+    if parse_semver(&journal.version).is_none() || parse_semver(&journal.previous_version).is_none()
+    {
+        return Err(invalid("Invalid version in update journal"));
+    }
+    if !matches!(
+        journal.phase.as_str(),
+        "replacing" | "verifying" | "rollback_required" | "pending_boot"
+    ) {
+        return Err(invalid("Invalid phase in update journal"));
+    }
+    let total_files = journal
+        .replaced_files
+        .len()
+        .saturating_add(journal.added_file_hashes.len());
+    if total_files == 0 || total_files > MAX_PACKAGE_FILES {
+        return Err(invalid("Invalid file entry count in update journal"));
+    }
+    let mut seen = HashSet::with_capacity(journal.replaced_files.len());
+    for rel in &journal.replaced_files {
+        validate_relative_file_path(rel)?;
+        if !seen.insert(rel.to_ascii_lowercase()) {
+            return Err(invalid("Duplicate file entry in update journal"));
+        }
+    }
+    if journal.replaced_file_hashes.len() != journal.replaced_files.len() {
+        return Err(invalid(
+            "Missing or mismatched original SHA-256 hashes for replaced files in update journal",
+        ));
+    }
+    let mut hash_seen = HashSet::with_capacity(journal.replaced_file_hashes.len());
+    for (rel, hash) in &journal.replaced_file_hashes {
+        validate_relative_file_path(rel)?;
+        if decode_hex::<32>(hash.as_bytes()).is_none() {
+            return Err(invalid("Invalid original SHA-256 hash in update journal"));
+        }
+        if !hash_seen.insert(rel.to_ascii_lowercase()) || !seen.contains(&rel.to_ascii_lowercase())
+        {
+            return Err(invalid(
+                "Orphan or duplicate original SHA-256 entry in update journal",
+            ));
+        }
+    }
+    for rel in &journal.replaced_files {
+        if !journal.replaced_file_hashes.contains_key(rel) {
+            return Err(invalid(
+                "Missing original SHA-256 hash for replaced file in update journal",
+            ));
+        }
+    }
+    for (rel, hash) in &journal.added_file_hashes {
+        validate_relative_file_path(rel)?;
+        if decode_hex::<32>(hash.as_bytes()).is_none() {
+            return Err(invalid("Invalid SHA-256 hash in update journal"));
+        }
+        if !seen.insert(rel.to_ascii_lowercase()) {
+            return Err(invalid("Conflicting file entry in update journal"));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a journal and verify `work`, `transaction.json` ownership marker, and `backup` exist under `app_dir` (①, H1).
+fn resolve_journal_work_paths(
+    app_dir: &Path,
+    journal: &UpdateJournal,
+) -> io::Result<(PathBuf, PathBuf, PathBuf)> {
+    validate_journal(journal)?;
+    check_existing_directory(app_dir)?;
+    let app = fs::canonicalize(app_dir)?;
+    let work = app.join(&journal.work_name);
+    check_existing_directory(&work)?;
+    if work.parent() != Some(app.as_path()) {
+        return Err(invalid(
+            "Update work directory escaped application directory",
+        ));
+    }
+    let marker_bytes = read_limited(&work.join("transaction.json"), 4096)?;
+    let marker: WorkMarker = serde_json::from_slice(&marker_bytes)?;
+    if marker.work_name != journal.work_name
+        || marker.version != journal.version
+        || marker.previous_version != journal.previous_version
+    {
+        return Err(invalid("Update work directory ownership marker mismatch"));
+    }
+    let backup = work.join("backup");
+    check_existing_directory(&backup)?;
+    if backup.parent() != Some(work.as_path()) {
+        return Err(invalid("Update backup directory escaped work directory"));
+    }
+    Ok((app, work, backup))
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum JournalStartup {
+    None,
+    PendingBoot,
+    Recovered(String),
+    Blocked(String),
+}
+
+fn journal_exists(root: &Path) -> bool {
+    match update_dir(root) {
+        Ok(dir) => match dir.join("journal.json").symlink_metadata() {
+            Ok(_) => true,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            Err(_) => true,
+        },
+        Err(_) => true,
+    }
+}
+
+/// Inspect journal at startup: acquire `.update-lock` BEFORE deciding whether to recover or hold
+/// `pending_boot`, and never record `failed-version.json` on lock contention (High 1, ②, M1, M2).
+fn inspect_journal_on_startup(
+    root: &Path,
+    app_dir_override: Option<&Path>,
+    current_version: &str,
+) -> JournalStartup {
+    let dir = match update_dir(root) {
+        Ok(d) => d,
+        Err(e) => {
+            return JournalStartup::Blocked(format!("Update metadata directory check failed: {e}"));
+        }
+    };
+    let journal_path = dir.join("journal.json");
+    match journal_path.symlink_metadata() {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return JournalStartup::None,
+        Err(e) => {
+            return JournalStartup::Blocked(format!("Could not inspect update journal: {e}"));
+        }
+    }
+    let app_dir = match app_dir_override {
+        Some(p) => p.to_path_buf(),
+        None => match resolve_app_dir_for_journal(root) {
+            Ok(p) => p,
+            Err(e) => {
+                let msg =
+                    format!("Could not resolve application directory for update recovery: {e}");
+                write_last_error(&dir, &msg);
+                return JournalStartup::Blocked(msg);
+            }
+        },
+    };
+    // Acquire lock BEFORE reading journal or deciding recovery; on contention, block without
+    // writing failed-version.json or clobbering last-error.txt (High 1).
+    let _lock = match acquire_app_update_lock(&app_dir) {
+        Ok(lock) => lock,
+        Err(e) => {
+            return JournalStartup::Blocked(format!(
+                "Another update operation is in progress ({e}); updates are paused until it finishes."
+            ));
+        }
+    };
+    let dir = match update_dir(root) {
+        Ok(d) => d,
+        Err(e) => {
+            return JournalStartup::Blocked(format!("Update metadata directory check failed: {e}"));
+        }
+    };
+    let journal_path = dir.join("journal.json");
+    let bytes = match read_limited(&journal_path, JOURNAL_LIMIT) {
+        Ok(b) => b,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return JournalStartup::None,
+        Err(e) => {
+            let msg = format!("Could not read update journal: {e}");
+            write_last_error(&dir, &msg);
+            return JournalStartup::Blocked(msg);
+        }
+    };
+    let journal: UpdateJournal = match serde_json::from_slice(&bytes) {
+        Ok(j) => j,
+        Err(e) => {
+            let msg = format!("Corrupt update journal: {e}");
+            write_last_error(&dir, &msg);
+            return JournalStartup::Blocked(msg);
+        }
+    };
+    if let Err(e) = validate_journal(&journal) {
+        let msg = format!("Invalid update journal: {e} (journal preserved for manual inspection)");
+        write_last_error(&dir, &msg);
+        return JournalStartup::Blocked(msg);
+    }
+    // Re-evaluate pending_boot vs recovery strictly INSIDE the lock so a concurrent helper
+    // completing `verifying` -> `pending_boot` is never rolled back (High 1).
+    if journal.phase == "pending_boot"
+        && journal.version == current_version
+        && read_failed_version(&dir).is_none_or(|f| f.version != current_version)
+    {
+        return JournalStartup::PendingBoot;
+    }
+    let recovered_msg = format!(
+        "Recovered previous version after interrupted or failed update to v{}. Auto-reinstall of v{} is blocked.",
+        journal.version, journal.version
+    );
+    match recover_from_journal_locked(&app_dir, &dir, &journal, &recovered_msg) {
+        Ok(()) => {
+            write_last_error(&dir, &recovered_msg);
+            JournalStartup::Recovered(recovered_msg)
+        }
+        Err(e) => {
+            let msg = format!(
+                "Update recovery for v{} was incomplete: {e} (journal preserved for manual recovery)",
+                journal.version
+            );
+            let _ = write_failed_version(&dir, &journal.version, &msg);
+            write_last_error(&dir, &msg);
+            JournalStartup::Blocked(msg)
+        }
+    }
+}
+
+fn confirm_journal_boot(
+    root: &Path,
+    app_dir_override: Option<&Path>,
+    current_version: &str,
+) -> io::Result<bool> {
+    let dir = update_dir(root)?;
+    let journal_path = dir.join("journal.json");
+    match journal_path.symlink_metadata() {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let app_dir = match app_dir_override {
+        Some(p) => p.to_path_buf(),
+        None => resolve_app_dir_for_journal(root)?,
+    };
+    let _lock = acquire_app_update_lock(&app_dir)?;
+    let dir = update_dir(root)?;
+    let journal_path = dir.join("journal.json");
+    match journal_path.symlink_metadata() {
+        Ok(_) => paths::check_entry(&journal_path)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let bytes = read_limited(&journal_path, JOURNAL_LIMIT)?;
+    let journal: UpdateJournal = serde_json::from_slice(&bytes)?;
+    validate_journal(&journal)?;
+    if journal.phase != "pending_boot"
+        || journal.version != current_version
+        || read_failed_version(&dir).is_some_and(|f| f.version == current_version)
+    {
+        return Ok(false);
+    }
+    let (_, work, backup) = resolve_journal_work_paths(&app_dir, &journal)?;
+    // Remove journal BEFORE removing backup/work so a journal deletion failure never orphans a live journal (M2).
+    paths::check_directory(&dir)?;
+    paths::check_entry(&journal_path)?;
+    fs::remove_file(&journal_path)?;
+    let recover_ps = dir.join("recover-update.ps1");
+    if recover_ps.symlink_metadata().is_ok() {
+        paths::check_entry(&recover_ps)?;
+        let _ = fs::remove_file(&recover_ps);
+    }
+    let last_err = dir.join("last-error.txt");
+    if last_err.symlink_metadata().is_ok() {
+        paths::check_entry(&last_err)?;
+        let _ = fs::remove_file(&last_err);
+    }
+    fs::remove_dir_all(&backup)?;
+    fs::remove_dir_all(&work)?;
+    clear_failed_version_if_matches(&dir, current_version);
+    Ok(true)
+}
+
+fn recover_from_journal(
+    app_dir: &Path,
+    data_update_dir: &Path,
+    journal: &UpdateJournal,
+    failed_reason: &str,
+) -> io::Result<()> {
+    paths::check_directory(data_update_dir)?;
+    let _lock = acquire_app_update_lock(app_dir)?;
+    recover_from_journal_locked(app_dir, data_update_dir, journal, failed_reason)
+}
+
+fn recover_from_journal_locked(
+    app_dir: &Path,
+    data_update_dir: &Path,
+    expected_journal: &UpdateJournal,
+    failed_reason: &str,
+) -> io::Result<()> {
+    paths::check_directory(data_update_dir)?;
+    let journal_path = data_update_dir.join("journal.json");
+    let bytes = read_limited(&journal_path, JOURNAL_LIMIT)?;
+    let journal: UpdateJournal = serde_json::from_slice(&bytes)?;
+    validate_journal(&journal)?;
+    if journal.work_name != expected_journal.work_name
+        || journal.version != expected_journal.version
+        || journal.previous_version != expected_journal.previous_version
+        || (expected_journal.phase != "pending_boot" && journal.phase == "pending_boot")
+    {
+        return Err(invalid(
+            "Update journal changed before recovery lock was acquired",
+        ));
+    }
+    let (app, work, backup) = resolve_journal_work_paths(app_dir, &journal)?;
+    // Persist rollback_required BEFORE touching any app/backup file so an interrupted recovery
+    // can never be mistaken for pending_boot on next GUI launch (High 2).
+    if journal.phase != "rollback_required" {
+        paths::check_directory(data_update_dir)?;
+        let mut persisted = journal.clone();
+        persisted.phase = "rollback_required".into();
+        write_journal_atomic(&journal_path, &persisted)?;
+    }
+
+    let mut first_err: Option<io::Error> = None;
+    for (rel, expected_hash) in &journal.added_file_hashes {
+        let step = (|| {
+            check_ancestors_under(&app, rel)?;
+            let dst = app.join(rel);
+            match dst.symlink_metadata() {
+                Ok(_) => {
+                    paths::check_entry(&dst)?;
+                    let actual = sha256_file(&dst)?;
+                    if actual.eq_ignore_ascii_case(expected_hash) {
+                        fs::remove_file(&dst)?;
+                    }
+                    Ok(())
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e),
+            }
+        })();
+        if let Err(e) = step {
+            first_err.get_or_insert(e);
+        }
+    }
+    for rel in &journal.replaced_files {
+        let step = (|| {
+            check_ancestors_under(&backup, rel)?;
+            check_ancestors_under(&app, rel)?;
+            let Some(orig_hash) = journal.replaced_file_hashes.get(rel) else {
+                return Err(invalid(
+                    "Missing original SHA-256 hash for replaced file during recovery",
+                ));
+            };
+            let src = backup.join(rel);
+            let dst = app.join(rel);
+            match src.symlink_metadata() {
+                Ok(src_meta) => {
+                    paths::check_entry(&src)?;
+                    if !src_meta.is_file() {
+                        return Err(invalid("Backup file entry is not a regular file"));
+                    }
+                    let actual_bak = sha256_file(&src)?;
+                    if !actual_bak.eq_ignore_ascii_case(orig_hash) {
+                        return Err(invalid("Backup file SHA-256 does not match original hash"));
+                    }
+                    if let Some(parent) = dst.parent() {
+                        paths::ensure_directory(parent)?;
+                    }
+                    check_ancestors_under(&app, rel)?;
+                    match dst.symlink_metadata() {
+                        Ok(_) => {
+                            paths::check_entry(&dst)?;
+                            fs::remove_file(&dst)?;
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                    }
+                    fs::rename(&src, &dst)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => match dst.symlink_metadata() {
+                    Ok(meta) => {
+                        paths::check_entry(&dst)?;
+                        if !meta.is_file() {
+                            return Err(invalid("Replaced file target is not a regular file"));
+                        }
+                        let actual = sha256_file(&dst)?;
+                        if !actual.eq_ignore_ascii_case(orig_hash) {
+                            return Err(invalid(
+                                "Backup file is missing and target does not match original SHA-256",
+                            ));
+                        }
+                        Ok(())
+                    }
+                    Err(dst_err) if dst_err.kind() == io::ErrorKind::NotFound => Err(invalid(
+                        "Both backup and target file are missing during recovery",
+                    )),
+                    Err(dst_err) => Err(dst_err),
+                },
+                Err(e) => Err(e),
+            }
+        })();
+        if let Err(e) = step {
+            first_err.get_or_insert(e);
+        }
+    }
+    // Only remove journal & work dir if rollback, failed-version persistence, and journal removal all succeed (H1, M2).
+    if let Some(e) = first_err {
+        return Err(e);
+    }
+    paths::check_directory(data_update_dir)?;
+    write_failed_version(data_update_dir, &journal.version, failed_reason)?;
+    match journal_path.symlink_metadata() {
+        Ok(_) => {
+            paths::check_entry(&journal_path)?;
+            fs::remove_file(&journal_path)?;
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    let staged = data_update_dir.join("staged");
+    if staged.symlink_metadata().is_ok() && paths::check_directory(&staged).is_ok() {
+        let _ = fs::remove_dir_all(&staged);
+    }
+    let recover_ps = data_update_dir.join("recover-update.ps1");
+    if recover_ps.symlink_metadata().is_ok() && paths::check_entry(&recover_ps).is_ok() {
+        let _ = fs::remove_file(&recover_ps);
+    }
+    if work.symlink_metadata().is_ok() && paths::check_directory(&work).is_ok() {
+        let _ = fs::remove_dir_all(&work);
+    }
+    Ok(())
+}
+
+pub(crate) fn recover_update_cli(root: &Path) -> io::Result<i32> {
+    let dir = update_dir(root)?;
+    let journal_path = dir.join("journal.json");
+    match journal_path.symlink_metadata() {
+        Ok(_) => paths::check_entry(&journal_path)?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            eprintln!("Rusty Plumber: no pending update journal to recover.");
+            return Ok(0);
+        }
+        Err(e) => return Err(e),
+    }
+    let bytes = read_limited(&journal_path, JOURNAL_LIMIT)?;
+    let journal: UpdateJournal = serde_json::from_slice(&bytes)?;
+    let app_dir = resolve_app_dir_for_journal(root)?;
+    resolve_journal_work_paths(&app_dir, &journal)?;
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // On Windows, a running rusty-plumber.exe cannot safely delete/replace itself or its loaded DLLs.
+        // Stream the built-in verified recovery script directly via stdin (no unverified on-disk .ps1 execution).
+        let mut child = Command::new(system32()?.join("WindowsPowerShell/v1.0/powershell.exe"))
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))",
+            ])
+            .creation_flags(0x00000008 | 0x00000200)
+            .current_dir(&app_dir)
+            .env("RP_UPDATE_DATA", &dir)
+            .env("RP_UPDATE_WAIT_PID", std::process::id().to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        if let Err(error) = child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(WINDOWS_RECOVERY_SCRIPT.as_bytes())
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        eprintln!(
+            "Rusty Plumber: delegated update recovery for v{} to built-in recovery helper.",
+            journal.version
+        );
+        return Ok(0);
+    }
+
+    #[cfg(not(windows))]
+    {
+        let msg = format!(
+            "Manually recovered previous version after update v{} journal.",
+            journal.version
+        );
+        recover_from_journal(&app_dir, &dir, &journal, &msg)?;
+        write_last_error(&dir, &msg);
+        eprintln!("Rusty Plumber: {msg}");
+        Ok(0)
+    }
+}
+
+struct UpdateState {
+    mode: u8,
+    last_check: i64,
+    last_attempt: i64,
+    complete: bool,
+    settings_readonly: bool,
+    recovery_blocked: bool,
+    log_dir: String,
+    phase: State,
+    release: Option<Release>,
+    active_origin: Option<StageOrigin>,
+    staged_origin: Option<StageOrigin>,
+    staged_files: Vec<String>,
+    job_id: u64,
+    cancel_flag: Arc<AtomicBool>,
+    detail: String,
+}
+
+pub struct UpdateHub {
+    root: PathBuf,
+    app_dir_override: Option<PathBuf>,
+    channel: Option<Channel>,
+    can_self_install: bool,
+    transport: Arc<dyn UpdateTransport>,
+    state: Arc<Mutex<UpdateState>>,
+    exit_apply_attempted: AtomicBool,
+}
+
+impl Drop for UpdateHub {
+    fn drop(&mut self) {
+        if let Ok(st) = self.state.lock() {
+            st.cancel_flag.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+pub fn new_update_hub(root: String) -> Box<UpdateHub> {
+    let root_path = PathBuf::from(root);
+    let can_install = detect_can_self_install(&root_path);
+    Box::new(UpdateHub::new_with_install(
+        root_path,
+        Channel::from_env(
+            option_env!("RP_UPDATE_MANIFEST_URL"),
+            option_env!("RP_UPDATE_PUBKEY_HEX"),
+            option_env!("RP_UPDATE_CHANNEL"),
+        ),
+        can_install,
+        Arc::new(CurlTransport),
+    ))
+}
+
+/// Self-test update hub: isolated from build-time channel config and network (H1).
+pub fn new_test_update_hub(root: String) -> Box<UpdateHub> {
+    Box::new(UpdateHub::new_with_install(
+        PathBuf::from(root),
+        None,
+        false,
+        Arc::new(NoopTransport),
+    ))
+}
+
+impl UpdateHub {
+    fn new_with_install(
+        root: PathBuf,
+        channel: Option<Channel>,
+        can_self_install: bool,
+        transport: Arc<dyn UpdateTransport>,
+    ) -> Self {
+        Self::new_with_app_dir(root, None, channel, can_self_install, transport)
+    }
+
+    fn new_with_app_dir(
+        root: PathBuf,
+        app_dir_override: Option<PathBuf>,
+        channel: Option<Channel>,
+        can_self_install: bool,
+        transport: Arc<dyn UpdateTransport>,
+    ) -> Self {
+        let mut state = UpdateState {
+            mode: 1,
+            last_check: 0,
+            last_attempt: 0,
+            complete: false,
+            settings_readonly: false,
+            recovery_blocked: false,
+            log_dir: String::new(),
+            phase: State::Idle,
+            release: None,
+            active_origin: None,
+            staged_origin: None,
+            staged_files: Vec::new(),
+            job_id: 0,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
+            detail: String::new(),
+        };
+        if let Some(channel) = &channel {
+            // ① / M2: Only reconcile update journal on configured builds (never unconfigured dev builds).
+            match inspect_journal_on_startup(&root, app_dir_override.as_deref(), CURRENT) {
+                JournalStartup::None => {}
+                JournalStartup::PendingBoot => {
+                    state.recovery_blocked = true;
+                }
+                JournalStartup::Recovered(recovery_msg) => {
+                    state.phase = State::Error;
+                    state.detail = recovery_msg;
+                }
+                JournalStartup::Blocked(recovery_msg) => {
+                    state.phase = State::Error;
+                    state.detail = recovery_msg;
+                    state.recovery_blocked = true;
+                }
+            }
+            if state.phase != State::Error {
+                match read_staged(&root, channel, now_unix(), true) {
+                    Ok(Some((release, origin, files))) => {
+                        let failed = update_dir(&root)
+                            .ok()
+                            .and_then(|d| read_failed_version(&d))
+                            .filter(|f| f.version == release.version);
+                        if let Some(failed_rec) = failed
+                            && origin == StageOrigin::Auto
+                        {
+                            // ④: Quarantine failed auto-staged update instead of restoring Staged.
+                            if let Ok(dir) = update_dir(&root) {
+                                let staged = dir.join("staged");
+                                if paths::check_directory(&staged).is_ok() {
+                                    let _ = fs::remove_dir_all(&staged);
+                                }
+                            }
+                            state.phase = State::Available;
+                            state.release = Some(release);
+                            state.detail = format!(
+                                "Version v{} previously failed to install ({}); automatic re-install is blocked.",
+                                failed_rec.version, failed_rec.reason
+                            );
+                        } else if can_self_install {
+                            state.phase = State::Staged;
+                            state.release = Some(release);
+                            state.staged_origin = Some(origin);
+                            state.staged_files = files;
+                        } else {
+                            if let Ok(dir) = update_dir(&root) {
+                                let staged = dir.join("staged");
+                                if paths::check_directory(&staged).is_ok() {
+                                    let _ = fs::remove_dir_all(&staged);
+                                }
+                            }
+                            state.phase = State::Available;
+                            state.release = Some(release);
+                            state.detail = UNSUPPORTED_INSTALL.into();
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => record_error(&mut state, error),
+                }
+            }
+            if state.detail.is_empty()
+                && let Ok(dir) = update_dir(&root)
+                && paths::check_directory(&dir).is_ok()
+                && let Ok(error) = read_limited(&dir.join("last-error.txt"), 4096)
+            {
+                let text = String::from_utf8_lossy(&error).trim().to_owned();
+                if !text.is_empty() {
+                    state.detail = text;
+                }
+            }
+        } else {
+            state.detail = UNCONFIGURED.into();
+        }
+        Self {
+            root,
+            app_dir_override,
+            channel,
+            can_self_install,
+            transport,
+            state: Arc::new(Mutex::new(state)),
+            exit_apply_attempted: AtomicBool::new(false),
+        }
+    }
+
+    /// Called by Qt UI AFTER settings load, account init, and main window display succeed (②, M1).
+    pub fn confirm_healthy_startup(&self) {
+        if self.channel.is_none() {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        match confirm_journal_boot(&self.root, self.app_dir_override.as_deref(), CURRENT) {
+            Ok(true) => {
+                state.recovery_blocked = false;
+                if state.phase == State::Error {
+                    state.phase = State::Idle;
+                    state.detail.clear();
+                }
+            }
+            Ok(false) => {
+                if journal_exists(&self.root) {
+                    state.recovery_blocked = true;
+                } else if state.recovery_blocked {
+                    state.recovery_blocked = false;
+                }
+            }
+            Err(error) => {
+                let msg = format!(
+                    "Could not finalize update boot confirmation ({error}); manual recovery required."
+                );
+                if error.kind() != io::ErrorKind::WouldBlock
+                    && let Ok(dir) = update_dir(&self.root)
+                {
+                    write_last_error(&dir, &msg);
+                }
+                state.recovery_blocked = true;
+                state.phase = State::Error;
+                state.detail = msg;
+            }
+        }
+    }
+
+    pub fn set_config(&self, mode: u8, last_check: i64, last_attempt: i64) {
+        if mode > 2 || last_check < 0 || last_attempt < 0 {
+            return;
+        }
+        let now = now_unix();
+        let clamp = |ts: i64| -> i64 {
+            if now > 0 && ts > now.saturating_add(FUTURE_CLOCK_SKEW_SECS) {
+                0
+            } else {
+                ts
+            }
+        };
+        let clamped_check = clamp(last_check);
+        let clamped_attempt = clamp(last_attempt);
+        let mut state = self.state.lock().unwrap();
+        let prev_mode = state.mode;
+        state.mode = mode;
+        state.last_check = if state.last_check > now.saturating_add(FUTURE_CLOCK_SKEW_SECS) {
+            clamped_check
+        } else {
+            state.last_check.max(clamped_check)
+        };
+        state.last_attempt = if state.last_attempt > now.saturating_add(FUTURE_CLOCK_SKEW_SECS) {
+            clamped_attempt
+        } else {
+            state.last_attempt.max(clamped_attempt)
+        };
+        if mode < 2 {
+            if state.phase == State::Downloading && state.active_origin == Some(StageOrigin::Auto) {
+                state.job_id = state.job_id.wrapping_add(1);
+                state.cancel_flag.store(true, Ordering::Relaxed);
+                state.active_origin = None;
+                state.phase = if state.release.is_some() {
+                    State::Available
+                } else {
+                    State::Idle
+                };
+                state.detail.clear();
+            } else if state.phase == State::Staged && state.staged_origin == Some(StageOrigin::Auto)
+            {
+                state.job_id = state.job_id.wrapping_add(1);
+                if let Ok(dir) = update_dir(&self.root) {
+                    let staged = dir.join("staged");
+                    if paths::check_directory(&staged).is_ok() {
+                        let _ = fs::remove_dir_all(&staged);
+                    }
+                }
+                state.staged_origin = None;
+                state.staged_files.clear();
+                state.phase = if state.release.is_some() {
+                    State::Available
+                } else {
+                    State::Idle
+                };
+                if prev_mode == 2 {
+                    state.detail.clear();
+                }
+            }
+        }
+    }
+
+    pub fn set_log_dir(&self, dir: String) {
+        self.state.lock().unwrap().log_dir = dir;
+    }
+
+    pub fn mark_settings_readonly(&self) {
+        self.state.lock().unwrap().settings_readonly = true;
+    }
+
+    pub fn check_updates(&self, manual: bool, complete: bool) -> bool {
+        self.check_now(manual, complete)
+    }
+
+    pub fn check_now(&self, manual: bool, complete: bool) -> bool {
+        self.check_at(manual, complete, now_unix())
+    }
+
+    fn check_at(&self, manual: bool, complete: bool, now: i64) -> bool {
+        let mut state = self.state.lock().unwrap();
+        state.complete = complete;
+        if now > 0 && state.last_check > now.saturating_add(FUTURE_CLOCK_SKEW_SECS) {
+            state.last_check = 0;
+        }
+        if now > 0 && state.last_attempt > now.saturating_add(FUTURE_CLOCK_SKEW_SECS) {
+            state.last_attempt = 0;
+        }
+        if state.recovery_blocked || journal_exists(&self.root) {
+            if journal_exists(&self.root) {
+                state.recovery_blocked = true;
+                return false;
+            }
+            if !manual {
+                return false;
+            }
+            state.recovery_blocked = false;
+        }
+        let latest_mark = state.last_check.max(state.last_attempt);
+        if state.phase.busy()
+            || state.phase == State::Staged
+            || (!manual
+                && (state.phase == State::Error
+                    || !complete
+                    || state.mode == 0
+                    || state.settings_readonly
+                    || (latest_mark > 0 && now.saturating_sub(latest_mark) < CHECK_INTERVAL)))
+        {
+            return false;
+        }
+        let Some(channel) = self.channel.clone() else {
+            state.phase = State::Idle;
+            state.detail = UNCONFIGURED.into();
+            return true;
+        };
+        if !complete {
+            return false;
+        }
+        state.job_id = state.job_id.wrapping_add(1);
+        let my_job_id = state.job_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.cancel_flag = cancel.clone();
+        state.phase = State::Checking;
+        state.detail.clear();
+        state.release = None;
+        state.active_origin = None;
+        let previous_attempt = state.last_attempt;
+        state.last_attempt = now.max(previous_attempt);
+        let can_install = self.can_self_install;
+        if !self.start_worker(
+            move |root, state, transport| {
+                let result = download_manifest(&*transport, &channel, &cancel)
+                    .and_then(|signed| validate_release(&channel, signed, CURRENT, TARGET, now));
+                let mut current = state.lock().unwrap();
+                if current.job_id != my_job_id || cancel.load(Ordering::Relaxed) {
+                    return;
+                }
+                match result {
+                    Ok(Some(release)) => {
+                        current.last_check = now.max(current.last_check);
+                        let has_package = release.package.is_some();
+                        current.release = Some(release.clone());
+                        let blocked_failed = update_dir(&root)
+                            .ok()
+                            .and_then(|d| read_failed_version(&d))
+                            .filter(|f| f.version == release.version);
+                        if !has_package {
+                            current.phase = State::Available;
+                            current.detail = NO_PLATFORM_PACKAGE.into();
+                            return;
+                        }
+                        if !can_install {
+                            current.phase = State::Available;
+                            current.detail = UNSUPPORTED_INSTALL.into();
+                            return;
+                        }
+                        if let Some(failed) = blocked_failed {
+                            current.phase = State::Available;
+                            current.detail = format!(
+                                "Version v{} previously failed to install ({}); automatic re-install is blocked.",
+                                failed.version, failed.reason
+                            );
+                            return;
+                        }
+                        if current.recovery_blocked || journal_exists(&root) {
+                            current.recovery_blocked = true;
+                            current.phase = State::Error;
+                            current.detail =
+                                "Pending update journal requires recovery before downloading updates."
+                                    .into();
+                            return;
+                        }
+                        if current.mode == 2 && current.complete {
+                            current.phase = State::Downloading;
+                            current.active_origin = Some(StageOrigin::Auto);
+                            let dl_cancel = current.cancel_flag.clone();
+                            drop(current);
+                            finish_download(
+                                root,
+                                channel,
+                                state,
+                                transport,
+                                &release,
+                                StageOrigin::Auto,
+                                my_job_id,
+                                dl_cancel,
+                            );
+                            return;
+                        }
+                        current.phase = State::Available;
+                    }
+                    Ok(None) => {
+                        current.last_check = now.max(current.last_check);
+                        current.phase = State::UpToDate;
+                    }
+                    Err(error) => record_error(&mut current, error),
+                }
+            },
+            &mut state,
+        ) {
+            state.last_attempt = previous_attempt;
+            return false;
+        }
+        true
+    }
+
+    fn start_worker(
+        &self,
+        job: impl FnOnce(PathBuf, Arc<Mutex<UpdateState>>, Arc<dyn UpdateTransport>) + Send + 'static,
+        current: &mut UpdateState,
+    ) -> bool {
+        let root = self.root.clone();
+        let state = self.state.clone();
+        let transport = self.transport.clone();
+        match thread::Builder::new()
+            .name("release-update".into())
+            .spawn(move || {
+                job(root, state, transport);
+                ffi::wake();
+            }) {
+            Ok(_) => true,
+            Err(error) => {
+                record_error(current, error);
+                false
+            }
+        }
+    }
+
+    pub fn download_update(&self) -> bool {
+        let Some(channel) = self.channel.clone() else {
+            return false;
+        };
+        if !self.can_self_install {
+            let mut state = self.state.lock().unwrap();
+            state.detail = UNSUPPORTED_INSTALL.into();
+            return false;
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.recovery_blocked || journal_exists(&self.root) {
+            return false;
+        }
+        if !state.complete || state.phase != State::Available {
+            return false;
+        }
+        let Some(release) = state.release.clone() else {
+            return false;
+        };
+        if release.package.is_none() {
+            state.detail = NO_PLATFORM_PACKAGE.into();
+            return false;
+        }
+        // Explicit manual approval clears any previous auto-reinstall block for this version (④).
+        if let Ok(dir) = update_dir(&self.root) {
+            clear_failed_version_if_matches(&dir, &release.version);
+        }
+        state.job_id = state.job_id.wrapping_add(1);
+        let my_job_id = state.job_id;
+        let cancel = Arc::new(AtomicBool::new(false));
+        state.cancel_flag = cancel.clone();
+        state.phase = State::Downloading;
+        state.active_origin = Some(StageOrigin::Manual);
+        state.detail.clear();
+        self.start_worker(
+            move |root, state, transport| {
+                finish_download(
+                    root,
+                    channel,
+                    state,
+                    transport,
+                    &release,
+                    StageOrigin::Manual,
+                    my_job_id,
+                    cancel,
+                );
+            },
+            &mut state,
+        )
+    }
+
+    pub fn cancel_staged_update(&self) -> bool {
+        self.cancel_staged()
+    }
+
+    pub fn cancel_staged(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.phase == State::Downloading {
+            state.job_id = state.job_id.wrapping_add(1);
+            state.cancel_flag.store(true, Ordering::Relaxed);
+            state.active_origin = None;
+            state.phase = if state.release.is_some() {
+                State::Available
+            } else {
+                State::Idle
+            };
+            state.detail.clear();
+            return true;
+        }
+        if state.recovery_blocked {
+            if journal_exists(&self.root) {
+                return false;
+            }
+            state.recovery_blocked = false;
+        }
+        if !matches!(state.phase, State::Staged | State::Error) {
+            return false;
+        }
+        let was_error = state.phase == State::Error;
+        state.job_id = state.job_id.wrapping_add(1);
+        let result = update_dir(&self.root).and_then(|dir| {
+            let mut removed_any = false;
+            let staged = dir.join("staged");
+            if staged.symlink_metadata().is_ok() {
+                paths::check_directory(&staged)?;
+                fs::remove_dir_all(&staged)?;
+                removed_any = true;
+            }
+            let error = dir.join("last-error.txt");
+            if error.symlink_metadata().is_ok() {
+                paths::check_entry(&error)?;
+                fs::remove_file(&error)?;
+                removed_any = true;
+            }
+            Ok(removed_any)
+        });
+        match result {
+            Ok(removed) if removed || was_error => {
+                state.phase = State::Idle;
+                state.release = None;
+                state.staged_origin = None;
+                state.staged_files.clear();
+                state.detail.clear();
+                true
+            }
+            Ok(_) => false,
+            Err(error) => {
+                record_error(&mut state, error);
+                false
+            }
+        }
+    }
+
+    pub fn status(&self) -> ffi::UpdateStatus {
+        let state = self.state.lock().unwrap();
+        let has_pkg = state.release.as_ref().is_some_and(|r| r.package.is_some());
+        ffi::UpdateStatus {
+            configured: self.channel.is_some(),
+            can_self_install: self.can_self_install
+                && !state.recovery_blocked
+                && (state.release.is_none() || has_pkg),
+            recovery_blocked: state.recovery_blocked,
+            busy: state.phase.busy(),
+            state: state.phase as u8,
+            current_version: CURRENT.into(),
+            available_version: state
+                .release
+                .as_ref()
+                .map_or_else(String::new, |r| r.version.clone()),
+            notes: state
+                .release
+                .as_ref()
+                .map_or_else(String::new, |r| r.notes.clone()),
+            package_size: state
+                .release
+                .as_ref()
+                .and_then(|r| r.package.as_ref())
+                .map_or(0, |p| p.size),
+            last_check: state.last_check,
+            last_attempt: state.last_attempt,
+            detail: state.detail.clone(),
+        }
+    }
+
+    pub fn apply_staged_on_exit(&self) -> bool {
+        self.launch_staged_update_on_exit()
+    }
+
+    pub fn launch_staged_update_on_exit(&self) -> bool {
+        if self.exit_apply_attempted.swap(true, Ordering::SeqCst) {
+            return false;
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.phase == State::Downloading {
+            state.job_id = state.job_id.wrapping_add(1);
+            state.cancel_flag.store(true, Ordering::Relaxed);
+            return false;
+        }
+        if state.recovery_blocked
+            || journal_exists(&self.root)
+            || !self.can_self_install
+            || !state.complete
+            || state.phase != State::Staged
+        {
+            return false;
+        }
+        let log_dir = state.log_dir.clone();
+        let current_mode = state.mode;
+        let result = (|| {
+            let channel = self.channel.as_ref().ok_or_else(|| invalid(UNCONFIGURED))?;
+            // Fast O(1) check on UI thread; full SHA-256 + ZIP re-verified by detached helper (M6).
+            let (release, origin, files) = read_staged(&self.root, channel, now_unix(), false)?
+                .ok_or_else(|| invalid("Staged update no longer exists"))?;
+            let dir = update_dir(&self.root)?;
+            // H2: Auto mode revoked before exit -> delete staged and refuse apply.
+            if origin == StageOrigin::Auto && current_mode != 2 {
+                let staged = dir.join("staged");
+                if paths::check_directory(&staged).is_ok() {
+                    let _ = fs::remove_dir_all(&staged);
+                }
+                return Err(invalid("Automatic update mode was disabled before exit"));
+            }
+            // ④: Failed version auto-reinstall guard on exit too.
+            if origin == StageOrigin::Auto
+                && read_failed_version(&dir).is_some_and(|f| f.version == release.version)
+            {
+                let staged = dir.join("staged");
+                if paths::check_directory(&staged).is_ok() {
+                    let _ = fs::remove_dir_all(&staged);
+                }
+                return Err(invalid(
+                    "Automatic re-install of previously failed version is blocked",
+                ));
+            }
+            launch_helper(&self.root, &dir, &release, &files, &log_dir)
+        })();
+        match result {
+            Ok(()) => {
+                state.phase = State::Idle;
+                true
+            }
+            Err(error) => {
+                let msg = error.to_string();
+                state.detail = msg.clone();
+                if let Ok(dir) = update_dir(&self.root) {
+                    write_last_error(&dir, &format!("Update could not start on exit: {msg}"));
+                }
+                false
+            }
+        }
+    }
+}
+
+fn record_error(state: &mut UpdateState, error: io::Error) {
+    state.phase = State::Error;
+    state.detail = error.to_string();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_download(
+    root: PathBuf,
+    channel: Channel,
+    state: Arc<Mutex<UpdateState>>,
+    transport: Arc<dyn UpdateTransport>,
+    release: &Release,
+    origin: StageOrigin,
+    my_job_id: u64,
+    cancel: Arc<AtomicBool>,
+) {
+    let result = stage_release_committed(
+        &root,
+        &channel,
+        release,
+        origin,
+        &*transport,
+        &state,
+        my_job_id,
+        &cancel,
+    );
+    match result {
+        Ok(Some(_)) => {} // State already atomically updated to Staged under mutex!
+        Ok(None) => {}    // Cancelled or superseded by newer job_id — touch NOTHING!
+        Err(error) => {
+            let mut guard = state.lock().unwrap();
+            if guard.job_id == my_job_id && !cancel.load(Ordering::Relaxed) {
+                guard.active_origin = None;
+                record_error(&mut guard, error);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn launch_helper(_: &Path, _: &Path, _: &Release, _: &[String], _: &str) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        UNSUPPORTED_INSTALL,
+    ))
+}
+
+fn collect_extracted_files(base: &Path, current: &Path, out: &mut Vec<String>) -> io::Result<()> {
+    paths::check_entry(current)?;
+    let meta = current.symlink_metadata()?;
+    if meta.is_dir() {
+        for entry in fs::read_dir(current)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let name = name.to_str().ok_or_else(zip_error)?;
+            if !safe_component(name) || protected(name) {
+                return Err(zip_error());
+            }
+            collect_extracted_files(base, &entry.path(), out)?;
+        }
+    } else if meta.is_file() {
+        let rel = current
+            .strip_prefix(base)
+            .map_err(|_| zip_error())?
+            .components()
+            .map(|c| c.as_os_str().to_str().ok_or_else(zip_error))
+            .collect::<io::Result<Vec<_>>>()?
+            .join("/");
+        validate_relative_file_path(&rel)?;
+        out.push(rel);
+    } else {
+        return Err(zip_error());
+    }
+    Ok(())
+}
+
+/// Journaled file-level replacement (①, ③, ⑤, ⑥, H3, H4, H5).
+#[allow(dead_code)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_staged_files(
+    app_dir: &Path,
+    work_name: &str,
+    data_update_dir: &Path,
+    new_version: &str,
+    expected_files: &[String],
+    log_dir: &str,
+) -> io::Result<()> {
+    if !valid_work_dir_name(work_name) {
+        return Err(invalid("Invalid update work directory name"));
+    }
+    let _lock = acquire_app_update_lock(app_dir)?;
+    paths::check_directory(app_dir)?;
+    paths::check_directory(data_update_dir)?;
+    let journal_path = data_update_dir.join("journal.json");
+    match journal_path.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Existing pending update journal found; refusing to overwrite",
+            ));
+        }
+        Err(e) => return Err(e),
+    }
+    let app = fs::canonicalize(app_dir)?;
+    let work = app.join(work_name);
+    paths::check_directory(&work)?;
+    let extracted = work.join("extracted");
+    let backup = work.join("backup");
+    paths::check_directory(&extracted)?;
+    paths::ensure_directory(&backup)?;
+    if fs::read_dir(&backup)?.next().is_some() {
+        return Err(invalid("Update backup directory is not empty"));
+    }
+    check_no_log_dir_collision(&app, log_dir, expected_files)?;
+
+    // H5 / ⑤: exact tree match + record per-file SHA-256 hashes before moving.
+    let mut actual_files = Vec::new();
+    collect_extracted_files(&extracted, &extracted, &mut actual_files)?;
+    actual_files.sort();
+    let mut expected_sorted = expected_files.to_vec();
+    expected_sorted.sort();
+    expected_sorted.dedup();
+    if expected_sorted.is_empty() || actual_files != expected_sorted {
+        return Err(invalid(
+            "Extracted workspace does not match verified ZIP file list",
+        ));
+    }
+    let mut extracted_hashes = HashMap::with_capacity(expected_sorted.len());
+    for rel in &expected_sorted {
+        extracted_hashes.insert(rel.clone(), sha256_file(&extracted.join(rel))?);
+    }
+
+    let mut replaced_files = Vec::new();
+    let mut replaced_file_hashes = HashMap::new();
+    let mut added_file_hashes = HashMap::new();
+    for rel in &expected_sorted {
+        let old = app.join(rel);
+        if let Some(parent) = old.parent() {
+            paths::check_directory(parent)?;
+        }
+        paths::check_entry(&old)?;
+        match old.symlink_metadata() {
+            Ok(meta) if meta.is_file() => {
+                replaced_file_hashes.insert(rel.clone(), sha256_file(&old)?);
+                replaced_files.push(rel.clone());
+            }
+            Ok(_) => {
+                return Err(invalid(
+                    "Refusing to overwrite non-file entry during file-level update",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                added_file_hashes.insert(rel.clone(), extracted_hashes[rel].clone());
+            }
+            Err(e) => return Err(e),
+        }
+    }
+
+    let mut journal = UpdateJournal {
+        version: new_version.to_owned(),
+        previous_version: CURRENT.to_owned(),
+        work_name: work_name.to_owned(),
+        phase: "replacing".into(),
+        replaced_files: replaced_files.clone(),
+        replaced_file_hashes,
+        added_file_hashes,
+    };
+    let initial_journal_bytes = serialize_journal_checked(&journal)?;
+
+    let marker = WorkMarker {
+        version: new_version.to_owned(),
+        previous_version: CURRENT.to_owned(),
+        work_name: work_name.to_owned(),
+    };
+    atomic_write_json(&work.join("transaction.json"), &marker)?;
+    atomic_write_bytes(&journal_path, &initial_journal_bytes)?;
+
+    let replaced_set: HashSet<&str> = replaced_files.iter().map(String::as_str).collect();
+    let result: io::Result<()> = (|| {
+        for rel in &replaced_files {
+            let old = app.join(rel);
+            let bak = backup.join(rel);
+            if let Some(parent) = bak.parent() {
+                paths::ensure_directory(parent)?;
+            }
+            paths::check_entry(&old)?;
+            fs::rename(&old, &bak)?;
+        }
+        for rel in &expected_sorted {
+            let src = extracted.join(rel);
+            let dst = app.join(rel);
+            if let Some(parent) = dst.parent() {
+                paths::ensure_directory(parent)?;
+            }
+            paths::check_entry(&src)?;
+            // ⑤: Verify content hash right before move.
+            if sha256_file(&src)? != extracted_hashes[rel] {
+                return Err(invalid("Extracted update file changed before move"));
+            }
+            if !replaced_set.contains(rel.as_str()) {
+                paths::check_entry(&dst)?;
+                if dst.symlink_metadata().is_ok() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "Unexpected file appeared at added update target path",
+                    ));
+                }
+            }
+            fs::rename(&src, &dst)?;
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = result {
+        journal.phase = "rollback_required".into();
+        let _ = write_journal_atomic(&journal_path, &journal);
+        let rollback =
+            recover_from_journal_locked(&app, data_update_dir, &journal, &error.to_string());
+        if let Err(rb_err) = rollback {
+            let _ = write_failed_version(data_update_dir, new_version, &error.to_string());
+            return Err(io::Error::other(format!(
+                "{error}; rollback incomplete: {rb_err} (journal preserved)"
+            )));
+        }
+        return Err(error);
+    }
+
+    journal.phase = "pending_boot".into();
+    write_journal_atomic(&journal_path, &journal)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn system32() -> io::Result<PathBuf> {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|root| root.is_absolute())
+        .ok_or_else(|| invalid("Windows SystemRoot is not available"))?;
+    let system = root.join("System32");
+    paths::check_directory(&system)?;
+    Ok(system)
+}
+
+#[cfg(windows)]
+fn check_install_target(root: &Path) -> io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    let app = exe
+        .parent()
+        .ok_or_else(|| invalid("Missing application directory"))?;
+    paths::check_directory(app)?;
+    let app = fs::canonicalize(app)?;
+    if !exe
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case("rusty-plumber.exe"))
+        || std::env::var_os("LOCALAPPDATA").is_some_and(|local| {
+            let cache = PathBuf::from(local).join("RustyPlumber/packages");
+            fs::canonicalize(cache)
+                .is_ok_and(|cache| strip_prefix_components(&app, &cache, true).is_some())
+        })
+        || !is_standard_portable_userdata(&app, root)?
+    {
+        return Err(invalid(
+            "This installation cannot safely self-install a Portable ZIP",
+        ));
+    }
+    Ok(app)
+}
+
+#[cfg(windows)]
+fn launch_helper(
+    root: &Path,
+    dir: &Path,
+    release: &Release,
+    files: &[String],
+    log_dir: &str,
+) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+
+    let package = release
+        .package
+        .as_ref()
+        .ok_or_else(|| invalid(NO_PLATFORM_PACKAGE))?;
+    let app = check_install_target(root)?;
+    check_no_log_dir_collision(&app, log_dir, files)?;
+    paths::check_entry(&app.join(".update-lock"))?;
+    paths::check_entry(&dir.join("last-error.txt"))?;
+    paths::check_entry(&dir.join("journal.json"))?;
+    let work = tempfile::Builder::new()
+        .prefix(".update-")
+        .tempdir_in(&app)?;
+    let work_name = work
+        .path()
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| valid_work_dir_name(n))
+        .ok_or_else(|| invalid("Invalid update work directory name"))?
+        .to_owned();
+    let files_list_path = work.path().join("verified-files.txt");
+    {
+        let mut f = File::create_new(&files_list_path)?;
+        for rel in files {
+            writeln!(f, "{rel}")?;
+        }
+        f.sync_all()?;
+    }
+    let mut child = Command::new(system32()?.join("WindowsPowerShell/v1.0/powershell.exe"))
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))",
+        ])
+        .creation_flags(0x00000008 | 0x00000200) // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        .current_dir(&app)
+        .env("RP_UPDATE_WAIT_PID", std::process::id().to_string())
+        .env("RP_UPDATE_APP", &app)
+        .env("RP_UPDATE_WORK_NAME", &work_name)
+        .env("RP_UPDATE_DATA", dir)
+        .env("RP_UPDATE_VERSION", &release.version)
+        .env("RP_UPDATE_PREV_VERSION", CURRENT)
+        .env("RP_UPDATE_SHA256", &package.sha256)
+        .env("RP_UPDATE_SIZE", package.size.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    if let Err(error) = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(WINDOWS_HELPER.as_bytes())
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    let _ = work.keep();
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+const WINDOWS_RECOVERY_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+if ($env:RP_UPDATE_WAIT_PID) {
+    $caller = $null
+    try {
+        $caller = [Diagnostics.Process]::GetProcessById([int]$env:RP_UPDATE_WAIT_PID)
+    } catch [ArgumentException] {}
+    if ($null -ne $caller) {
+        try {
+            if (!$caller.WaitForExit(30000)) { throw 'Timed out waiting for Rusty Plumber process to exit.' }
+        } finally { $caller.Dispose() }
+    }
+}
+function Check-Entry([string] $path) {
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Symbolic link or reparse point in update path: $path"
+    }
+}
+function Probe-FileState([string] $path) {
+    try {
+        $attr = [IO.File]::GetAttributes($path)
+        if ($attr -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Symbolic link or reparse point in update path: $path"
+        }
+        if ($attr -band [IO.FileAttributes]::Directory) { return 'dir' }
+        return 'file'
+    } catch [IO.FileNotFoundException] {
+        return 'missing'
+    } catch [IO.DirectoryNotFoundException] {
+        return 'missing'
+    }
+}
+function Sha256-File([string] $path) {
+    Check-Entry $path
+    $fs = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+    try {
+        $h = [Security.Cryptography.SHA256]::Create()
+        try {
+            return [BitConverter]::ToString($h.ComputeHash($fs)).Replace('-', '').ToLowerInvariant()
+        } finally { $h.Dispose() }
+    } finally { $fs.Dispose() }
+}
+function Check-RelPath([string] $rel) {
+    if (!$rel -or $rel.StartsWith('/') -or $rel.EndsWith('/') -or $rel -match '[\\:\x00*?"<>|~]') {
+        throw "Invalid relative path in journal: $rel"
+    }
+    foreach ($part in $rel.Split('/')) {
+        if (!$part -or $part -eq '.' -or $part -eq '..' -or $part.Length -gt 255 -or $part.EndsWith('.') -or $part.EndsWith(' ') -or
+            $part -ieq 'userdata' -or $part -ilike '.update-*') {
+            throw "Protected or invalid path component in journal: $rel"
+        }
+        if ($part -match '[\x00-\x1f\x7f]') {
+            throw "Control character in journal path: $rel"
+        }
+        $stem = ($part.Split('.')[0]).TrimEnd().ToUpperInvariant()
+        if ($stem -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$') {
+            throw "Reserved Windows device name in journal: $rel"
+        }
+    }
+}
+function Check-Ancestors([string] $root, [string] $rel) {
+    $cur = $root
+    $parts = $rel.Split('/')
+    for ($i = 0; $i -lt $parts.Length - 1; $i++) {
+        $cur = [IO.Path]::Combine($cur, $parts[$i])
+        if ([IO.Directory]::Exists($cur)) {
+            Check-Entry $cur
+        } elseif ([IO.File]::Exists($cur)) {
+            throw "Expected directory in ancestor path: $cur"
+        }
+    }
+}
+function Write-FileAtomic([string] $path, [string] $content) {
+    $parent = [IO.Path]::GetDirectoryName($path)
+    $tmp = [IO.Path]::Combine($parent, '.tmp-' + [Guid]::NewGuid().ToString('N'))
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($tmp, $content, $utf8)
+    if ([IO.File]::Exists($path)) {
+        Check-Entry $path
+        [IO.File]::Replace($tmp, $path, $null)
+    } else {
+        [IO.File]::Move($tmp, $path)
+    }
+}
+$data = if ($env:RP_UPDATE_DATA) {
+    $env:RP_UPDATE_DATA
+} elseif ($MyInvocation.MyCommand.Path) {
+    Split-Path -Parent $MyInvocation.MyCommand.Path
+} else {
+    throw 'Cannot determine update data directory.'
+}
+$dataDir = Split-Path -Parent $data
+$userdataDir = Split-Path -Parent $dataDir
+$app = Split-Path -Parent $userdataDir
+if ((Split-Path -Leaf $data) -ine 'update' -or
+    (Split-Path -Leaf $dataDir) -ine 'data' -or
+    (Split-Path -Leaf $userdataDir) -ine 'userdata' -or
+    !$app -or ![IO.Directory]::Exists($app)) {
+    throw 'recover-update.ps1 must reside inside <app>\userdata\data\update.'
+}
+Check-Entry $app
+Check-Entry $userdataDir
+Check-Entry $dataDir
+Check-Entry $data
+$lockPath = Join-Path $app '.update-lock'
+if ((Probe-FileState $lockPath) -eq 'dir') { throw 'Update lock path is a directory.' }
+$lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+$noJournal = $false
+try {
+    $journalFile = Join-Path $data 'journal.json'
+    $jState = Probe-FileState $journalFile
+    if ($jState -eq 'missing') {
+        Write-Host 'No pending update journal.'
+        $noJournal = $true
+    } else {
+        if ($jState -ne 'file') { throw 'Update journal path is not a regular file.' }
+        if ((Get-Item -LiteralPath $journalFile).Length -gt 4194304) { throw 'Update journal exceeds size limit.' }
+        $j = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
+        if (!$j.work_name -or $j.work_name -notmatch '^\.update-[A-Za-z0-9._-]{1,56}$') { throw 'Invalid work_name in journal.' }
+        if (!$j.version -or $j.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid version in journal.' }
+        if (!$j.previous_version -or $j.previous_version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid previous_version in journal.' }
+        if ($j.phase -notin @('replacing', 'verifying', 'rollback_required', 'pending_boot')) { throw 'Invalid phase in journal.' }
+        $addedProps = @()
+        if ($null -ne $j.added_file_hashes) {
+            $addedProps = @($j.added_file_hashes.PSObject.Properties)
+        }
+        $replacedList = @()
+        if ($null -ne $j.replaced_files) {
+            $replacedList = @($j.replaced_files)
+        }
+        $replacedHashes = @{}
+        if ($null -ne $j.replaced_file_hashes) {
+            foreach ($rp in $j.replaced_file_hashes.PSObject.Properties) {
+                $rk = [string]$rp.Name
+                Check-RelPath $rk
+                if ($replacedHashes.ContainsKey($rk)) { throw "Duplicate original SHA-256 hash key in journal: $rk" }
+                $replacedHashes[$rk] = ([string]$rp.Value).ToLowerInvariant()
+            }
+        }
+        if ($addedProps.Count -eq 0 -and $replacedList.Count -eq 0) {
+            throw 'Update journal contains no file entries.'
+        }
+        if (($addedProps.Count + $replacedList.Count) -gt 8192) {
+            throw 'Update journal exceeds maximum file count.'
+        }
+        if ($replacedHashes.Count -ne $replacedList.Count) {
+            throw 'Missing or mismatched original SHA-256 hashes for replaced files in journal.'
+        }
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($rel in $replacedList) {
+            $relStr = [string]$rel
+            Check-RelPath $relStr
+            if (!$seen.Add($relStr)) { throw "Duplicate file entry in journal: $relStr" }
+            if (!$replacedHashes.ContainsKey($relStr) -or !($replacedHashes[$relStr] -match '^[0-9a-f]{64}$')) {
+                throw "Missing or invalid original SHA-256 hash in journal: $relStr"
+            }
+        }
+        foreach ($p in $addedProps) {
+            Check-RelPath ([string]$p.Name)
+            if (!([string]$p.Value -match '^[0-9a-fA-F]{64}$')) { throw "Invalid SHA-256 hash in journal: $($p.Name)" }
+            if (!$seen.Add([string]$p.Name)) { throw "Conflicting file entry in journal: $($p.Name)" }
+        }
+        $work = Join-Path $app $j.work_name
+        if (![IO.Directory]::Exists($work)) { throw 'Update work directory is missing.' }
+        Check-Entry $work
+        $markerFile = Join-Path $work 'transaction.json'
+        if (![IO.File]::Exists($markerFile)) { throw 'Update ownership marker is missing.' }
+        Check-Entry $markerFile
+        $marker = Get-Content -LiteralPath $markerFile -Raw | ConvertFrom-Json
+        if ($marker.work_name -ne $j.work_name -or $marker.version -ne $j.version -or $marker.previous_version -ne $j.previous_version) {
+            throw 'Update ownership marker mismatch.'
+        }
+        $backup = Join-Path $work 'backup'
+        if (![IO.Directory]::Exists($backup)) { throw 'Update backup directory is missing.' }
+        Check-Entry $backup
+        if ($j.phase -ne 'rollback_required') {
+            $addedMap = [ordered]@{}
+            foreach ($p in $addedProps) {
+                $addedMap[[string]$p.Name] = ([string]$p.Value).ToLowerInvariant()
+            }
+            $updatedJournal = [ordered]@{
+                version = [string]$j.version
+                previous_version = [string]$j.previous_version
+                work_name = [string]$j.work_name
+                phase = 'rollback_required'
+                replaced_files = @($replacedList)
+                replaced_file_hashes = $replacedHashes
+                added_file_hashes = $addedMap
+            }
+            $updatedJson = $updatedJournal | ConvertTo-Json -Depth 4 -Compress
+            if ([Text.Encoding]::UTF8.GetByteCount($updatedJson) -gt 4194304) {
+                throw 'Update journal exceeds size limit.'
+            }
+            Write-FileAtomic $journalFile $updatedJson
+        }
+        foreach ($p in $addedProps) {
+            $rel = [string]$p.Name
+            Check-Ancestors $app $rel
+            $dst = Join-Path $app ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+            $dstState = Probe-FileState $dst
+            if ($dstState -eq 'dir') { throw "Unexpected directory at added file target: $rel" }
+            if ($dstState -eq 'file') {
+                $actual = Sha256-File $dst
+                if ($actual -eq ([string]$p.Value).ToLowerInvariant()) { [IO.File]::Delete($dst) }
+            }
+        }
+        foreach ($relObj in $replacedList) {
+            $rel = [string]$relObj
+            Check-Ancestors $backup $rel
+            Check-Ancestors $app $rel
+            $nat = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $bak = Join-Path $backup $nat
+            $dst = Join-Path $app $nat
+            $bakState = Probe-FileState $bak
+            if ($bakState -eq 'dir') { throw "Unexpected directory in backup: $rel" }
+            if ($bakState -eq 'file') {
+                if (!$replacedHashes.ContainsKey($rel) -or (Sha256-File $bak) -ne $replacedHashes[$rel]) {
+                    throw "Backup file SHA-256 does not match original hash: $rel"
+                }
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+                Check-Ancestors $app $rel
+                $dstState = Probe-FileState $dst
+                if ($dstState -eq 'dir') { throw "Unexpected directory at target: $rel" }
+                if ($dstState -eq 'file') { [IO.File]::Delete($dst) }
+                [IO.File]::Move($bak, $dst)
+            } else {
+                $dstState = Probe-FileState $dst
+                if ($dstState -ne 'file') {
+                    throw "Missing both backup and target file during recovery: $rel"
+                }
+                if (!$replacedHashes.ContainsKey($rel)) {
+                    throw "Backup missing and no original SHA-256 hash recorded to verify target: $rel"
+                }
+                if ((Sha256-File $dst) -ne $replacedHashes[$rel]) {
+                    throw "Backup missing and target file does not match original SHA-256: $rel"
+                }
+            }
+        }
+        $reason = "Manually recovered previous version via recover-update.ps1 after failed update to v$($j.version)."
+        $failedObj = [ordered]@{ version = [string]$j.version; reason = $reason } | ConvertTo-Json
+        Write-FileAtomic (Join-Path $data 'failed-version.json') $failedObj
+        try {
+            Write-FileAtomic (Join-Path $data 'last-error.txt') $reason
+        } catch {}
+        Check-Entry $journalFile
+        [IO.File]::Delete($journalFile)
+        try {
+            $stage = Join-Path $data 'staged'
+            if ([IO.Directory]::Exists($stage)) {
+                Check-Entry $stage
+                [IO.Directory]::Delete($stage, $true)
+            }
+        } catch {}
+        if ([IO.Directory]::Exists($work)) {
+            Check-Entry $work
+            [IO.Directory]::Delete($work, $true)
+        }
+        Write-Host 'Recovered previous version successfully.'
+    }
+} finally { $lock.Dispose() }
+if ($noJournal) { exit 0 }"#;
+
+#[cfg(any(windows, test))]
+const WINDOWS_HELPER: &str = r#"
+$ErrorActionPreference = 'Stop'
+$app = $env:RP_UPDATE_APP
+$workName = $env:RP_UPDATE_WORK_NAME
+$data = $env:RP_UPDATE_DATA
+$newVersion = $env:RP_UPDATE_VERSION
+$prevVersion = $env:RP_UPDATE_PREV_VERSION
+if (!$workName -or $workName -notmatch '^\.update-[A-Za-z0-9._-]{1,56}$') {
+    throw 'Invalid update work directory name.'
+}
+$work = [IO.Path]::Combine($app, $workName)
+$stage = [IO.Path]::Combine($data, 'staged')
+$backup = [IO.Path]::Combine($work, 'backup')
+$extract = [IO.Path]::Combine($work, 'extracted')
+$errorFile = [IO.Path]::Combine($data, 'last-error.txt')
+$journalFile = [IO.Path]::Combine($data, 'journal.json')
+$failedFile = [IO.Path]::Combine($data, 'failed-version.json')
+$recoverScriptFile = [IO.Path]::Combine($data, 'recover-update.ps1')
+$verifiedListFile = [IO.Path]::Combine($work, 'verified-files.txt')
+$markerFile = [IO.Path]::Combine($work, 'transaction.json')
+$replacedFiles = New-Object 'System.Collections.Generic.List[string]'
+$replacedFileHashes = @{}
+$addedFileHashes = @{}
+$extractedHashes = @{}
+$lock = $null
+$lockAcquired = $false
+$replaceStarted = $false
+$abortUntouched = $true
+
+function Check-Entry([string] $path) {
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+        throw 'Symbolic link or reparse point in update path.'
+    }
+}
+function Probe-FileState([string] $path) {
+    try {
+        $attr = [IO.File]::GetAttributes($path)
+        if ($attr -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Symbolic link or reparse point in update path: $path"
+        }
+        if ($attr -band [IO.FileAttributes]::Directory) { return 'dir' }
+        return 'file'
+    } catch [IO.FileNotFoundException] {
+        return 'missing'
+    } catch [IO.DirectoryNotFoundException] {
+        return 'missing'
+    }
+}
+function Check-Ancestors([string] $root, [string] $rel) {
+    $cur = $root
+    $parts = $rel.Split('/')
+    for ($i = 0; $i -lt $parts.Length - 1; $i++) {
+        $part = $parts[$i]
+        if (!$part -or $part -ieq 'userdata' -or $part -ilike '.update-*') {
+            throw 'Protected path component.'
+        }
+        $cur = [IO.Path]::Combine($cur, $part)
+        if ([IO.Directory]::Exists($cur)) { Check-Entry $cur }
+    }
+}
+function Sha256-File([string] $path) {
+    Check-Entry $path
+    $fs = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+    try {
+        $h = [Security.Cryptography.SHA256]::Create()
+        try {
+            return [BitConverter]::ToString($h.ComputeHash($fs)).Replace('-', '').ToLowerInvariant()
+        } finally { $h.Dispose() }
+    } finally { $fs.Dispose() }
+}
+function Restrict-OwnerOnly([string] $dirPath) {
+    $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetAccessRuleProtection($true, $false)
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $rule = New-Object Security.AccessControl.FileSystemAccessRule(
+        $sid,
+        [Security.AccessControl.FileSystemRights]::FullControl,
+        [Security.AccessControl.InheritanceFlags]'ContainerInherit,ObjectInherit',
+        [Security.AccessControl.PropagationFlags]::None,
+        [Security.AccessControl.AccessControlType]::Allow
+    )
+    $acl.AddAccessRule($rule)
+    [IO.Directory]::SetAccessControl($dirPath, $acl)
+}
+function Write-FileAtomic([string] $path, [string] $content) {
+    $parent = [IO.Path]::GetDirectoryName($path)
+    $tmp = [IO.Path]::Combine($parent, '.tmp-' + [Guid]::NewGuid().ToString('N'))
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($tmp, $content, $utf8)
+    if ([IO.File]::Exists($path)) {
+        Check-Entry $path
+        [IO.File]::Replace($tmp, $path, $null)
+    } else {
+        [IO.File]::Move($tmp, $path)
+    }
+}
+function Serialize-Journal([string] $phase) {
+    $obj = [ordered]@{
+        version = $newVersion
+        previous_version = $prevVersion
+        work_name = $workName
+        phase = $phase
+        replaced_files = @($replacedFiles)
+        replaced_file_hashes = $replacedFileHashes
+        added_file_hashes = $addedFileHashes
+    }
+    $json = $obj | ConvertTo-Json -Depth 4 -Compress
+    $limit = if ($phase -eq 'rollback_required') { 4194304 } else { 4194304 - 64 }
+    if ([Text.Encoding]::UTF8.GetByteCount($json) -gt $limit) {
+        throw 'Update journal exceeds size limit.'
+    }
+    return $json
+}
+function Write-Journal([string] $phase) {
+    Write-FileAtomic $journalFile (Serialize-Journal $phase)
+}
+function Write-TransactionMarker() {
+    $marker = [ordered]@{
+        version = $newVersion
+        previous_version = $prevVersion
+        work_name = $workName
+    }
+    Write-FileAtomic $markerFile ($marker | ConvertTo-Json -Depth 2)
+}
+function Write-RecoveryScript() {
+    $script = @'
+$ErrorActionPreference = 'Stop'
+if ($env:RP_UPDATE_WAIT_PID) {
+    $caller = $null
+    try {
+        $caller = [Diagnostics.Process]::GetProcessById([int]$env:RP_UPDATE_WAIT_PID)
+    } catch [ArgumentException] {}
+    if ($null -ne $caller) {
+        try {
+            if (!$caller.WaitForExit(30000)) { throw 'Timed out waiting for Rusty Plumber process to exit.' }
+        } finally { $caller.Dispose() }
+    }
+}
+function Check-Entry([string] $path) {
+    if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Symbolic link or reparse point in update path: $path"
+    }
+}
+function Probe-FileState([string] $path) {
+    try {
+        $attr = [IO.File]::GetAttributes($path)
+        if ($attr -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Symbolic link or reparse point in update path: $path"
+        }
+        if ($attr -band [IO.FileAttributes]::Directory) { return 'dir' }
+        return 'file'
+    } catch [IO.FileNotFoundException] {
+        return 'missing'
+    } catch [IO.DirectoryNotFoundException] {
+        return 'missing'
+    }
+}
+function Sha256-File([string] $path) {
+    Check-Entry $path
+    $fs = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+    try {
+        $h = [Security.Cryptography.SHA256]::Create()
+        try {
+            return [BitConverter]::ToString($h.ComputeHash($fs)).Replace('-', '').ToLowerInvariant()
+        } finally { $h.Dispose() }
+    } finally { $fs.Dispose() }
+}
+function Check-RelPath([string] $rel) {
+    if (!$rel -or $rel.StartsWith('/') -or $rel.EndsWith('/') -or $rel -match '[\\:\x00*?"<>|~]') {
+        throw "Invalid relative path in journal: $rel"
+    }
+    foreach ($part in $rel.Split('/')) {
+        if (!$part -or $part -eq '.' -or $part -eq '..' -or $part.Length -gt 255 -or $part.EndsWith('.') -or $part.EndsWith(' ') -or
+            $part -ieq 'userdata' -or $part -ilike '.update-*') {
+            throw "Protected or invalid path component in journal: $rel"
+        }
+        if ($part -match '[\x00-\x1f\x7f]') {
+            throw "Control character in journal path: $rel"
+        }
+        $stem = ($part.Split('.')[0]).TrimEnd().ToUpperInvariant()
+        if ($stem -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$') {
+            throw "Reserved Windows device name in journal: $rel"
+        }
+    }
+}
+function Check-Ancestors([string] $root, [string] $rel) {
+    $cur = $root
+    $parts = $rel.Split('/')
+    for ($i = 0; $i -lt $parts.Length - 1; $i++) {
+        $cur = [IO.Path]::Combine($cur, $parts[$i])
+        if ([IO.Directory]::Exists($cur)) {
+            Check-Entry $cur
+        } elseif ([IO.File]::Exists($cur)) {
+            throw "Expected directory in ancestor path: $cur"
+        }
+    }
+}
+function Write-FileAtomic([string] $path, [string] $content) {
+    $parent = [IO.Path]::GetDirectoryName($path)
+    $tmp = [IO.Path]::Combine($parent, '.tmp-' + [Guid]::NewGuid().ToString('N'))
+    $utf8 = New-Object Text.UTF8Encoding($false)
+    [IO.File]::WriteAllText($tmp, $content, $utf8)
+    if ([IO.File]::Exists($path)) {
+        Check-Entry $path
+        [IO.File]::Replace($tmp, $path, $null)
+    } else {
+        [IO.File]::Move($tmp, $path)
+    }
+}
+$data = if ($env:RP_UPDATE_DATA) {
+    $env:RP_UPDATE_DATA
+} elseif ($MyInvocation.MyCommand.Path) {
+    Split-Path -Parent $MyInvocation.MyCommand.Path
+} else {
+    throw 'Cannot determine update data directory.'
+}
+$dataDir = Split-Path -Parent $data
+$userdataDir = Split-Path -Parent $dataDir
+$app = Split-Path -Parent $userdataDir
+if ((Split-Path -Leaf $data) -ine 'update' -or
+    (Split-Path -Leaf $dataDir) -ine 'data' -or
+    (Split-Path -Leaf $userdataDir) -ine 'userdata' -or
+    !$app -or ![IO.Directory]::Exists($app)) {
+    throw 'recover-update.ps1 must reside inside <app>\userdata\data\update.'
+}
+Check-Entry $app
+Check-Entry $userdataDir
+Check-Entry $dataDir
+Check-Entry $data
+$lockPath = Join-Path $app '.update-lock'
+if ((Probe-FileState $lockPath) -eq 'dir') { throw 'Update lock path is a directory.' }
+$lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+$noJournal = $false
+try {
+    $journalFile = Join-Path $data 'journal.json'
+    $jState = Probe-FileState $journalFile
+    if ($jState -eq 'missing') {
+        Write-Host 'No pending update journal.'
+        $noJournal = $true
+    } else {
+        if ($jState -ne 'file') { throw 'Update journal path is not a regular file.' }
+        if ((Get-Item -LiteralPath $journalFile).Length -gt 4194304) { throw 'Update journal exceeds size limit.' }
+        $j = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
+        if (!$j.work_name -or $j.work_name -notmatch '^\.update-[A-Za-z0-9._-]{1,56}$') { throw 'Invalid work_name in journal.' }
+        if (!$j.version -or $j.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid version in journal.' }
+        if (!$j.previous_version -or $j.previous_version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid previous_version in journal.' }
+        if ($j.phase -notin @('replacing', 'verifying', 'rollback_required', 'pending_boot')) { throw 'Invalid phase in journal.' }
+        $addedProps = @()
+        if ($null -ne $j.added_file_hashes) {
+            $addedProps = @($j.added_file_hashes.PSObject.Properties)
+        }
+        $replacedList = @()
+        if ($null -ne $j.replaced_files) {
+            $replacedList = @($j.replaced_files)
+        }
+        $replacedHashes = @{}
+        if ($null -ne $j.replaced_file_hashes) {
+            foreach ($rp in $j.replaced_file_hashes.PSObject.Properties) {
+                $rk = [string]$rp.Name
+                Check-RelPath $rk
+                if ($replacedHashes.ContainsKey($rk)) { throw "Duplicate original SHA-256 hash key in journal: $rk" }
+                $replacedHashes[$rk] = ([string]$rp.Value).ToLowerInvariant()
+            }
+        }
+        if ($addedProps.Count -eq 0 -and $replacedList.Count -eq 0) {
+            throw 'Update journal contains no file entries.'
+        }
+        if (($addedProps.Count + $replacedList.Count) -gt 8192) {
+            throw 'Update journal exceeds maximum file count.'
+        }
+        if ($replacedHashes.Count -ne $replacedList.Count) {
+            throw 'Missing or mismatched original SHA-256 hashes for replaced files in journal.'
+        }
+        $seen = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($rel in $replacedList) {
+            $relStr = [string]$rel
+            Check-RelPath $relStr
+            if (!$seen.Add($relStr)) { throw "Duplicate file entry in journal: $relStr" }
+            if (!$replacedHashes.ContainsKey($relStr) -or !($replacedHashes[$relStr] -match '^[0-9a-f]{64}$')) {
+                throw "Missing or invalid original SHA-256 hash in journal: $relStr"
+            }
+        }
+        foreach ($p in $addedProps) {
+            Check-RelPath ([string]$p.Name)
+            if (!([string]$p.Value -match '^[0-9a-fA-F]{64}$')) { throw "Invalid SHA-256 hash in journal: $($p.Name)" }
+            if (!$seen.Add([string]$p.Name)) { throw "Conflicting file entry in journal: $($p.Name)" }
+        }
+        $work = Join-Path $app $j.work_name
+        if (![IO.Directory]::Exists($work)) { throw 'Update work directory is missing.' }
+        Check-Entry $work
+        $markerFile = Join-Path $work 'transaction.json'
+        if (![IO.File]::Exists($markerFile)) { throw 'Update ownership marker is missing.' }
+        Check-Entry $markerFile
+        $marker = Get-Content -LiteralPath $markerFile -Raw | ConvertFrom-Json
+        if ($marker.work_name -ne $j.work_name -or $marker.version -ne $j.version -or $marker.previous_version -ne $j.previous_version) {
+            throw 'Update ownership marker mismatch.'
+        }
+        $backup = Join-Path $work 'backup'
+        if (![IO.Directory]::Exists($backup)) { throw 'Update backup directory is missing.' }
+        Check-Entry $backup
+        if ($j.phase -ne 'rollback_required') {
+            $addedMap = [ordered]@{}
+            foreach ($p in $addedProps) {
+                $addedMap[[string]$p.Name] = ([string]$p.Value).ToLowerInvariant()
+            }
+            $updatedJournal = [ordered]@{
+                version = [string]$j.version
+                previous_version = [string]$j.previous_version
+                work_name = [string]$j.work_name
+                phase = 'rollback_required'
+                replaced_files = @($replacedList)
+                replaced_file_hashes = $replacedHashes
+                added_file_hashes = $addedMap
+            }
+            $updatedJson = $updatedJournal | ConvertTo-Json -Depth 4 -Compress
+            if ([Text.Encoding]::UTF8.GetByteCount($updatedJson) -gt 4194304) {
+                throw 'Update journal exceeds size limit.'
+            }
+            Write-FileAtomic $journalFile $updatedJson
+        }
+        foreach ($p in $addedProps) {
+            $rel = [string]$p.Name
+            Check-Ancestors $app $rel
+            $dst = Join-Path $app ($rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+            $dstState = Probe-FileState $dst
+            if ($dstState -eq 'dir') { throw "Unexpected directory at added file target: $rel" }
+            if ($dstState -eq 'file') {
+                $actual = Sha256-File $dst
+                if ($actual -eq ([string]$p.Value).ToLowerInvariant()) { [IO.File]::Delete($dst) }
+            }
+        }
+        foreach ($relObj in $replacedList) {
+            $rel = [string]$relObj
+            Check-Ancestors $backup $rel
+            Check-Ancestors $app $rel
+            $nat = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $bak = Join-Path $backup $nat
+            $dst = Join-Path $app $nat
+            $bakState = Probe-FileState $bak
+            if ($bakState -eq 'dir') { throw "Unexpected directory in backup: $rel" }
+            if ($bakState -eq 'file') {
+                if (!$replacedHashes.ContainsKey($rel) -or (Sha256-File $bak) -ne $replacedHashes[$rel]) {
+                    throw "Backup file SHA-256 does not match original hash: $rel"
+                }
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+                Check-Ancestors $app $rel
+                $dstState = Probe-FileState $dst
+                if ($dstState -eq 'dir') { throw "Unexpected directory at target: $rel" }
+                if ($dstState -eq 'file') { [IO.File]::Delete($dst) }
+                [IO.File]::Move($bak, $dst)
+            } else {
+                $dstState = Probe-FileState $dst
+                if ($dstState -ne 'file') {
+                    throw "Missing both backup and target file during recovery: $rel"
+                }
+                if (!$replacedHashes.ContainsKey($rel)) {
+                    throw "Backup missing and no original SHA-256 hash recorded to verify target: $rel"
+                }
+                if ((Sha256-File $dst) -ne $replacedHashes[$rel]) {
+                    throw "Backup missing and target file does not match original SHA-256: $rel"
+                }
+            }
+        }
+        $reason = "Manually recovered previous version via recover-update.ps1 after failed update to v$($j.version)."
+        $failedObj = [ordered]@{ version = [string]$j.version; reason = $reason } | ConvertTo-Json
+        Write-FileAtomic (Join-Path $data 'failed-version.json') $failedObj
+        try {
+            Write-FileAtomic (Join-Path $data 'last-error.txt') $reason
+        } catch {}
+        Check-Entry $journalFile
+        [IO.File]::Delete($journalFile)
+        try {
+            $stage = Join-Path $data 'staged'
+            if ([IO.Directory]::Exists($stage)) {
+                Check-Entry $stage
+                [IO.Directory]::Delete($stage, $true)
+            }
+        } catch {}
+        if ([IO.Directory]::Exists($work)) {
+            Check-Entry $work
+            [IO.Directory]::Delete($work, $true)
+        }
+        Write-Host 'Recovered previous version successfully.'
+    }
+} finally { $lock.Dispose() }
+if ($noJournal) { exit 0 }
+'@
+    Write-FileAtomic $recoverScriptFile $script
+}
+try {
+    $parent = $null
+    try {
+        $parent = [Diagnostics.Process]::GetProcessById([int]$env:RP_UPDATE_WAIT_PID)
+    } catch [ArgumentException] {}
+    if ($null -ne $parent) {
+        try {
+            if (!$parent.WaitForExit(300000)) { throw 'Timed out waiting for the application to exit.' }
+        } finally {
+            $parent.Dispose()
+        }
+    }
+
+    Check-Entry $app
+    Check-Entry $work
+    Check-Entry $data
+    Check-Entry $stage
+    Restrict-OwnerOnly $work
+    $lockPath = [IO.Path]::Combine($app, '.update-lock')
+    if ((Probe-FileState $lockPath) -eq 'dir') { throw 'Update lock path is a directory.' }
+    $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    $lockAcquired = $true
+    if ((Probe-FileState $journalFile) -ne 'missing') {
+        throw 'Existing pending update journal found; refusing to overwrite.'
+    }
+    $abortUntouched = $false
+
+    Check-Entry $verifiedListFile
+    $expectedSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($line in [IO.File]::ReadAllLines($verifiedListFile)) {
+        if ($line) { [void]$expectedSet.Add($line) }
+    }
+    if ($expectedSet.Count -eq 0 -or $expectedSet.Count -gt 8192) { throw 'Verified file list count is invalid.' }
+
+    Add-Type -AssemblyName System.IO.Compression
+    $zipPath = [IO.Path]::Combine($stage, 'package.zip')
+    Check-Entry $zipPath
+    $source = [IO.File]::Open($zipPath, 'Open', 'Read', 'Read')
+    try {
+        if ($source.Length -ne [long]$env:RP_UPDATE_SIZE) { throw 'Staged ZIP size changed.' }
+        $hasher = [Security.Cryptography.SHA256]::Create()
+        try {
+            $digest = [BitConverter]::ToString($hasher.ComputeHash($source)).Replace('-', '').ToLowerInvariant()
+        } finally {
+            $hasher.Dispose()
+        }
+        if ($digest -ne $env:RP_UPDATE_SHA256.ToLowerInvariant()) { throw 'Staged ZIP SHA-256 changed.' }
+        $source.Position = 0
+        $archive = New-Object IO.Compression.ZipArchive($source, [IO.Compression.ZipArchiveMode]::Read, $true)
+        try {
+            [IO.Directory]::CreateDirectory($extract) | Out-Null
+            $prefix = $extract + [IO.Path]::DirectorySeparatorChar
+            $total = 0L
+            foreach ($entry in $archive.Entries) {
+                $name = $entry.FullName
+                if (!$name -or $name.StartsWith('/') -or $name -match '[\\:\x00]') { throw 'Invalid ZIP path.' }
+                $isDirectory = $name.EndsWith('/')
+                foreach ($part in $name.TrimEnd('/').Split('/')) {
+                    if (!$part -or $part.EndsWith('.') -or $part.EndsWith(' ') -or
+                        $part -ieq 'userdata' -or $part -ilike '.update-*') { throw 'Protected or invalid ZIP path.' }
+                }
+                if ((($entry.ExternalAttributes -shr 16) -band 61440) -eq 40960) { throw 'ZIP symbolic link rejected.' }
+                $destination = [IO.Path]::GetFullPath([IO.Path]::Combine($extract, $name))
+                if (!$destination.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'ZIP path escapes extraction directory.' }
+                if ($isDirectory) {
+                    [IO.Directory]::CreateDirectory($destination) | Out-Null
+                    continue
+                }
+                if (!$expectedSet.Contains($name)) { throw 'ZIP entry not in verified file list.' }
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+                $fileHasher = [Security.Cryptography.SHA256]::Create()
+                $dest = [IO.File]::Open($destination, 'CreateNew', 'Write', 'None')
+                try {
+                    $entryStream = $entry.Open()
+                    try {
+                        $buffer = New-Object byte[] 65536
+                        $written = 0L
+                        while (($count = $entryStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                            $written += $count
+                            $total += $count
+                            if ($written -gt $entry.Length -or $total -gt 1073741824) { throw 'ZIP expansion limit exceeded.' }
+                            $fileHasher.TransformBlock($buffer, 0, $count, $null, 0) | Out-Null
+                            $dest.Write($buffer, 0, $count)
+                        }
+                        if ($written -ne $entry.Length) { throw 'ZIP member was truncated.' }
+                        $fileHasher.TransformFinalBlock([byte[]]@(), 0, 0) | Out-Null
+                        $extractedHashes[$name] = [BitConverter]::ToString($fileHasher.Hash).Replace('-', '').ToLowerInvariant()
+                    } finally { $entryStream.Dispose() }
+                } finally {
+                    $dest.Dispose()
+                    $fileHasher.Dispose()
+                }
+            }
+        } finally { $archive.Dispose() }
+
+        # H5 / ⑤: exact relative-path set equality check against verified ZIP entries.
+        $actualSet = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+        foreach ($f in [IO.Directory]::GetFiles($extract, '*', [IO.SearchOption]::AllDirectories)) {
+            $relDisk = $f.Substring($prefix.Length).Replace([IO.Path]::DirectorySeparatorChar, '/')
+            [void]$actualSet.Add($relDisk)
+        }
+        if (!$actualSet.SetEquals($expectedSet)) {
+            throw 'Extracted tree does not match verified file list.'
+        }
+        if (![IO.File]::Exists([IO.Path]::Combine($extract, 'rusty-plumber.exe'))) { throw 'ZIP has no application executable.' }
+
+        $sortedFiles = @($expectedSet)
+        [Array]::Sort($sortedFiles, [StringComparer]::Ordinal)
+        foreach ($rel in $sortedFiles) {
+            Check-Ancestors $app $rel
+            $old = [IO.Path]::Combine($app, $rel.Replace('/', [IO.Path]::DirectorySeparatorChar))
+            $oldState = Probe-FileState $old
+            if ($oldState -eq 'dir') { throw 'Refusing to overwrite directory with file.' }
+            if ($oldState -eq 'file') {
+                $replacedFileHashes[$rel] = Sha256-File $old
+                $replacedFiles.Add($rel)
+            } else {
+                $addedFileHashes[$rel] = $extractedHashes[$rel]
+            }
+        }
+
+        [void](Serialize-Journal 'replacing')
+        [IO.Directory]::CreateDirectory($backup) | Out-Null
+        Write-TransactionMarker
+        Write-RecoveryScript
+        Write-Journal 'replacing'
+        $replaceStarted = $true
+
+        foreach ($rel in $replacedFiles) {
+            $native = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $old = [IO.Path]::Combine($app, $native)
+            $bak = [IO.Path]::Combine($backup, $native)
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($bak)) | Out-Null
+            Check-Entry $old
+            [IO.File]::Move($old, $bak)
+        }
+        foreach ($rel in $sortedFiles) {
+            $native = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $src = [IO.Path]::Combine($extract, $native)
+            $dst = [IO.Path]::Combine($app, $native)
+            Check-Ancestors $app $rel
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+            # ⑤: Re-verify extracted file SHA-256 right before move into $app.
+            if ((Sha256-File $src) -ne $extractedHashes[$rel]) {
+                throw 'Extracted file changed before installation.'
+            }
+            if ($addedFileHashes.ContainsKey($rel) -and [IO.File]::Exists($dst)) {
+                throw 'Unexpected file appeared at added target path.'
+            }
+            [IO.File]::Move($src, $dst)
+        }
+        Write-Journal 'verifying'
+
+        # ② / H2: Immediate headless install/DLL load verification with real 15s timeout & exact version match!
+        $psi = New-Object Diagnostics.ProcessStartInfo
+        $psi.FileName = [IO.Path]::Combine($app, 'rusty-plumber.exe')
+        $psi.Arguments = '--verify-install'
+        $psi.WorkingDirectory = $app
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $probe = [Diagnostics.Process]::Start($psi)
+        try {
+            $outTask = $probe.StandardOutput.ReadToEndAsync()
+            $errTask = $probe.StandardError.ReadToEndAsync()
+            if (!$probe.WaitForExit(15000)) {
+                try { $probe.Kill() } catch {}
+                try { [void]$probe.WaitForExit(5000) } catch {}
+                throw 'New executable failed --verify-install timeout.'
+            }
+            $probeOut = if ($outTask.Wait(2000)) { $outTask.Result } else { '' }
+            [void]$errTask.Wait(500)
+            if ($probe.ExitCode -ne 0 -or $probeOut.Trim() -ne ('rusty-plumber ' + $newVersion)) {
+                throw ('New executable failed --verify-install (exit ' + $probe.ExitCode + ').')
+            }
+        } finally { $probe.Dispose() }
+        Write-Journal 'pending_boot'
+    } finally { $source.Dispose() }
+} catch {
+    if ($abortUntouched) {
+        try {
+            if ([IO.Directory]::Exists($work)) {
+                Check-Entry $work
+                [IO.Directory]::Delete($work, $true)
+            }
+        } catch {}
+        if ($null -ne $lock) { $lock.Dispose() }
+        exit 1
+    }
+    $reason = $_.Exception.Message
+    $rollbackComplete = $true
+    if ($lockAcquired -and $replaceStarted) {
+        # H3: Immediately transition journal out of replacing/verifying so GUI boot can NEVER delete backup!
+        try { Write-Journal 'rollback_required' } catch {}
+        foreach ($rel in @($addedFileHashes.Keys)) {
+            $native = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $dst = [IO.Path]::Combine($app, $native)
+            try {
+                Check-Ancestors $app $rel
+                $dstState = Probe-FileState $dst
+                if ($dstState -eq 'dir') { throw "Unexpected directory at added target: $rel" }
+                if ($dstState -eq 'file') {
+                    if ((Sha256-File $dst) -eq $addedFileHashes[$rel]) {
+                        [IO.File]::Delete($dst)
+                    }
+                }
+            } catch {
+                $rollbackComplete = $false
+                $reason += '; could not remove added file: ' + $_.Exception.Message
+            }
+        }
+        for ($i = $replacedFiles.Count - 1; $i -ge 0; --$i) {
+            $rel = $replacedFiles[$i]
+            $native = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $dst = [IO.Path]::Combine($app, $native)
+            $bak = [IO.Path]::Combine($backup, $native)
+            try {
+                Check-Ancestors $backup $rel
+                Check-Ancestors $app $rel
+                $bakState = Probe-FileState $bak
+                if ($bakState -eq 'dir') { throw "Unexpected directory in backup: $rel" }
+                if ($bakState -eq 'file') {
+                    if (!$replacedFileHashes.ContainsKey($rel) -or (Sha256-File $bak) -ne $replacedFileHashes[$rel]) {
+                        throw "Backup file SHA-256 does not match original hash: $rel"
+                    }
+                    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+                    $dstState = Probe-FileState $dst
+                    if ($dstState -eq 'dir') { throw "Unexpected directory at target: $rel" }
+                    if ($dstState -eq 'file') { [IO.File]::Delete($dst) }
+                    [IO.File]::Move($bak, $dst)
+                } else {
+                    $dstState = Probe-FileState $dst
+                    if ($dstState -ne 'file' -or !$replacedFileHashes.ContainsKey($rel) -or (Sha256-File $dst) -ne $replacedFileHashes[$rel]) {
+                        throw "Backup missing and original file could not be verified: $rel"
+                    }
+                }
+            } catch {
+                $rollbackComplete = $false
+                $reason += '; could not restore backup: ' + $_.Exception.Message
+            }
+        }
+    }
+    $failedRecorded = $false
+    try {
+        Check-Entry $data
+        $failedObj = [ordered]@{ version = $newVersion; reason = $reason } | ConvertTo-Json
+        Write-FileAtomic $failedFile $failedObj
+        $failedRecorded = $true
+    } catch {
+        $rollbackComplete = $false
+        $reason += '; could not record failed version: ' + $_.Exception.Message
+    }
+    try {
+        Check-Entry $data
+        Write-FileAtomic $errorFile "Update failed: $reason (work: $workName)"
+    } catch {}
+    if ($lockAcquired) {
+        try {
+            if ([IO.Directory]::Exists($stage)) {
+                Check-Entry $stage
+                [IO.Directory]::Delete($stage, $true)
+            }
+        } catch {}
+    }
+    if ($lockAcquired -and $replaceStarted -and $rollbackComplete -and $failedRecorded) {
+        $journalRemoved = $false
+        try {
+            $jState = Probe-FileState $journalFile
+            if ($jState -eq 'file') {
+                [IO.File]::Delete($journalFile)
+            }
+            $journalRemoved = ($jState -ne 'dir')
+        } catch {}
+        if ($journalRemoved) {
+            try {
+                if ((Probe-FileState $recoverScriptFile) -eq 'file') {
+                    [IO.File]::Delete($recoverScriptFile)
+                }
+            } catch {}
+            try {
+                if ([IO.Directory]::Exists($work)) {
+                    Check-Entry $work
+                    [IO.Directory]::Delete($work, $true)
+                }
+            } catch {}
+        }
+    }
+    if ($null -ne $lock) { $lock.Dispose() }
+    exit 1
+}
+# Remove staged archive & extracted temp; keep $backup, $journalFile, and $recoverScriptFile until GUI confirms healthy boot.
+try {
+    Check-Entry $stage
+    [IO.Directory]::Delete($stage, $true)
+    if ([IO.File]::Exists($errorFile)) {
+        Check-Entry $errorFile
+        [IO.File]::Delete($errorFile)
+    }
+    if ([IO.Directory]::Exists($extract)) {
+        Check-Entry $extract
+        [IO.Directory]::Delete($extract, $true)
+    }
+} finally {
+    $lock.Dispose()
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ring::rand::SystemRandom;
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const FUTURE_PUBLISHED: &str = "2026-12-21T00:00:00Z";
+    const FUTURE_EXPIRES: &str = "2099-01-01T00:00:00Z";
+
+    fn next_version(bump: u64) -> String {
+        let [maj, min, pat] = parse_semver(CURRENT).unwrap();
+        format!("{maj}.{min}.{}", pat + bump)
+    }
+
+    struct MockTransport {
+        files: Mutex<HashMap<String, io::Result<Vec<u8>>>>,
+        calls: AtomicUsize,
+        delay_ms: u64,
+    }
+
+    impl MockTransport {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                files: Mutex::new(HashMap::new()),
+                calls: AtomicUsize::new(0),
+                delay_ms: 0,
+            })
+        }
+
+        fn with_delay(delay_ms: u64) -> Arc<Self> {
+            Arc::new(Self {
+                files: Mutex::new(HashMap::new()),
+                calls: AtomicUsize::new(0),
+                delay_ms,
+            })
+        }
+
+        fn set(&self, url: impl Into<String>, bytes: Vec<u8>) {
+            self.files.lock().unwrap().insert(url.into(), Ok(bytes));
+        }
+
+        fn set_err(&self, url: impl Into<String>, message: &'static str) {
+            self.files
+                .lock()
+                .unwrap()
+                .insert(url.into(), Err(io::Error::other(message)));
+        }
+
+        fn calls(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
+    }
+
+    impl UpdateTransport for MockTransport {
+        fn fetch_bytes(
+            &self,
+            _: &Channel,
+            url: &str,
+            max_bytes: u64,
+            cancel: &AtomicBool,
+        ) -> io::Result<Vec<u8>> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.delay_ms > 0 {
+                let steps = self.delay_ms / 10;
+                for _ in 0..steps.max(1) {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+                    }
+                    thread::sleep(std::time::Duration::from_millis(10));
+                }
+            }
+            if cancel.load(Ordering::Relaxed) {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"));
+            }
+            let files = self.files.lock().unwrap();
+            match files.get(url) {
+                Some(Ok(data)) => {
+                    if data.len() as u64 > max_bytes {
+                        Err(invalid("Mock response exceeded limit"))
+                    } else {
+                        Ok(data.clone())
+                    }
+                }
+                Some(Err(e)) => Err(io::Error::new(e.kind(), e.to_string())),
+                None => Err(io::Error::new(io::ErrorKind::NotFound, "offline")),
+            }
+        }
+
+        fn download_to_file(
+            &self,
+            channel: &Channel,
+            url: &str,
+            dest: &Path,
+            max_bytes: u64,
+            cancel: &AtomicBool,
+        ) -> io::Result<u64> {
+            let data = self.fetch_bytes(channel, url, max_bytes, cancel)?;
+            fs::write(dest, &data)?;
+            Ok(data.len() as u64)
+        }
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = 0xffff_ffffu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
+    fn build_stored_zip(entries: &[(&str, &[u8], u32)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for &(name, data, ext_attrs) in entries {
+            let offset = out.len() as u32;
+            let crc = crc32(data);
+            let len = data.len() as u32;
+            let name_bytes = name.as_bytes();
+            let name_len = name_bytes.len() as u16;
+            out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&len.to_le_bytes());
+            out.extend_from_slice(&name_len.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_bytes);
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+            central.extend_from_slice(&0x0314u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&len.to_le_bytes());
+            central.extend_from_slice(&name_len.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&ext_attrs.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name_bytes);
+        }
+        let cd_offset = out.len() as u32;
+        let cd_size = central.len() as u32;
+        let count = entries.len() as u16;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&count.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn keypair() -> (Ed25519KeyPair, Channel) {
+        let rng = SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pubkey: [u8; 32] = pair.public_key().as_ref().try_into().unwrap();
+        let channel = Channel {
+            manifest_url:
+                "https://github.com/cinornu/Rusty-Plumber/releases/latest/download/release-manifest.json"
+                    .into(),
+            pubkey,
+            channel: DEFAULT_CHANNEL.into(),
+        };
+        (pair, channel)
+    }
+
+    fn sign_manifest(pair: &Ed25519KeyPair, manifest: &Manifest) -> (Vec<u8>, Vec<u8>) {
+        let raw = serde_json::to_vec(manifest).unwrap();
+        let sig = pair.sign(&raw).as_ref().to_vec();
+        (raw, sig)
+    }
+
+    fn sample_zip_for_target() -> Vec<u8> {
+        let exe = if cfg!(windows) {
+            "rusty-plumber.exe"
+        } else {
+            "rusty-plumber"
+        };
+        build_stored_zip(&[(exe, b"binary-payload-v2", 0o100755 << 16)])
+    }
+
+    fn wait_idle(hub: &UpdateHub) -> ffi::UpdateStatus {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let st = hub.status();
+            if !st.busy {
+                return st;
+            }
+            assert!(std::time::Instant::now() < deadline);
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn make_manifest_for(version: &str, os: &str, zip: &[u8]) -> Manifest {
+        let url = format!(
+            "https://github.com/cinornu/Rusty-Plumber/releases/download/v{version}/rusty-plumber-{version}.zip"
+        );
+        Manifest {
+            schema: 1,
+            channel: DEFAULT_CHANNEL.into(),
+            version: version.into(),
+            published_at: FUTURE_PUBLISHED.into(),
+            expires_at: FUTURE_EXPIRES.into(),
+            notes: "Security fixes".into(),
+            packages: vec![PackageEntry {
+                os: os.into(),
+                arch: TARGET.arch.into(),
+                format: FORMAT.into(),
+                filename: format!("rusty-plumber-{version}.zip"),
+                url,
+                sha256: hex(&Sha256::digest(zip)),
+                size: zip.len() as u64,
+            }],
+        }
+    }
+
+    #[test]
+    fn t19_unconfigured_and_first_run_and_three_modes_and_offline() {
+        let v_next = next_version(1);
+        let dir = tempfile::tempdir().unwrap();
+        let transport = MockTransport::new();
+        let test_hub = new_test_update_hub(dir.path().to_string_lossy().into_owned());
+        assert!(!test_hub.status().configured);
+        assert!(!test_hub.status().can_self_install);
+        assert!(test_hub.check_updates(true, true));
+        assert_eq!(test_hub.status().detail, UNCONFIGURED);
+
+        let dev =
+            UpdateHub::new_with_install(dir.path().to_path_buf(), None, true, transport.clone());
+        assert!(!dev.status().configured);
+        assert!(dev.check_updates(true, true));
+        assert_eq!(transport.calls(), 0);
+
+        let (pair, channel) = keypair();
+        let zip = sample_zip_for_target();
+        let manifest = make_manifest_for(&v_next, TARGET.os, &zip);
+        let url = manifest.packages[0].url.clone();
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+        transport.set(&channel.manifest_url, raw);
+        transport.set(format!("{}.sig", channel.manifest_url), sig);
+        transport.set(&url, zip.clone());
+
+        let base_now = now_unix().max(1_700_000_000);
+        let hub = UpdateHub::new_with_install(
+            dir.path().to_path_buf(),
+            Some(channel.clone()),
+            true,
+            transport.clone(),
+        );
+        assert!(hub.status().configured);
+        assert!(hub.status().can_self_install);
+        assert!(!hub.check_at(false, false, base_now - 10_000));
+        assert_eq!(transport.calls(), 0);
+
+        hub.set_config(0, 0, 0);
+        assert!(!hub.check_at(false, true, base_now - 10_000));
+        assert_eq!(transport.calls(), 0);
+
+        hub.set_config(1, 0, 0);
+        assert!(hub.check_at(false, true, base_now - 10_000));
+        let st = wait_idle(&hub);
+        assert_eq!(st.state, State::Available as u8);
+        assert_eq!(st.available_version, v_next);
+        assert_eq!(st.last_check, base_now - 10_000);
+        assert!(!hub.check_at(false, true, base_now - 10_000 + 3600));
+
+        assert!(hub.download_update());
+        let st = wait_idle(&hub);
+        assert_eq!(st.state, State::Staged as u8);
+        // Switching mode 1 -> 0 preserves a MANUALLY approved staged update (H2).
+        hub.set_config(0, st.last_check, st.last_attempt);
+        assert_eq!(hub.status().state, State::Staged as u8);
+        assert!(hub.cancel_staged_update());
+        assert_eq!(hub.status().state, State::Idle as u8);
+
+        // Mode 2 auto-download -> switching 2 -> 1 revokes auto-staged update (H2).
+        hub.set_config(2, 0, 0);
+        assert!(hub.check_at(true, true, base_now - 5_000));
+        let st = wait_idle(&hub);
+        assert_eq!(st.state, State::Staged as u8);
+        hub.set_config(1, st.last_check, st.last_attempt);
+        assert_eq!(hub.status().state, State::Available as u8);
+        assert!(!update_dir(dir.path()).unwrap().join("staged").exists());
+
+        // M3 / ⑩: Windows-only manifest checked on Linux (or other OS) reports Available for manual download!
+        let other_os = if TARGET.os == "linux" {
+            "windows"
+        } else {
+            "linux"
+        };
+        let other_zip = build_stored_zip(&[(
+            if other_os == "windows" {
+                "rusty-plumber.exe"
+            } else {
+                "rusty-plumber"
+            },
+            b"other-os-bin",
+            0o100755 << 16,
+        )]);
+        let other_manifest = make_manifest_for(&v_next, other_os, &other_zip);
+        let (oraw, osig) = sign_manifest(&pair, &other_manifest);
+        let other_transport = MockTransport::new();
+        other_transport.set(&channel.manifest_url, oraw);
+        other_transport.set(format!("{}.sig", channel.manifest_url), osig);
+        let other_dir = tempfile::tempdir().unwrap();
+        let other_hub = UpdateHub::new_with_install(
+            other_dir.path().to_path_buf(),
+            Some(channel.clone()),
+            true,
+            other_transport,
+        );
+        other_hub.set_config(2, 0, 0);
+        assert!(other_hub.check_at(true, true, base_now - 2_000));
+        let ost_other = wait_idle(&other_hub);
+        assert_eq!(ost_other.state, State::Available as u8);
+        assert_eq!(ost_other.available_version, v_next);
+        assert!(!ost_other.can_self_install);
+        assert!(!other_hub.download_update());
+
+        // Offline failure persists last_attempt without updating last_check (⑧).
+        let offline_dir = tempfile::tempdir().unwrap();
+        let offline = MockTransport::new();
+        offline.set_err(&channel.manifest_url, "network unreachable");
+        let off_hub = UpdateHub::new_with_install(
+            offline_dir.path().to_path_buf(),
+            Some(channel.clone()),
+            true,
+            offline,
+        );
+        off_hub.set_config(1, 0, 0);
+        assert!(off_hub.check_at(true, true, base_now - 3600));
+        let ost = wait_idle(&off_hub);
+        assert_eq!(ost.state, State::Error as u8);
+        assert_eq!(ost.last_check, 0);
+        assert_eq!(ost.last_attempt, base_now - 3600);
+        // After restart with persisted last_attempt, auto-check within 24h is suppressed!
+        let off_hub2 = UpdateHub::new_with_install(
+            offline_dir.path().to_path_buf(),
+            Some(channel),
+            true,
+            MockTransport::new(),
+        );
+        off_hub2.set_config(1, ost.last_check, ost.last_attempt);
+        assert!(!off_hub2.check_at(false, true, base_now));
+    }
+
+    #[test]
+    fn t20_rejects_bad_sig_expiry_channel_redirects_downgrade_and_unsafe_zips() {
+        let v_next = next_version(1);
+        let (pair, channel) = keypair();
+        let zip = sample_zip_for_target();
+        let now = parse_utc_timestamp("2026-12-21T12:00:00Z").unwrap();
+
+        // M1 / ⑨: redirect allowlist including signed GitHub CDN URLs with %2F and %3D in query string!
+        assert!(channel.trusts_redirect(
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/123?X-Amz-Credential=abc%2F20261221%2Fus-east-1%2Fs3%2Faws4_request&response-content-disposition=attachment%3B%20filename%3Dapp.zip"
+        ));
+        assert!(channel.trusts_redirect(
+            "https://release-assets.githubusercontent.com/github-production-release-asset/bar?sig=a%2Fb%3D"
+        ));
+        // Encoded slash in PATHNAME must still be rejected!
+        assert!(
+            !channel
+                .trusts_redirect("https://objects.githubusercontent.com/path%2Ftraversal/file.zip")
+        );
+        assert!(!channel.trusts_redirect("https://evil.example/payload.zip"));
+        assert!(!channel.trusts_redirect("http://objects.githubusercontent.com/a"));
+        assert!(
+            !channel
+                .trusts_redirect("https://github.com/other/repo/releases/download/v0.2.0/app.zip")
+        );
+        assert!(!channel.trusts_redirect("https://objects.githubusercontent.com:8443/payload.zip"));
+
+        let manifest = make_manifest_for(&v_next, TARGET.os, &zip);
+        let (raw, mut sig) = sign_manifest(&pair, &manifest);
+        sig[0] ^= 0xff;
+        assert!(
+            validate_release(
+                &channel,
+                SignedManifest {
+                    manifest: String::from_utf8(raw).unwrap(),
+                    signature: hex(&sig),
+                },
+                CURRENT,
+                TARGET,
+                now
+            )
+            .is_err()
+        );
+
+        let mut expired = make_manifest_for(&v_next, TARGET.os, &zip);
+        expired.published_at = "2026-01-01T00:00:00Z".into();
+        expired.expires_at = "2026-06-01T00:00:00Z".into();
+        let (eraw, esig) = sign_manifest(&pair, &expired);
+        assert!(
+            validate_release(
+                &channel,
+                SignedManifest {
+                    manifest: String::from_utf8(eraw).unwrap(),
+                    signature: hex(&esig),
+                },
+                CURRENT,
+                TARGET,
+                now
+            )
+            .is_err()
+        );
+
+        let mut beta = make_manifest_for(&v_next, TARGET.os, &zip);
+        beta.channel = "beta".into();
+        let (braw, bsig) = sign_manifest(&pair, &beta);
+        assert!(
+            validate_release(
+                &channel,
+                SignedManifest {
+                    manifest: String::from_utf8(braw).unwrap(),
+                    signature: hex(&bsig),
+                },
+                CURRENT,
+                TARGET,
+                now
+            )
+            .is_err()
+        );
+
+        let older = make_manifest_for("0.0.9", TARGET.os, &zip);
+        let (oraw, osig) = sign_manifest(&pair, &older);
+        assert!(
+            validate_release(
+                &channel,
+                SignedManifest {
+                    manifest: String::from_utf8(oraw).unwrap(),
+                    signature: hex(&osig),
+                },
+                CURRENT,
+                TARGET,
+                now
+            )
+            .is_err()
+        );
+
+        // ⑩: valid staged.json + corrupt package.zip MUST be rejected at startup!
+        let dir = tempfile::tempdir().unwrap();
+        let udir = update_dir(dir.path()).unwrap();
+        fs::create_dir_all(udir.join("staged")).unwrap();
+        let (vraw, vsig) = sign_manifest(&pair, &manifest);
+        let rec = StagedRecord {
+            signed: SignedManifest {
+                manifest: String::from_utf8(vraw).unwrap(),
+                signature: hex(&vsig),
+            },
+            origin: StageOrigin::Manual,
+            files: vec![if cfg!(windows) {
+                "rusty-plumber.exe".into()
+            } else {
+                "rusty-plumber".into()
+            }],
+        };
+        fs::write(
+            udir.join("staged/staged.json"),
+            serde_json::to_vec(&rec).unwrap(),
+        )
+        .unwrap();
+        let mut corrupt_zip = zip.clone();
+        corrupt_zip[0] ^= 0xff;
+        fs::write(udir.join("staged/package.zip"), &corrupt_zip).unwrap();
+        let corrupt_hub = UpdateHub::new_with_install(
+            dir.path().to_path_buf(),
+            Some(channel),
+            true,
+            MockTransport::new(),
+        );
+        assert_eq!(corrupt_hub.status().state, State::Error as u8);
+    }
+
+    #[test]
+    fn h3_h4_h5_journal_security_hash_checked_rollback_boot_confirm_and_failed_quarantine() {
+        let v_next = next_version(1);
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let userdata = app.join("userdata");
+        let data_update = userdata.join("data/update");
+        fs::create_dir_all(app.join("assets/logs")).unwrap();
+        fs::create_dir_all(&data_update).unwrap();
+        fs::write(app.join("rusty-plumber"), b"old-bin-current").unwrap();
+        fs::write(app.join("assets/theme.qss"), b"old-theme").unwrap();
+        fs::write(app.join("assets/logs/user.log"), b"precious-user-log").unwrap();
+        fs::write(userdata.join("settings.toml"), b"complete = true\n").unwrap();
+
+        // ①: Journal with traversal work_name is strictly rejected without touching outside dirs.
+        let outside = dir.path().join("innocent_user_dir");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("keep.txt"), b"keep").unwrap();
+        let evil_journal = UpdateJournal {
+            version: v_next.clone(),
+            previous_version: CURRENT.into(),
+            work_name: "../innocent_user_dir".into(),
+            phase: "replacing".into(),
+            replaced_files: vec![],
+            replaced_file_hashes: HashMap::new(),
+            added_file_hashes: HashMap::new(),
+        };
+        assert!(recover_from_journal(&app, &data_update, &evil_journal, "test").is_err());
+        assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"keep");
+
+        let work_name = ".update-work1";
+        let work = app.join(work_name);
+        let extracted = work.join("extracted");
+        let backup = work.join("backup");
+        fs::create_dir_all(extracted.join("assets")).unwrap();
+        fs::write(extracted.join("rusty-plumber"), b"new-bin").unwrap();
+        fs::write(extracted.join("assets/theme.qss"), b"new-theme").unwrap();
+        fs::write(extracted.join("new-helper.dat"), b"added-by-update").unwrap();
+        let expected = vec![
+            "assets/theme.qss".to_owned(),
+            "new-helper.dat".to_owned(),
+            "rusty-plumber".to_owned(),
+        ];
+
+        // H5: extra unverified file rejected.
+        fs::write(extracted.join("injected.dll"), b"evil").unwrap();
+        assert!(apply_staged_files(&app, work_name, &data_update, &v_next, &expected, "").is_err());
+        fs::remove_file(extracted.join("injected.dll")).unwrap();
+
+        // Normal file-level apply succeeds, keeps backup & pending_boot journal.
+        apply_staged_files(
+            &app,
+            work_name,
+            &data_update,
+            &v_next,
+            &expected,
+            &app.join("assets/logs").to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(app.join("rusty-plumber")).unwrap(), b"new-bin");
+        assert_eq!(
+            fs::read(app.join("new-helper.dat")).unwrap(),
+            b"added-by-update"
+        );
+        assert_eq!(
+            fs::read(app.join("assets/logs/user.log")).unwrap(),
+            b"precious-user-log"
+        );
+        assert!(data_update.join("journal.json").exists());
+        assert!(backup.join("rusty-plumber").exists());
+
+        // ⑥: Simulate another process replacing `new-helper.dat` with unrelated user content before rollback:
+        // hash-checked rollback MUST NOT delete the unrelated file!
+        fs::write(app.join("new-helper.dat"), b"unrelated-user-content").unwrap();
+        let recovered_msg = inspect_journal_on_startup(&userdata, Some(&app), CURRENT);
+        assert!(matches!(recovered_msg, JournalStartup::Recovered(_)));
+        assert_eq!(
+            fs::read(app.join("rusty-plumber")).unwrap(),
+            b"old-bin-current"
+        );
+        assert_eq!(
+            fs::read(app.join("new-helper.dat")).unwrap(),
+            b"unrelated-user-content"
+        );
+        assert_eq!(read_failed_version(&data_update).unwrap().version, v_next);
+
+        // ④: Failed auto-staged update on disk is quarantined at startup instead of restored as Staged!
+        let (pair, channel) = keypair();
+        let zip = sample_zip_for_target();
+        let manifest = make_manifest_for(&v_next, TARGET.os, &zip);
+        let (vraw, vsig) = sign_manifest(&pair, &manifest);
+        fs::create_dir_all(data_update.join("staged")).unwrap();
+        fs::write(data_update.join("staged/package.zip"), &zip).unwrap();
+        let rec = StagedRecord {
+            signed: SignedManifest {
+                manifest: String::from_utf8(vraw).unwrap(),
+                signature: hex(&vsig),
+            },
+            origin: StageOrigin::Auto,
+            files: vec![if cfg!(windows) {
+                "rusty-plumber.exe".into()
+            } else {
+                "rusty-plumber".into()
+            }],
+        };
+        fs::write(
+            data_update.join("staged/staged.json"),
+            serde_json::to_vec(&rec).unwrap(),
+        )
+        .unwrap();
+        let hub = UpdateHub::new_with_install(
+            userdata.clone(),
+            Some(channel),
+            true,
+            MockTransport::new(),
+        );
+        assert_eq!(hub.status().state, State::Available as u8);
+        assert!(!data_update.join("staged").exists());
+
+        // ②: Boot confirmation deletes backup/journal ONLY when confirm_journal_boot runs with matching version.
+        let work_name2 = ".update-work2";
+        fs::create_dir_all(app.join(work_name2).join("backup")).unwrap();
+        atomic_write_json(
+            &app.join(work_name2).join("transaction.json"),
+            &WorkMarker {
+                version: CURRENT.into(),
+                previous_version: "0.0.1".into(),
+                work_name: work_name2.into(),
+            },
+        )
+        .unwrap();
+        let j2 = UpdateJournal {
+            version: CURRENT.into(),
+            previous_version: "0.0.1".into(),
+            work_name: work_name2.into(),
+            phase: "pending_boot".into(),
+            replaced_files: vec!["rusty-plumber".into()],
+            replaced_file_hashes: HashMap::from([(
+                "rusty-plumber".into(),
+                hex(&Sha256::digest(b"old-bin-current")),
+            )]),
+            added_file_hashes: HashMap::new(),
+        };
+        atomic_write_json(&data_update.join("journal.json"), &j2).unwrap();
+        // inspect_journal_on_startup holds pending_boot in blocked state until confirm_healthy_startup() succeeds (M1).
+        assert_eq!(
+            inspect_journal_on_startup(&userdata, Some(&app), CURRENT),
+            JournalStartup::PendingBoot
+        );
+        assert!(data_update.join("journal.json").exists());
+        assert!(app.join(work_name2).exists());
+        // confirm_journal_boot cleans up after GUI opens!
+        assert!(confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap());
+        assert!(!data_update.join("journal.json").exists());
+        assert!(!app.join(work_name2).exists());
+    }
+
+    #[test]
+    fn h1_to_h5_m1_m2_journal_validation_phases_paths_and_recovery_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("앱폴더");
+        let userdata = app.join("userdata");
+        let data_update = userdata.join("data/update");
+        fs::create_dir_all(&data_update).unwrap();
+        fs::write(app.join("rusty-plumber"), b"bin-v1").unwrap();
+
+        // H4: Standard Portable layout check accepts ONLY `<app>/userdata`.
+        let app_canon = fs::canonicalize(&app).unwrap();
+        assert!(is_standard_portable_userdata(&app_canon, &userdata).unwrap());
+        assert!(!is_standard_portable_userdata(&app_canon, &userdata.join("nested")).unwrap());
+        assert!(!is_standard_portable_userdata(&app_canon, &app.join("custom")).unwrap());
+        assert!(!is_standard_portable_userdata(&app_canon, &dir.path().join("elsewhere")).unwrap());
+
+        // M1: Multi-byte UTF-8 paths never panic in case-insensitive component prefix checks.
+        let korean_log = app.join("로그폴더/테스트");
+        fs::create_dir_all(&korean_log).unwrap();
+        assert!(strip_prefix_components(&korean_log, &app, true).is_some());
+        assert!(
+            check_no_log_dir_collision(
+                &app,
+                &korean_log.to_string_lossy(),
+                &["assets/theme.qss".into()]
+            )
+            .is_ok()
+        );
+        assert!(
+            check_no_log_dir_collision(
+                &app,
+                &app.join("assets").to_string_lossy(),
+                &["assets/theme.qss".into()]
+            )
+            .is_err()
+        );
+
+        // H1: Missing work/backup/marker or invalid paths in journal are rejected without deleting journal.
+        let bad_hash_journal = UpdateJournal {
+            version: next_version(1),
+            previous_version: CURRENT.into(),
+            work_name: ".update-missing".into(),
+            phase: "replacing".into(),
+            replaced_files: vec!["rusty-plumber".into()],
+            replaced_file_hashes: HashMap::new(),
+            added_file_hashes: HashMap::from([("new.dll".into(), "not-hex".into())]),
+        };
+        assert!(validate_journal(&bad_hash_journal).is_err());
+
+        let missing_work_journal = UpdateJournal {
+            version: next_version(1),
+            previous_version: CURRENT.into(),
+            work_name: ".update-missing".into(),
+            phase: "replacing".into(),
+            replaced_files: vec!["rusty-plumber".into()],
+            replaced_file_hashes: HashMap::new(),
+            added_file_hashes: HashMap::new(),
+        };
+        assert!(recover_from_journal(&app, &data_update, &missing_work_journal, "test").is_err());
+
+        // H1: Symlinked ancestor directory under app is rejected during rollback!
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside-target");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("victim.dat"), b"victim-content").unwrap();
+            let victim_hash = sha256_file(&outside.join("victim.dat")).unwrap();
+            std::os::unix::fs::symlink(&outside, app.join("sublink")).unwrap();
+            let wn = ".update-symtest";
+            fs::create_dir_all(app.join(wn).join("backup")).unwrap();
+            atomic_write_json(
+                &app.join(wn).join("transaction.json"),
+                &WorkMarker {
+                    version: next_version(1),
+                    previous_version: CURRENT.into(),
+                    work_name: wn.into(),
+                },
+            )
+            .unwrap();
+            let sym_journal = UpdateJournal {
+                version: next_version(1),
+                previous_version: CURRENT.into(),
+                work_name: wn.into(),
+                phase: "rollback_required".into(),
+                replaced_files: vec![],
+                replaced_file_hashes: HashMap::new(),
+                added_file_hashes: HashMap::from([("sublink/victim.dat".into(), victim_hash)]),
+            };
+            assert!(recover_from_journal(&app, &data_update, &sym_journal, "sym").is_err());
+            assert_eq!(
+                fs::read(outside.join("victim.dat")).unwrap(),
+                b"victim-content"
+            );
+            let _ = fs::remove_file(app.join("sublink"));
+            let _ = fs::remove_dir_all(app.join(wn));
+        }
+
+        // H3: `verifying` and `rollback_required` journals are NEVER confirmed as healthy boot!
+        for phase in ["verifying", "rollback_required"] {
+            let wn = format!(".update-{phase}");
+            fs::create_dir_all(app.join(&wn).join("backup")).unwrap();
+            fs::write(app.join(&wn).join("backup/rusty-plumber"), b"old-bin").unwrap();
+            atomic_write_json(
+                &app.join(&wn).join("transaction.json"),
+                &WorkMarker {
+                    version: CURRENT.into(),
+                    previous_version: "0.0.1".into(),
+                    work_name: wn.clone(),
+                },
+            )
+            .unwrap();
+            let j = UpdateJournal {
+                version: CURRENT.into(),
+                previous_version: "0.0.1".into(),
+                work_name: wn.clone(),
+                phase: phase.into(),
+                replaced_files: vec!["rusty-plumber".into()],
+                replaced_file_hashes: HashMap::from([(
+                    "rusty-plumber".into(),
+                    hex(&Sha256::digest(b"old-bin")),
+                )]),
+                added_file_hashes: HashMap::new(),
+            };
+            atomic_write_json(&data_update.join("journal.json"), &j).unwrap();
+            assert!(!confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap());
+            assert!(data_update.join("journal.json").exists());
+            assert!(matches!(
+                inspect_journal_on_startup(&userdata, Some(&app), CURRENT),
+                JournalStartup::Recovered(_)
+            ));
+            assert_eq!(fs::read(app.join("rusty-plumber")).unwrap(), b"old-bin");
+        }
+
+        // M2: Unresolved/corrupt journal sets recovery_blocked, preserves error detail, and blocks checks/cancel!
+        fs::write(data_update.join("journal.json"), b"{corrupt-json").unwrap();
+        let (_pair, channel) = keypair();
+        let hub = UpdateHub::new_with_app_dir(
+            userdata.clone(),
+            Some(app.clone()),
+            Some(channel),
+            true,
+            MockTransport::new(),
+        );
+        let st = hub.status();
+        assert_eq!(st.state, State::Error as u8);
+        assert!(st.detail.contains("Corrupt update journal"));
+        assert!(!st.can_self_install);
+        assert!(!hub.check_at(false, true, now_unix()));
+        assert!(!hub.check_at(true, true, now_unix()));
+        assert!(!hub.download_update());
+        assert!(!hub.cancel_staged_update());
+        assert!(!hub.launch_staged_update_on_exit());
+        assert!(hub.status().detail.contains("Corrupt update journal"));
+        // Once unresolved journal is manually resolved/removed, cancel unblocks.
+        fs::remove_file(data_update.join("journal.json")).unwrap();
+        assert!(hub.cancel_staged_update());
+        assert_eq!(hub.status().state, State::Idle as u8);
+    }
+
+    #[test]
+    fn m4_m5_job_id_cancel_race_and_future_clock_clamp() {
+        let v_next = next_version(1);
+        let dir = tempfile::tempdir().unwrap();
+        let (pair, channel) = keypair();
+        let zip = sample_zip_for_target();
+        let manifest = make_manifest_for(&v_next, TARGET.os, &zip);
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+
+        let slow = MockTransport::with_delay(300);
+        slow.set(&channel.manifest_url, raw.clone());
+        slow.set(format!("{}.sig", channel.manifest_url), sig.clone());
+        slow.set(&manifest.packages[0].url, zip.clone());
+
+        let hub = UpdateHub::new_with_install(dir.path().to_path_buf(), Some(channel), true, slow);
+
+        // M5 / ⑧: future timestamps clamped to 0.
+        let future = now_unix() + 10_000_000;
+        hub.set_config(1, future, future);
+        assert_eq!(hub.status().last_check, 0);
+        assert_eq!(hub.status().last_attempt, 0);
+
+        // ⑦: Start slow download, cancel, immediately start a fresh download -> old cancelled worker
+        // MUST NOT delete the new worker's staged update!
+        assert!(hub.check_at(true, true, now_unix()));
+        let st = wait_idle(&hub);
+        assert_eq!(st.state, State::Available as u8);
+        assert!(hub.download_update());
+        assert!(hub.cancel_staged_update());
+        assert_eq!(hub.status().state, State::Available as u8);
+        assert!(hub.download_update());
+        let st2 = wait_idle(&hub);
+        assert_eq!(st2.state, State::Staged as u8);
+        thread::sleep(std::time::Duration::from_millis(350));
+        assert_eq!(hub.status().state, State::Staged as u8);
+        assert!(
+            update_dir(dir.path())
+                .unwrap()
+                .join("staged/package.zip")
+                .exists()
+        );
+    }
+
+    #[test]
+    fn l1_python_release_manifest_interoperates_with_rust_verifier_and_helper_ast() {
+        let v_next = next_version(1);
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-manifest.py");
+        assert!(
+            Command::new("python3").arg("--version").output().is_ok(),
+            "python3 is required for manifest interoperability test"
+        );
+        assert!(
+            Command::new("openssl").arg("version").output().is_ok(),
+            "openssl is required for manifest interoperability test"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let priv_pem = dir.path().join("ed25519.pem");
+        let pub_pem = dir.path().join("ed25519.pub.pem");
+        assert!(
+            Command::new("openssl")
+                .args(["genpkey", "-algorithm", "ED25519", "-out"])
+                .arg(&priv_pem)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("openssl")
+                .args(["pkey", "-in"])
+                .arg(&priv_pem)
+                .args(["-pubout", "-out"])
+                .arg(&pub_pem)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let zip_path = dir.path().join(format!("rusty-plumber-{v_next}.zip"));
+        fs::write(&zip_path, sample_zip_for_target()).unwrap();
+        let manifest_path = dir.path().join("release-manifest.json");
+        let sig_path = dir.path().join("release-manifest.json.sig");
+
+        let pkg_arg = format!(
+            "{}:{}:{}:{}",
+            TARGET.os,
+            TARGET.arch,
+            FORMAT,
+            zip_path.display()
+        );
+        assert!(
+            Command::new("python3")
+                .arg(&script)
+                .args([
+                    "generate",
+                    "--version",
+                    &v_next,
+                    "--channel",
+                    "stable",
+                    "--expires-days",
+                    "30",
+                    "--package",
+                    &pkg_arg,
+                    "--out"
+                ])
+                .arg(&manifest_path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("python3")
+                .arg(&script)
+                .args(["sign", "--manifest"])
+                .arg(&manifest_path)
+                .arg("--key")
+                .arg(&priv_pem)
+                .arg("--out")
+                .arg(&sig_path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let pub_hex_out = Command::new("python3")
+            .arg(&script)
+            .args(["pubkey-hex", "--pubkey"])
+            .arg(&pub_pem)
+            .output()
+            .unwrap();
+        assert!(pub_hex_out.status.success());
+        let pub_hex = String::from_utf8(pub_hex_out.stdout).unwrap();
+        let channel = Channel::from_env(
+            Some("https://github.com/cinornu/Rusty-Plumber/releases/latest/download/release-manifest.json"),
+            Some(pub_hex.trim()),
+            Some("stable"),
+        )
+        .unwrap();
+        let signed = SignedManifest {
+            manifest: fs::read_to_string(&manifest_path).unwrap(),
+            signature: hex(&fs::read(&sig_path).unwrap()),
+        };
+        let rel = validate_release(&channel, signed, CURRENT, TARGET, now_unix())
+            .unwrap()
+            .unwrap();
+        assert_eq!(rel.version, v_next);
+
+        assert!(WINDOWS_HELPER.contains("Restrict-OwnerOnly"));
+        assert!(WINDOWS_HELPER.contains("Write-TransactionMarker"));
+        assert!(WINDOWS_HELPER.contains("Write-Journal 'replacing'"));
+        assert!(WINDOWS_HELPER.contains("Write-Journal 'verifying'"));
+        assert!(WINDOWS_HELPER.contains("Write-Journal 'pending_boot'"));
+        assert!(WINDOWS_HELPER.contains("Write-Journal 'rollback_required'"));
+        assert!(WINDOWS_HELPER.contains("--verify-install"));
+        assert!(WINDOWS_HELPER.contains("ReadToEndAsync()"));
+        assert!(WINDOWS_HELPER.contains("$probeOut.Trim() -ne ('rusty-plumber ' + $newVersion)"));
+        assert!(WINDOWS_HELPER.contains("SetEquals"));
+        assert!(WINDOWS_HELPER.contains("Write-RecoveryScript"));
+        let start_marker = "$script = @'\n";
+        let start_idx = WINDOWS_HELPER.find(start_marker).unwrap() + start_marker.len();
+        let end_idx = WINDOWS_HELPER[start_idx..].find("\n'@").unwrap() + start_idx;
+        let recover_script = &WINDOWS_HELPER[start_idx..end_idx];
+        assert_eq!(recover_script, WINDOWS_RECOVERY_SCRIPT);
+        assert!(recover_script.contains("Check-RelPath"));
+        assert!(recover_script.contains("Check-Ancestors"));
+        assert!(recover_script.contains("Probe-FileState"));
+        assert!(recover_script.contains("replaced_file_hashes"));
+        assert!(recover_script.contains("RP_UPDATE_WAIT_PID"));
+        assert!(recover_script.contains("RP_UPDATE_DATA"));
+        assert!(recover_script.contains("Backup file SHA-256 does not match original hash"));
+        assert!(recover_script.contains("phase = 'rollback_required'"));
+        assert!(recover_script.contains("transaction.json"));
+        assert!(recover_script.contains("failed-version.json"));
+        assert!(recover_script.contains("staged"));
+        for (label, ps_src) in [
+            ("WINDOWS_HELPER", WINDOWS_HELPER),
+            ("recover-update.ps1", recover_script),
+        ] {
+            if let Ok(out) = Command::new("pwsh")
+                .args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    "$err = $null; $tok = $null; [void][System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(), [ref]$tok, [ref]$err); if ($err.Count -gt 0) { $err | ForEach-Object { Write-Error $_.Message }; exit 1 }",
+                ])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .and_then(|mut child| {
+                    child
+                        .stdin
+                        .take()
+                        .unwrap()
+                        .write_all(ps_src.as_bytes())?;
+                    child.wait_with_output()
+                })
+            {
+                assert!(
+                    out.status.success(),
+                    "{label} PowerShell syntax error: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn h1_h2_m1_m2_recovery_preserves_journal_on_hash_mismatch_symlink_and_failed_boot_confirm() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let userdata = app.join("userdata");
+        let data_update = userdata.join("data/update");
+        fs::create_dir_all(&data_update).unwrap();
+
+        // H1: Missing backup with non-original target file fails recovery and preserves journal & work dir.
+        let wn = ".update-hashcheck";
+        let work = app.join(wn);
+        fs::create_dir_all(work.join("backup")).unwrap();
+        atomic_write_json(
+            &work.join("transaction.json"),
+            &WorkMarker {
+                version: next_version(1),
+                previous_version: CURRENT.into(),
+                work_name: wn.into(),
+            },
+        )
+        .unwrap();
+        fs::write(app.join("rusty-plumber"), b"corrupt-new-binary").unwrap();
+        let orig_hash = hex(&Sha256::digest(b"genuine-old-binary"));
+        let j_mismatch = UpdateJournal {
+            version: next_version(1),
+            previous_version: CURRENT.into(),
+            work_name: wn.into(),
+            phase: "rollback_required".into(),
+            replaced_files: vec!["rusty-plumber".into()],
+            replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash.clone())]),
+            added_file_hashes: HashMap::new(),
+        };
+        atomic_write_json(&data_update.join("journal.json"), &j_mismatch).unwrap();
+        assert!(recover_from_journal(&app, &data_update, &j_mismatch, "test").is_err());
+        assert!(data_update.join("journal.json").exists());
+        assert!(work.exists());
+
+        // High 1: Missing original hash in replaced_file_hashes is rejected by validate_journal & recover_from_journal.
+        let j_missing_hash = UpdateJournal {
+            version: next_version(1),
+            previous_version: CURRENT.into(),
+            work_name: wn.into(),
+            phase: "rollback_required".into(),
+            replaced_files: vec!["rusty-plumber".into()],
+            replaced_file_hashes: HashMap::new(),
+            added_file_hashes: HashMap::new(),
+        };
+        assert!(validate_journal(&j_missing_hash).is_err());
+        atomic_write_json(&data_update.join("journal.json"), &j_missing_hash).unwrap();
+        assert!(recover_from_journal(&app, &data_update, &j_missing_hash, "test").is_err());
+        assert!(data_update.join("journal.json").exists());
+        assert!(work.exists());
+
+        // High 3 + High 2: Corrupted backup file is rejected BEFORE deleting target file,
+        // AND starting recovery on a `pending_boot` journal persists `rollback_required` before mutating files!
+        fs::write(work.join("backup/rusty-plumber"), b"corrupted-backup-bytes").unwrap();
+        fs::write(app.join("rusty-plumber"), b"intact-current-binary").unwrap();
+        let j_corrupt_bak = UpdateJournal {
+            version: CURRENT.into(),
+            previous_version: "0.0.1".into(),
+            work_name: wn.into(),
+            phase: "pending_boot".into(),
+            replaced_files: vec!["rusty-plumber".into()],
+            replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash.clone())]),
+            added_file_hashes: HashMap::new(),
+        };
+        atomic_write_json(
+            &work.join("transaction.json"),
+            &WorkMarker {
+                version: CURRENT.into(),
+                previous_version: "0.0.1".into(),
+                work_name: wn.into(),
+            },
+        )
+        .unwrap();
+        atomic_write_json(&data_update.join("journal.json"), &j_corrupt_bak).unwrap();
+        assert!(recover_from_journal(&app, &data_update, &j_corrupt_bak, "manual").is_err());
+        // Target file was NOT deleted before backup integrity check!
+        assert_eq!(
+            fs::read(app.join("rusty-plumber")).unwrap(),
+            b"intact-current-binary"
+        );
+        // Journal was transitioned from `pending_boot` to `rollback_required` BEFORE mutation,
+        // so next GUI boot cannot confirm and delete backup!
+        let persisted_j: UpdateJournal =
+            serde_json::from_slice(&fs::read(data_update.join("journal.json")).unwrap()).unwrap();
+        assert_eq!(persisted_j.phase, "rollback_required");
+        assert!(!confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap());
+        assert!(work.exists());
+        let _ = fs::remove_file(work.join("backup/rusty-plumber"));
+
+        // M1: pending_boot journal blocks check_updates/download_update until confirm_healthy_startup succeeds,
+        // and keeps recovery_blocked=true when confirmation fails (missing ownership marker).
+        let _ = fs::remove_file(work.join("transaction.json"));
+        let j_boot = UpdateJournal {
+            version: CURRENT.into(),
+            previous_version: "0.0.1".into(),
+            work_name: wn.into(),
+            phase: "pending_boot".into(),
+            replaced_files: vec!["rusty-plumber".into()],
+            replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash.clone())]),
+            added_file_hashes: HashMap::new(),
+        };
+        atomic_write_json(&data_update.join("journal.json"), &j_boot).unwrap();
+        let (pair, channel) = keypair();
+        let transport = MockTransport::new();
+        let hub = UpdateHub::new_with_app_dir(
+            userdata.clone(),
+            Some(app.clone()),
+            Some(channel.clone()),
+            true,
+            transport.clone(),
+        );
+        assert!(hub.status().recovery_blocked);
+        assert!(!hub.check_at(true, true, now_unix()));
+        assert_eq!(transport.calls(), 0);
+        hub.confirm_healthy_startup();
+        let after = hub.status();
+        assert!(after.recovery_blocked);
+        assert_eq!(after.state, State::Error as u8);
+        assert!(!hub.check_at(true, true, now_unix()));
+        assert!(!hub.download_update());
+        assert!(data_update.join("journal.json").exists());
+
+        // Medium: If a journal appears mid-check while auto mode is enabled, auto-download/staging is blocked!
+        let dir_mid = tempfile::tempdir().unwrap();
+        let root_mid = dir_mid.path().join("userdata");
+        let mid_update = root_mid.join("data/update");
+        fs::create_dir_all(&mid_update).unwrap();
+        let v_next = next_version(1);
+        let zip = sample_zip_for_target();
+        let manifest = make_manifest_for(&v_next, TARGET.os, &zip);
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+        let slow = MockTransport::with_delay(200);
+        slow.set(&channel.manifest_url, raw);
+        slow.set(format!("{}.sig", channel.manifest_url), sig);
+        slow.set(&manifest.packages[0].url, zip);
+        let hub_mid =
+            UpdateHub::new_with_install(root_mid.clone(), Some(channel.clone()), true, slow);
+        hub_mid.set_config(2, 0, 0);
+        assert!(hub_mid.check_at(true, true, now_unix()));
+        // Inject a journal while manifest fetch is in flight.
+        fs::write(mid_update.join("journal.json"), b"{pending}").unwrap();
+        let mid_st = wait_idle(&hub_mid);
+        assert!(mid_st.recovery_blocked);
+        assert_eq!(mid_st.state, State::Error as u8);
+        assert!(!mid_update.join("staged").exists());
+
+        // H2: Symlinked userdata/data/update is rejected by update_dir() and blocks startup.
+        #[cfg(unix)]
+        {
+            let dir2 = tempfile::tempdir().unwrap();
+            let outside = dir2.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            let root2 = dir2.path().join("userdata");
+            fs::create_dir_all(root2.join("data")).unwrap();
+            std::os::unix::fs::symlink(&outside, root2.join("data/update")).unwrap();
+            assert!(update_dir(&root2).is_err());
+            assert!(matches!(
+                inspect_journal_on_startup(&root2, None, CURRENT),
+                JournalStartup::Blocked(_)
+            ));
+            let hub2 =
+                UpdateHub::new_with_install(root2, Some(channel), true, MockTransport::new());
+            assert!(hub2.status().recovery_blocked);
+        }
+    }
+
+    #[test]
+    fn high1_confirm_boot_rechecks_journal_under_lock_and_preserves_rollback_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let userdata = app.join("userdata");
+        let data_update = userdata.join("data/update");
+        fs::create_dir_all(&data_update).unwrap();
+
+        let wn = ".update-lockrace";
+        let work = app.join(wn);
+        fs::create_dir_all(work.join("backup")).unwrap();
+        fs::write(work.join("backup/rusty-plumber"), b"old-good-binary").unwrap();
+        fs::write(app.join("rusty-plumber"), b"new-binary").unwrap();
+        atomic_write_json(
+            &work.join("transaction.json"),
+            &WorkMarker {
+                version: CURRENT.into(),
+                previous_version: "0.0.1".into(),
+                work_name: wn.into(),
+            },
+        )
+        .unwrap();
+
+        let orig_hash = hex(&Sha256::digest(b"old-good-binary"));
+        let mut journal = UpdateJournal {
+            version: CURRENT.into(),
+            previous_version: "0.0.1".into(),
+            work_name: wn.into(),
+            phase: "pending_boot".into(),
+            replaced_files: vec!["rusty-plumber".into()],
+            replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash)]),
+            added_file_hashes: HashMap::new(),
+        };
+        write_journal_atomic(&data_update.join("journal.json"), &journal).unwrap();
+
+        // While another recovery holds .update-lock, confirm_journal_boot MUST fail and preserve backup & journal.
+        let held_lock = acquire_app_update_lock(&app).unwrap();
+        assert!(confirm_journal_boot(&userdata, Some(&app), CURRENT).is_err());
+        assert!(data_update.join("journal.json").exists());
+        assert!(work.join("backup/rusty-plumber").exists());
+
+        // Simulate recovery transitioning journal to rollback_required and failing before releasing lock.
+        journal.phase = "rollback_required".into();
+        write_journal_atomic(&data_update.join("journal.json"), &journal).unwrap();
+        drop(held_lock);
+
+        // Once lock is released, confirm_journal_boot re-reads journal under lock and MUST NOT delete backup.
+        assert!(!confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap());
+        assert!(data_update.join("journal.json").exists());
+        assert!(work.join("backup/rusty-plumber").exists());
+        assert_eq!(
+            fs::read(work.join("backup/rusty-plumber")).unwrap(),
+            b"old-good-binary"
+        );
+
+        // High 1 (re-review): startup lock contention MUST NOT write failed-version.json or last-error.txt,
+        // and a verifying -> pending_boot transition before lock acquisition MUST NOT be rolled back!
+        let mut verifying_j = journal.clone();
+        verifying_j.phase = "verifying".into();
+        write_journal_atomic(&data_update.join("journal.json"), &verifying_j).unwrap();
+        let _ = fs::remove_file(data_update.join("failed-version.json"));
+        let _ = fs::remove_file(data_update.join("last-error.txt"));
+
+        let held_lock2 = acquire_app_update_lock(&app).unwrap();
+        assert!(matches!(
+            inspect_journal_on_startup(&userdata, Some(&app), CURRENT),
+            JournalStartup::Blocked(_)
+        ));
+        assert!(!data_update.join("failed-version.json").exists());
+        assert!(!data_update.join("last-error.txt").exists());
+        assert_eq!(fs::read(app.join("rusty-plumber")).unwrap(), b"new-binary");
+
+        // Helper completes --verify-install -> writes pending_boot and releases lock.
+        let mut pending_j = verifying_j.clone();
+        pending_j.phase = "pending_boot".into();
+        write_journal_atomic(&data_update.join("journal.json"), &pending_j).unwrap();
+        drop(held_lock2);
+
+        // Startup re-reads journal INSIDE the lock -> recognizes PendingBoot, NEVER rolls back!
+        assert_eq!(
+            inspect_journal_on_startup(&userdata, Some(&app), CURRENT),
+            JournalStartup::PendingBoot
+        );
+        assert_eq!(fs::read(app.join("rusty-plumber")).unwrap(), b"new-binary");
+        assert!(!data_update.join("failed-version.json").exists());
+
+        // Even a stale pre-lock verifying snapshot passed directly to recover_from_journal is rejected!
+        assert!(recover_from_journal(&app, &data_update, &verifying_j, "stale").is_err());
+        assert_eq!(fs::read(app.join("rusty-plumber")).unwrap(), b"new-binary");
+        assert!(!data_update.join("failed-version.json").exists());
+
+        // WINDOWS_RECOVERY_SCRIPT acquires .update-lock BEFORE reading journal.json.
+        let lock_idx = WINDOWS_RECOVERY_SCRIPT
+            .find("[IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')")
+            .unwrap();
+        let read_idx = WINDOWS_RECOVERY_SCRIPT
+            .find("Get-Content -LiteralPath $journalFile -Raw")
+            .unwrap();
+        assert!(lock_idx < read_idx);
+    }
+
+    #[test]
+    fn high2_apply_staged_files_refuses_to_overwrite_existing_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let userdata = app.join("userdata");
+        let data_update = userdata.join("data/update");
+        fs::create_dir_all(&data_update).unwrap();
+        fs::write(app.join("rusty-plumber"), b"v1-binary").unwrap();
+
+        // Existing unrecovered journal + backup from a prior interrupted update.
+        let prev_work = app.join(".update-prev");
+        fs::create_dir_all(prev_work.join("backup")).unwrap();
+        fs::write(prev_work.join("backup/rusty-plumber"), b"v0-good-backup").unwrap();
+        let orig_hash = hex(&Sha256::digest(b"v0-good-backup"));
+        let prev_journal = UpdateJournal {
+            version: next_version(1),
+            previous_version: CURRENT.into(),
+            work_name: ".update-prev".into(),
+            phase: "rollback_required".into(),
+            replaced_files: vec!["rusty-plumber".into()],
+            replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash)]),
+            added_file_hashes: HashMap::new(),
+        };
+        write_journal_atomic(&data_update.join("journal.json"), &prev_journal).unwrap();
+        let prev_journal_bytes = fs::read(data_update.join("journal.json")).unwrap();
+        write_failed_version(&data_update, &next_version(1), "previous failure").unwrap();
+        let prev_failed_bytes = fs::read(data_update.join("failed-version.json")).unwrap();
+
+        // Second concurrent update attempt prepares a new work dir and tries to apply.
+        let next_work = app.join(".update-second");
+        fs::create_dir_all(next_work.join("extracted")).unwrap();
+        fs::write(next_work.join("extracted/rusty-plumber"), b"v2-binary").unwrap();
+
+        let err = apply_staged_files(
+            &app,
+            ".update-second",
+            &data_update,
+            &next_version(2),
+            &["rusty-plumber".into()],
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
+
+        // Existing journal, backup, failed-version, and app binary are completely untouched.
+        assert_eq!(
+            fs::read(data_update.join("journal.json")).unwrap(),
+            prev_journal_bytes
+        );
+        assert_eq!(
+            fs::read(prev_work.join("backup/rusty-plumber")).unwrap(),
+            b"v0-good-backup"
+        );
+        assert_eq!(
+            fs::read(data_update.join("failed-version.json")).unwrap(),
+            prev_failed_bytes
+        );
+        assert_eq!(fs::read(app.join("rusty-plumber")).unwrap(), b"v1-binary");
+        assert!(!next_work.join("transaction.json").exists());
+
+        // WINDOWS_HELPER defaults $abortUntouched = $true BEFORE try, and only clears it AFTER both
+        // acquiring .update-lock AND confirming journal.json is missing; catch checks $abortUntouched first.
+        let init_untouched = WINDOWS_HELPER.find("$abortUntouched = $true").unwrap();
+        let try_idx = WINDOWS_HELPER.find("\ntry {").unwrap();
+        let lock_idx = WINDOWS_HELPER.find("$lockAcquired = $true").unwrap();
+        let probe_idx = WINDOWS_HELPER
+            .find("if ((Probe-FileState $journalFile) -ne 'missing')")
+            .unwrap();
+        let clear_untouched = WINDOWS_HELPER.find("$abortUntouched = $false").unwrap();
+        let write_idx = WINDOWS_HELPER.find("Write-Journal 'replacing'").unwrap();
+        let catch_body = &WINDOWS_HELPER[WINDOWS_HELPER.find("\n} catch {\n").unwrap()..];
+        let catch_abort = catch_body.find("if ($abortUntouched)").unwrap();
+        let write_failed = catch_body.find("Write-FileAtomic $failedFile").unwrap();
+        let write_error = catch_body.find("Write-FileAtomic $errorFile").unwrap();
+        let delete_stage = catch_body
+            .find("[IO.Directory]::Delete($stage, $true)")
+            .unwrap();
+        assert!(init_untouched < try_idx);
+        assert!(try_idx < lock_idx && lock_idx < probe_idx);
+        assert!(probe_idx < clear_untouched && clear_untouched < write_idx);
+        assert!(
+            catch_abort < write_failed && catch_abort < write_error && catch_abort < delete_stage
+        );
+    }
+
+    #[test]
+    fn medium1_journal_size_limit_checked_before_swap_and_matches_reader() {
+        let dummy_hash = "a".repeat(64);
+
+        // 1. Exceeding MAX_PACKAGE_FILES is rejected by validate_journal & serialize_journal_checked.
+        let mut too_many = HashMap::with_capacity(MAX_PACKAGE_FILES + 1);
+        for i in 0..=MAX_PACKAGE_FILES {
+            too_many.insert(format!("f{i}.bin"), dummy_hash.clone());
+        }
+        let j_too_many = UpdateJournal {
+            version: next_version(1),
+            previous_version: CURRENT.into(),
+            work_name: ".update-count".into(),
+            phase: "replacing".into(),
+            replaced_files: Vec::new(),
+            replaced_file_hashes: HashMap::new(),
+            added_file_hashes: too_many,
+        };
+        assert!(validate_journal(&j_too_many).is_err());
+        assert!(serialize_journal_checked(&j_too_many).is_err());
+
+        // 2. Within MAX_PACKAGE_FILES, but serialized size exceeds JOURNAL_LIMIT - JOURNAL_PHASE_SLACK:
+        //    rejected BEFORE writing journal or mutating any files.
+        let long_seg = "p".repeat(200);
+        let mut oversized_files = Vec::new();
+        let mut oversized_hashes = HashMap::new();
+        // ~900 bytes per entry in replaced_files + replaced_file_hashes -> 5000 entries (~4.5 MiB) > 4 MiB.
+        for i in 0..5_000 {
+            let rel = format!("{long_seg}/{long_seg}/file_{i:04}.bin");
+            oversized_files.push(rel.clone());
+            oversized_hashes.insert(rel, dummy_hash.clone());
+        }
+        let j_oversized = UpdateJournal {
+            version: next_version(1),
+            previous_version: CURRENT.into(),
+            work_name: ".update-oversized".into(),
+            phase: "replacing".into(),
+            replaced_files: oversized_files,
+            replaced_file_hashes: oversized_hashes,
+            added_file_hashes: HashMap::new(),
+        };
+        assert!(validate_journal(&j_oversized).is_ok());
+        assert!(serialize_journal_checked(&j_oversized).is_err());
+
+        // 3. Journal just below (JOURNAL_LIMIT - JOURNAL_PHASE_SLACK) succeeds for "replacing"
+        //    AND remains readable under JOURNAL_LIMIT after transitioning to "rollback_required".
+        let dir = tempfile::tempdir().unwrap();
+        let j_path = dir.path().join("journal.json");
+        let mut near_files = Vec::new();
+        let mut near_hashes = HashMap::new();
+        for i in 0..4_600 {
+            let rel = format!("{long_seg}/{long_seg}/file_{i:04}.bin");
+            near_files.push(rel.clone());
+            near_hashes.insert(rel, dummy_hash.clone());
+        }
+        let mut j_near = UpdateJournal {
+            version: next_version(1),
+            previous_version: CURRENT.into(),
+            work_name: ".update-near".into(),
+            phase: "replacing".into(),
+            replaced_files: near_files,
+            replaced_file_hashes: near_hashes,
+            added_file_hashes: HashMap::new(),
+        };
+        let bytes_replacing = serialize_journal_checked(&j_near).unwrap();
+        assert!((bytes_replacing.len() as u64) <= JOURNAL_LIMIT - JOURNAL_PHASE_SLACK);
+        assert!((bytes_replacing.len() as u64) > 4_000_000);
+        j_near.phase = "rollback_required".into();
+        write_journal_atomic(&j_path, &j_near).unwrap();
+        let read_back = read_limited(&j_path, JOURNAL_LIMIT).unwrap();
+        let parsed: UpdateJournal = serde_json::from_slice(&read_back).unwrap();
+        assert_eq!(parsed.phase, "rollback_required");
+        assert_eq!(parsed.replaced_files.len(), 4_600);
+
+        // 4. apply_staged_files refuses an oversized journal BEFORE moving any file or writing journal.json.
+        let app = dir.path().join("app");
+        let data_update = app.join("userdata/data/update");
+        let work = app.join(".update-bigswap");
+        fs::create_dir_all(&data_update).unwrap();
+        fs::create_dir_all(work.join("extracted")).unwrap();
+        fs::write(app.join("rusty-plumber"), b"keep-intact").unwrap();
+        fs::write(work.join("extracted/rusty-plumber"), b"new-bin").unwrap();
+        let mut expected = vec!["rusty-plumber".to_owned()];
+        // ~910 bytes per added_file_hashes entry with 4x200-char dirs -> 5000 entries > 4 MiB (~4.8 MiB).
+        let dir_seg = "d".repeat(200);
+        let deep_parent = format!("{dir_seg}/{dir_seg}/{dir_seg}/{dir_seg}");
+        fs::create_dir_all(work.join("extracted").join(&deep_parent)).unwrap();
+        for i in 0..4_900 {
+            let rel = format!("{deep_parent}/f_{i:04}.dat");
+            fs::write(work.join("extracted").join(&rel), b"x").unwrap();
+            expected.push(rel);
+        }
+        let err = apply_staged_files(
+            &app,
+            ".update-bigswap",
+            &data_update,
+            &next_version(1),
+            &expected,
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(!data_update.join("journal.json").exists());
+        assert!(!work.join("transaction.json").exists());
+        assert_eq!(fs::read(app.join("rusty-plumber")).unwrap(), b"keep-intact");
+
+        // 5. PowerShell scripts enforce matching 4 MiB / 8192 limits and compact JSON.
+        assert!(WINDOWS_HELPER.contains("Serialize-Journal"));
+        assert!(WINDOWS_HELPER.contains("ConvertTo-Json -Depth 4 -Compress"));
+        assert!(WINDOWS_HELPER.contains("4194304"));
+        assert!(WINDOWS_HELPER.contains("8192"));
+        assert!(WINDOWS_RECOVERY_SCRIPT.contains("4194304"));
+        assert!(WINDOWS_RECOVERY_SCRIPT.contains("8192"));
+        assert!(WINDOWS_RECOVERY_SCRIPT.contains("ConvertTo-Json -Depth 4 -Compress"));
+    }
+}

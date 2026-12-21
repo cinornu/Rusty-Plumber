@@ -97,7 +97,7 @@ class Window final : public QMainWindow {
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
     QLabel *stats, *status, *recoveryStatus, *logStatus;
-    QToolButton *aiStatus;
+    QToolButton *aiStatus, *updateStatus;
     QTimer logFlushTimer;
     QPushButton *prompt;
     WelcomeArt *artwork;
@@ -712,6 +712,21 @@ class Window final : public QMainWindow {
             aiStatus->setToolTip(tip.trimmed());
             aiStatus->show();
         }
+        const auto upd = desk.updater->status();
+        if (upd.state == 3) {
+            updateStatus->setText(UiText::tr("Update available: v%1").arg(qs(upd.available_version)));
+            updateStatus->setToolTip(qs(upd.notes).trimmed().left(320));
+            updateStatus->show();
+        } else if (upd.state == 5 && upd.can_self_install) {
+            updateStatus->setText(
+                UiText::tr("Update v%1 ready on exit").arg(qs(upd.available_version)));
+            updateStatus->setToolTip(qs(upd.detail));
+            updateStatus->show();
+        } else {
+            updateStatus->setText(QString());
+            updateStatus->setToolTip(QString());
+            updateStatus->hide();
+        }
         updateAiSharingUi();
     }
     void updateAiSharingUi() {
@@ -902,6 +917,10 @@ class Window final : public QMainWindow {
                     p->recovered->setFont(p->term->font());
             }
             updateLogTimer();
+            desk.updater->set_config(quint8(desk.config["update_mode"].toInt(1)),
+                                     desk.config["last_update_check"].toInteger(0),
+                                     desk.config["last_update_attempt"].toInteger(0));
+            desk.updater->set_log_dir(rs(desk.config["log_dir"].toString()));
             const bool wantAi = desk.config["ai_api_enabled"].toBool(false);
             const auto aiSt = desk.ai->status();
             if (!wantAi) {
@@ -946,6 +965,22 @@ class Window final : public QMainWindow {
             if (p == current() && p->notice != old)
                 statusBar()->showMessage(p->notice, 12000);
             p->core->poll_log_flush(false);
+        }
+        const auto upd = desk.updater->status();
+        const qint64 savedCheck = desk.config["last_update_check"].toInteger(0);
+        const qint64 savedAttempt = desk.config["last_update_attempt"].toInteger(0);
+        if (!qApp->property("selfTest").toBool() &&
+            (upd.last_check != savedCheck || upd.last_attempt != savedAttempt)) {
+            desk.config["last_update_check"] = qint64(upd.last_check);
+            desk.config["last_update_attempt"] = qint64(upd.last_attempt);
+            try {
+                store_settings(rs(desk.root),
+                               rs(QString::fromUtf8(QJsonDocument(desk.config).toJson())));
+            } catch (const std::exception &) {
+                desk.updater->mark_settings_readonly();
+                statusBar()->showMessage(
+                    UiText::tr("Could not save update check timestamp (read-only folder)."), 8000);
+            }
         }
         renderStatus();
         if (!QApplication::activeModalWidget()) {
@@ -1018,7 +1053,8 @@ class Window final : public QMainWindow {
             if (configure(this, desk.root, desk.config,
                           current() ? current()->term->renderer : QString(),
                           current() ? current()->term->gpuDevice() : QString(),
-                          [this](QWidget *parent) { return desk.accounts.prepareOutput(parent); })) {
+                          [this](QWidget *parent) { return desk.accounts.prepareOutput(parent); },
+                          &*desk.updater)) {
                 desk.languages.select(desk.config["language"].toString());
                 desk.accounts.setMinutes(desk.config["lock_minutes"].toInt());
                 ++desk.settings;
@@ -1166,9 +1202,16 @@ class Window final : public QMainWindow {
             manageAiSharing(this, *desk.ai, desk.config["ai_api_enabled"].toBool(false));
             renderStatus();
         });
+        updateStatus = new QToolButton;
+        updateStatus->setObjectName("updateStatusBar");
+        updateStatus->setAutoRaise(true);
+        updateStatus->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        updateStatus->hide();
+        connect(updateStatus, &QToolButton::clicked, this, [this, prefs] { prefs->trigger(); });
         statusBar()->addPermanentWidget(recoveryStatus);
         statusBar()->addPermanentWidget(logStatus);
         statusBar()->addPermanentWidget(aiStatus);
+        statusBar()->addPermanentWidget(updateStatus);
         statusBar()->addPermanentWidget(stats);
         for (auto split : {ui.outer, ui.left})
             connect(split, &QSplitter::splitterMoved, this, [this] { desk.changed(); });
@@ -1510,13 +1553,18 @@ int32_t run_ui(bool test, bool safe) {
         return 0;
     languages.select(cfg["language"].toString());
     accounts.setMinutes(cfg["lock_minutes"].toInt());
-    Workspace desk{root, cfg, open_book(rs(root)), languages, accounts, new_ai_hub(rs(root))};
+    Workspace desk{root, cfg, open_book(rs(root)), languages, accounts, new_ai_hub(rs(root)),
+                   test ? new_test_update_hub(rs(root)) : new_update_hub(rs(root))};
     if (test) {
         Window window(desk);
         window.show();
         app.processEvents();
         return window.check() ? 0 : 1;
     }
+    desk.updater->set_config(quint8(cfg["update_mode"].toInt(1)),
+                             cfg["last_update_check"].toInteger(0),
+                             cfg["last_update_attempt"].toInteger(0));
+    desk.updater->set_log_dir(rs(cfg["log_dir"].toString()));
     auto syncAiLocks = [&desk] {
         desk.ai->set_locked(desk.accounts.vault->initialized() && !desk.accounts.vault->unlocked());
         desk.ai->set_screen_locked(desk.accounts.isScreenLocked() ||
@@ -1547,6 +1595,9 @@ int32_t run_ui(bool test, bool safe) {
     window->setAttribute(Qt::WA_DeleteOnClose);
     desk.initialize();
     window->show();
+    desk.updater->confirm_healthy_startup();
+    if (cfg["complete"].toBool())
+        desk.updater->check_updates(false, true);
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&] {
         if (!desk.quitting) {
             desk.quitting = true;
@@ -1564,6 +1615,7 @@ int32_t run_ui(bool test, bool safe) {
             desk.checkpoint(true);
         }
         desk.finishWrite();
+        desk.updater->apply_staged_on_exit();
     });
     auto code = app.exec();
     QList<Window *> remaining;

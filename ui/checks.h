@@ -639,10 +639,14 @@ inline bool Window::check() {
         auto storageMode = d->findChild<QLabel *>("storageMode");
         auto settingsPath = d->findChild<QLabel *>("settingsPath");
         auto dataPath = d->findChild<QLabel *>("dataPath");
+        auto updateMode = d->findChild<QComboBox *>("updateMode");
+        auto updateInfo = d->findChild<QLabel *>("updateStatus");
+        auto checkUpdateNow = d->findChild<QPushButton *>("checkUpdateNow");
         if (!tabs || !fps || !wheelKeepsTab(tabs->tabBar()) || !storageMode ||
             storageMode->text().isEmpty() || !settingsPath ||
             !settingsPath->text().endsWith("settings.toml") || !dataPath ||
-            dataPath->text().isEmpty()) {
+            dataPath->text().isEmpty() || !updateMode || updateMode->currentIndex() != 1 ||
+            !updateInfo || !checkUpdateNow) {
             d->reject();
             return;
         }
@@ -720,8 +724,19 @@ inline bool Window::check() {
             fps->currentData().toInt() == 60 && fps->itemText(2) == "120";
         d->reject();
     };
-    if (configure(this, desk.root, config, "OpenGL", "Test GPU") || !settingsShown)
+    if (configure(this, desk.root, config, "OpenGL", "Test GPU", {}, &*desk.updater) ||
+        !settingsShown)
         return uiCheckFailed(__LINE__);
+    {
+        auto updBar = statusBar()->findChild<QToolButton *>("updateStatusBar");
+        if (!updBar || !updBar->isHidden())
+            return uiCheckFailed(__LINE__);
+        if (!desk.updater->check_updates(true, true))
+            return uiCheckFailed(__LINE__);
+        const auto updSt = desk.updater->status();
+        if (updSt.configured || updSt.can_self_install || updSt.detail.empty())
+            return uiCheckFailed(__LINE__);
+    }
     if (QFileInfo::exists(desk.root + "/logs"))
         return uiCheckFailed(__LINE__);
     {
@@ -1777,7 +1792,7 @@ inline bool Window::check() {
         cfg["record_history"] = true;
         auto make = [&]() -> Workspace {
             return {sandbox.path(), cfg, open_book(rs(sandbox.path())), desk.languages, desk.accounts,
-                    new_ai_hub(rs(sandbox.path()))};
+                    new_ai_hub(rs(sandbox.path())), new_test_update_hub(rs(sandbox.path()))};
         };
         auto yes = [](QDialog *dialog) {
             auto box = qobject_cast<QMessageBox *>(dialog);
@@ -1948,7 +1963,8 @@ inline bool Window::check() {
             opt["recover_output"] = true;
             {
                 Workspace session{sandbox.path(), opt, open_book(rs(sandbox.path())), desk.languages,
-                                  access, new_ai_hub(rs(sandbox.path()))};
+                                  access, new_ai_hub(rs(sandbox.path())),
+                                  new_test_update_hub(rs(sandbox.path()))};
                 Window main(session);
                 main.show();
                 auto a = new Page(session.root, "same.example", 22, opt);
@@ -1971,7 +1987,8 @@ inline bool Window::check() {
             }
             access.lock();
             Workspace session{sandbox.path(), opt, open_book(rs(sandbox.path())), desk.languages,
-                              access, new_ai_hub(rs(sandbox.path()))};
+                              access, new_ai_hub(rs(sandbox.path())),
+                              new_test_update_hub(rs(sandbox.path()))};
             Window main(session);
             access.accessChanged = [&] { session.refreshAccess(); };
             session.initialize();

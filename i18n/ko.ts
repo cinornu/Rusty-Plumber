@@ -380,6 +380,14 @@
         <translation>AI API 준비됨</translation>
     </message>
     <message>
+        <source>Update available: v%1</source>
+        <translation>업데이트 있음: v%1</translation>
+    </message>
+    <message>
+        <source>Update v%1 ready on exit</source>
+        <translation>종료 시 v%1 업데이트 적용 준비됨</translation>
+    </message>
+    <message>
         <source>Cannot access connection history. Check the database and folder permissions.</source>
         <translation>접속 기록 DB 오류 · 폴더 권한과 파일을 확인하세요.</translation>
     </message>
@@ -426,6 +434,10 @@
     <message>
         <source>Host keys</source>
         <translation>호스트 키 관리</translation>
+    </message>
+    <message>
+        <source>Could not save update check timestamp (read-only folder).</source>
+        <translation>업데이트 확인 시각을 저장하지 못했습니다(읽기 전용 폴더).</translation>
     </message>
     <message>
         <source> · Check the version, format and permissions.</source>
@@ -1064,6 +1076,74 @@
     <message>
         <source>Data folder</source>
         <translation>데이터 폴더</translation>
+    </message>
+    <message>
+        <source>Manual check only</source>
+        <translation>수동 확인만</translation>
+    </message>
+    <message>
+        <source>Notify only (Default)</source>
+        <translation>알림만 (기본값)</translation>
+    </message>
+    <message>
+        <source>Auto download and apply on exit</source>
+        <translation>자동 다운로드 및 종료 시 적용</translation>
+    </message>
+    <message>
+        <source>Updates</source>
+        <translation>업데이트</translation>
+    </message>
+    <message>
+        <source>Check now</source>
+        <translation>지금 확인</translation>
+    </message>
+    <message>
+        <source>Download and stage</source>
+        <translation>다운로드 및 적용 준비</translation>
+    </message>
+    <message>
+        <source>Postpone / cancel</source>
+        <translation>나중에 / 취소</translation>
+    </message>
+    <message>
+        <source>Not configured (development build)</source>
+        <translation>미설정 (개발 빌드)</translation>
+    </message>
+    <message>
+        <source>Checking...</source>
+        <translation>확인 중...</translation>
+    </message>
+    <message>
+        <source>Up to date</source>
+        <translation>최신 버전</translation>
+    </message>
+    <message>
+        <source>Update available: v%1 (%2)</source>
+        <translation>업데이트 있음: v%1 (%2)</translation>
+    </message>
+    <message>
+        <source>Downloading...</source>
+        <translation>다운로드 중...</translation>
+    </message>
+    <message>
+        <source>Ready to apply on exit: v%1</source>
+        <translation>종료 시 적용 준비됨: v%1</translation>
+    </message>
+    <message>
+        <source>Recovery required</source>
+        <translation>복구 필요</translation>
+    </message>
+    <message>
+        <source>Not checked yet</source>
+        <translation>아직 확인하지 않음</translation>
+    </message>
+    <message>
+        <source>Current version: v%1 · %2</source>
+        <translation>현재 버전: v%1 · %2</translation>
+    </message>
+    <message>
+        <source>Last check: %1</source>
+        <translation>마지막 확인: %1</translation>
     </message>
     <message>
         <source>Use GPU acceleration · May increase power consumption</source>

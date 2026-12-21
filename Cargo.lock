@@ -1858,6 +1858,7 @@ dependencies = [
  "cxx-qt-build",
  "getrandom 0.4.4",
  "rand",
+ "ring",
  "rusqlite",
  "russh",
  "russh-sftp",

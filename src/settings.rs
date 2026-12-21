@@ -42,6 +42,9 @@ struct Settings {
     log_buffer_mib: u32,
     log_flush_secs: u32,
     ai_api_enabled: bool,
+    update_mode: u8,
+    last_update_check: i64,
+    last_update_attempt: i64,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -81,6 +84,9 @@ impl Default for Settings {
             log_buffer_mib: crate::logger::DEFAULT_BUFFER_MIB,
             log_flush_secs: crate::logger::DEFAULT_FLUSH_SECS,
             ai_api_enabled: false,
+            update_mode: 1,
+            last_update_check: 0,
+            last_update_attempt: 0,
         }
     }
 }
@@ -172,6 +178,9 @@ impl Settings {
             || !(4..=16).contains(&self.archive_mib)
             || !(64..=65536).contains(&self.memory_warning_mib)
             || self.workspace_mode > 3
+            || self.update_mode > 2
+            || self.last_update_check < 0
+            || self.last_update_attempt < 0
             || self.lock_minutes > 1440
             || parse_art(&self.welcome_art).is_err()
             || self.welcome_image.len() > 384 * 1024
@@ -441,4 +450,38 @@ fn welcome_art_only_interprets_color_sequences() {
     ] {
         assert!(parse_art(invalid).is_err());
     }
+}
+
+#[test]
+fn update_settings_default_validate_and_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let mut s: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
+    assert_eq!(
+        (s.update_mode, s.last_update_check, s.last_update_attempt),
+        (1, 0, 0)
+    );
+    for mode in 0..=2 {
+        s.update_mode = mode;
+        s.last_update_check = 1_800_000_000 + i64::from(mode);
+        s.last_update_attempt = 1_800_000_100 + i64::from(mode);
+        store_settings(root.clone(), serde_json::to_string(&s).unwrap()).unwrap();
+        let loaded: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
+        assert_eq!(
+            (
+                loaded.update_mode,
+                loaded.last_update_check,
+                loaded.last_update_attempt
+            ),
+            (mode, s.last_update_check, s.last_update_attempt)
+        );
+    }
+    s.update_mode = 3;
+    assert!(store_settings(root.clone(), serde_json::to_string(&s).unwrap()).is_err());
+    s.update_mode = 1;
+    s.last_update_check = -1;
+    assert!(store_settings(root.clone(), serde_json::to_string(&s).unwrap()).is_err());
+    s.last_update_check = 0;
+    s.last_update_attempt = -1;
+    assert!(store_settings(root, serde_json::to_string(&s).unwrap()).is_err());
 }

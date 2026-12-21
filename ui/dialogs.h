@@ -230,7 +230,8 @@ inline bool gpuRequested(const QJsonObject &cfg) {
 }
 
 inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, const QString &actual,
-                      const QString &device = {}, std::function<bool(QWidget *)> prepareOutput = {}) {
+                      const QString &device = {}, std::function<bool(QWidget *)> prepareOutput = {},
+                      UpdateHub *updater = nullptr) {
     QDialog d(parent);
     bool first = !cfg["complete"].toBool();
     d.setWindowTitle(first ? UiText::tr("Rusty Plumber · First run") : UiText::tr("Settings"));
@@ -275,6 +276,127 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     const auto initial = language.findData(cfg["language"].toString());
     language.setCurrentIndex(initial < 0 ? language.findData("ko") : initial);
     general->addRow(UiText::tr("Language"), &language);
+    QComboBox updateMode;
+    updateMode.setObjectName("updateMode");
+    updateMode.addItem(UiText::tr("Manual check only"), 0);
+    updateMode.addItem(UiText::tr("Notify only (Default)"), 1);
+    updateMode.addItem(UiText::tr("Auto download and apply on exit"), 2);
+    updateMode.setCurrentIndex(qBound(0, cfg["update_mode"].toInt(1), 2));
+    general->addRow(UiText::tr("Updates"), &updateMode);
+    if (updater) {
+        auto updateInfo = new QLabel(general->parentWidget());
+        updateInfo->setObjectName("updateStatus");
+        updateInfo->setTextFormat(Qt::PlainText);
+        updateInfo->setWordWrap(true);
+        updateInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        general->addRow(updateInfo);
+
+        auto checkNow = new QPushButton(UiText::tr("Check now"), general->parentWidget());
+        checkNow->setObjectName("checkUpdateNow");
+        auto downloadBtn =
+            new QPushButton(UiText::tr("Download and stage"), general->parentWidget());
+        downloadBtn->setObjectName("downloadUpdate");
+        auto cancelBtn =
+            new QPushButton(UiText::tr("Postpone / cancel"), general->parentWidget());
+        cancelBtn->setObjectName("cancelUpdate");
+        auto updateButtons = new QHBoxLayout;
+        updateButtons->addWidget(checkNow);
+        updateButtons->addWidget(downloadBtn);
+        updateButtons->addWidget(cancelBtn);
+        updateButtons->addStretch(1);
+        general->addRow(updateButtons);
+
+        auto formatSize = [](quint64 bytes) -> QString {
+            if (bytes >= 1024ULL * 1024ULL)
+                return QString::number(double(bytes) / (1024.0 * 1024.0), 'f', 1) + " MiB";
+            if (bytes >= 1024ULL)
+                return QString::number(double(bytes) / 1024.0, 'f', 1) + " KiB";
+            return QString::number(bytes) + " B";
+        };
+        auto refreshUpdate = [updater, updateInfo, checkNow, downloadBtn, cancelBtn, formatSize] {
+            const auto st = updater->status();
+            QStringList lines;
+            const QString curVer =
+                st.current_version.empty() ? qApp->applicationVersion() : qs(st.current_version);
+            QString stateText;
+            if (st.recovery_blocked) {
+                stateText = UiText::tr("Recovery required");
+            } else if (!st.configured && st.state != 1 && st.state != 4) {
+                stateText = UiText::tr("Not configured (development build)");
+            } else {
+                switch (st.state) {
+                case 1:
+                    stateText = UiText::tr("Checking...");
+                    break;
+                case 2:
+                    stateText = UiText::tr("Up to date");
+                    break;
+                case 3:
+                    stateText = st.package_size > 0
+                                    ? UiText::tr("Update available: v%1 (%2)")
+                                          .arg(qs(st.available_version), formatSize(st.package_size))
+                                    : UiText::tr("Update available: v%1")
+                                          .arg(qs(st.available_version));
+                    break;
+                case 4:
+                    stateText = UiText::tr("Downloading...");
+                    break;
+                case 5:
+                    stateText = UiText::tr("Ready to apply on exit: v%1")
+                                    .arg(qs(st.available_version));
+                    break;
+                case 6:
+                    stateText = UiText::tr("Error");
+                    break;
+                default:
+                    stateText = UiText::tr("Not checked yet");
+                    break;
+                }
+            }
+            lines << UiText::tr("Current version: v%1 · %2").arg(curVer, stateText);
+            if (st.last_check > 0) {
+                const auto when = QDateTime::fromSecsSinceEpoch(st.last_check)
+                                      .toLocalTime()
+                                      .toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+                lines << UiText::tr("Last check: %1").arg(when);
+            }
+            if (!st.detail.empty())
+                lines << qs(st.detail);
+            if (!st.notes.empty()) {
+                QString notes = qs(st.notes).trimmed();
+                if (notes.size() > 320)
+                    notes = notes.left(320) + QStringLiteral("...");
+                lines << notes;
+            }
+            updateInfo->setText(lines.join('\n'));
+            checkNow->setEnabled(!st.busy && st.state != 5 && !st.recovery_blocked);
+            downloadBtn->setVisible(st.state == 3 && st.can_self_install && !st.recovery_blocked);
+            downloadBtn->setEnabled(st.state == 3 && st.can_self_install && !st.busy &&
+                                    !st.recovery_blocked);
+            const bool canCancel =
+                !st.recovery_blocked && (st.state == 4 || st.state == 5 || st.state == 6);
+            cancelBtn->setVisible(canCancel);
+            cancelBtn->setEnabled(canCancel);
+        };
+        QObject::connect(checkNow, &QPushButton::clicked, &d,
+                         [updater, &cfg, refreshUpdate] {
+                             updater->check_updates(true, cfg["complete"].toBool());
+                             refreshUpdate();
+                         });
+        QObject::connect(downloadBtn, &QPushButton::clicked, &d, [updater, refreshUpdate] {
+            updater->download_update();
+            refreshUpdate();
+        });
+        QObject::connect(cancelBtn, &QPushButton::clicked, &d, [updater, refreshUpdate] {
+            updater->cancel_staged_update();
+            refreshUpdate();
+        });
+        refreshUpdate();
+        auto updatePoll = new QTimer(&d);
+        updatePoll->setInterval(300);
+        QObject::connect(updatePoll, &QTimer::timeout, &d, refreshUpdate);
+        updatePoll->start();
+    }
     QLabel renderer, deviceName;
     for (auto label : {&renderer, &deviceName}) {
         label->setTextFormat(Qt::PlainText);
@@ -657,6 +779,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                 continue;
             }
             next["ai_api_enabled"] = aiApiEnabled.isChecked();
+            next["update_mode"] = updateMode.currentIndex();
             next["log_enabled"] = logEnabled.isChecked();
             next["log_dir"] = logDirText;
             next["log_buffer_mib"] = logBufferMiB.value();

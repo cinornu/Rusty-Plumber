@@ -63,6 +63,43 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release -SingleExe
 
 별도 루프백 검사는 위 개발자 명령 창에서 Qt bin 폴더를 PATH에 추가한 후 `cargo test --locked --target x86_64-pc-windows-msvc local_ssh -- --ignored`로 실행한다. 일회성 키와 임시 포트를 사용한다. 실제 Windows 드롭과 한글 IME는 기본 플랫폼에서 별도로 시험한다.
 
+### GitHub Releases 업데이트 빌드 설정 및 매니페스트 생성
+
+업데이트 확인 기능을 활성화하려면 컴파일 시 아래 환경 변수를 지정한다. `RP_UPDATE_MANIFEST_URL` 또는 `RP_UPDATE_PUBKEY_HEX` 중 하나라도 비어 있으면 개발 빌드로 동작해 **미설정 (개발 빌드)**로 표시되고 네트워크 조회를 수행하지 않는다.
+
+| 환경 변수 | 설명 |
+|---|---|
+| `RP_UPDATE_MANIFEST_URL` | `release-manifest.json`의 HTTPS URL (예: `https://github.com/cinornu/Rusty-Plumber/releases/latest/download/release-manifest.json`) |
+| `RP_UPDATE_PUBKEY_HEX` | Ed25519 공개 키 32바이트(64자리 16진수) |
+| `RP_UPDATE_CHANNEL` | 선택 사항. 배포 채널명(기본값: `stable`, 매니페스트의 `--channel`과 일치해야 함) |
+
+릴리스 매니페스트 생성, 서명, 검증과 공개 키 16진수 변환에는 [scripts/release-manifest.py](scripts/release-manifest.py)를 사용한다. 서명·검증·공개 키 추출은 `openssl` 명령을 사용하며, 런타임 매니페스트 조회와 패키지 내려받기는 시스템의 `curl`(Windows는 `%SystemRoot%\System32\curl.exe`, Linux는 `curl`)을 사용한다.
+
+```sh
+python3 scripts/release-manifest.py pubkey-hex --pubkey release-pub.pem
+python3 scripts/release-manifest.py generate \
+  --version 1.2.3 \
+  --channel stable \
+  --expires-days 90 \
+  --notes-file RELEASE_NOTES.md \
+  --package windows:x86_64:portable-zip:target/rusty-plumber-windows-x64-release.zip \
+  --out release-manifest.json
+python3 scripts/release-manifest.py sign \
+  --manifest release-manifest.json \
+  --key release-priv.pem \
+  --out release-manifest.json.sig
+python3 scripts/release-manifest.py verify \
+  --manifest release-manifest.json \
+  --sig release-manifest.json.sig \
+  --pubkey release-pub.pem
+```
+
+- `--channel` 기본값은 `stable`이며, `--expires-days`(기본값 `90`) 대신 `--expires-at`으로 만료 시각을 직접 지정할 수 있다.
+- 개인 키 유출이나 키 교체/철회가 필요하면 새 Ed25519 키 쌍으로 교체해 재빌드·재배포해야 하며, 구버전 바이너리에 내장된 공개 키로는 새 서명을 검증할 수 없다.
+- 자동 교체는 기본 `<앱 폴더>/userdata` 경로를 사용하는 Windows Portable ZIP만 지원하며, 사용자 지정 `--data-dir`, Windows 단일 EXE, 별도 설치판(Installer), Linux에서는 알림과 수동 다운로드 안내만 제공한다.
+- Windows Portable ZIP 교체 직후 헬퍼는 `verifying` 저널 상태에서 `rusty-plumber.exe --verify-install`로 새 실행 파일의 기본 로드와 정확한 버전 일치(15초 제한)를 확인한 뒤, 성공 시에만 `pending_boot`로 전환하고 실패 시 `rollback_required`로 전환해 즉시 롤백 및 `failed-version.json` 격리를 수행한다. 정상 GUI 창 표시 이후에야 백업과 저널을 정리한다.
+- 교체 도중 중단된 업데이트를 복구할 때 새 실행 파일이 기동하지 못하면 독립 복구 스크립트 `userdata/data/update/recover-update.ps1`를 실행해 `rollback_required` 영속화, 백업 원본 SHA-256 검증·복원, 실패 버전 격리를 함께 수행하고, 정상 기동이 가능하면 `rusty-plumber --recover-update`(Windows는 `rusty-plumber.exe --recover-update`가 내장 복구 스크립트를 직접 실행)를 실행한다. 미복구 저널이 남아 있으면 새 업데이트 확인과 적용이 차단된다.
+
 ## 현재 개발 환경에서 빠른 검사
 
 공통 화면은 Qt Fusion과 [팔레트 및 도구 아이콘](ui/theme.h), [Qt 스타일시트](assets/workspace.qss)를 사용한다. 스타일시트는 Qt 리소스로 포함되므로 변경 후 다시 빌드한다. `--self-test`에서 패널 크기 조절과 분할선의 드래그 영역을 확인하고, 100% 배율에서는 가로·세로 경계선의 색과 두께도 검사한다.
