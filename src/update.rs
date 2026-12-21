@@ -1615,6 +1615,7 @@ fn confirm_journal_boot(
     Ok(true)
 }
 
+#[cfg(any(not(windows), test))]
 fn recover_from_journal(
     app_dir: &Path,
     data_update_dir: &Path,

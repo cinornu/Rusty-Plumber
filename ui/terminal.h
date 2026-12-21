@@ -71,10 +71,10 @@ class Terminal final : public QWidget {
     int anchor = -1, tip = -1, right = 0;
     QKeySequence copyKey, pasteKey;
     QString preedit;
-    bool resettingIme = false, committed = false;
+    bool resettingIme = false, committed = false, hadPreedit = false;
     Qt::MouseButton reported = Qt::NoButton;
-    qreal gutterWidth() const { return qCeil(cw * 2) + 4; }
-    qreal leftMargin() const { return 6 + gutterWidth(); }
+    qreal gutterWidth() const { return qMax<qreal>(10, qCeil(cw) + 2); }
+    qreal leftMargin() const { return 3 + gutterWidth(); }
     QRectF cell(int x, int y, int width = 1) const {
         return {leftMargin() + x * cw, 6 + y * ch, width * cw, ch};
     }
@@ -108,20 +108,20 @@ class Terminal final : public QWidget {
         };
         for (const auto &row : lines) {
             if (highlightEnabled && row.tag >= 1 && row.tag <= 3) {
-                QRectF gutter(4, 6 + row.y * ch, gutterWidth() - 2, ch);
-                if (region.isEmpty() || region.intersects(gutter.toAlignedRect())) {
+                QRectF gutter(2, 6 + row.y * ch, gutterWidth() - 1, ch);
+                if (region.isEmpty() || region.intersects(gutter.toAlignedRect().adjusted(-2, -2, 2, 2))) {
                     const auto accent = tagColor(row.tag);
-                    p.fillRect(QRectF(gutter.x(), gutter.y() + 2, 2.5, ch - 4), accent);
+                    p.fillRect(QRectF(gutter.x(), gutter.y() + 2, 2.0, ch - 4), accent);
                     p.setPen(accent);
                     p.setFont(bold);
                     static constexpr const char *symbols[3] = {"!", "×", "‼"};
-                    p.drawText(gutter.adjusted(3, 0, 0, 0), Qt::AlignCenter,
+                    p.drawText(gutter.adjusted(2, 0, 0, 0), Qt::AlignCenter,
                                QString::fromUtf8(symbols[row.tag - 1]));
                 }
             }
             for (const auto &g : row.cells) {
                 auto r = cell(g.x, g.y, g.wide ? 2 : 1);
-                if (!region.isEmpty() && !region.intersects(r.toAlignedRect()))
+                if (!region.isEmpty() && !region.intersects(r.toAlignedRect().adjusted(-2, -2, 2, 2)))
                     continue;
                 const bool marked = selected(g);
                 const bool hasServerColor = g.fg != 256 || g.bg != 257;
@@ -149,8 +149,14 @@ class Terminal final : public QWidget {
         }
         auto caret = cell(frame.x, frame.y);
         if (phase == Phase::Online && frame.cursor && hasFocus()) {
-            p.setPen(color(256));
-            p.drawRect(caret.adjusted(0, 0, -1, -1));
+            const qreal stroke = 1.0;
+            const QColor caretColor = color(256);
+            p.fillRect(QRectF(caret.left(), caret.top(), caret.width(), stroke), caretColor);
+            p.fillRect(QRectF(caret.left(), caret.bottom() - stroke, caret.width(), stroke),
+                       caretColor);
+            p.fillRect(QRectF(caret.left(), caret.top(), stroke, caret.height()), caretColor);
+            p.fillRect(QRectF(caret.right() - stroke, caret.top(), stroke, caret.height()),
+                       caretColor);
         }
         if (!preedit.isEmpty()) {
             p.setFont(regular);
@@ -302,7 +308,7 @@ class Terminal final : public QWidget {
         }
         lines.resize(next.rows);
         for (auto &row : next.changes) {
-            damage += QRectF(0, 6 + row.y * ch, width(), ch).toAlignedRect();
+            damage += QRectF(0, 6 + row.y * ch, width(), ch).toAlignedRect().adjusted(0, -2, 0, 2);
             auto &old = lines.at(row.y);
             if (anchor >= 0 && !dragging && row.y >= qMin(anchor, tip) / columns &&
                 row.y <= qMax(anchor, tip) / columns && selectedRow(old) != selectedRow(row))
@@ -420,9 +426,17 @@ class Terminal final : public QWidget {
         pending = false;
         ++requests;
         auto next = core.frame();
-        bool all = localChange || next.offset != frame.offset || anchor >= 0 || !preedit.isEmpty();
+        const bool cursorMoved =
+            frame.cursor != next.cursor || frame.x != next.x || frame.y != next.y;
+        bool all = localChange || next.offset != frame.offset || anchor >= 0 ||
+                   !preedit.isEmpty() || hadPreedit;
+        hadPreedit = !preedit.isEmpty();
         localChange = false;
-        const auto damage = updateRows(next);
+        QRegion damage = updateRows(next);
+        if (cursorMoved) {
+            damage += cell(frame.x, frame.y).toAlignedRect().adjusted(-2, -2, 2, 2);
+            damage += cell(next.x, next.y).toAlignedRect().adjusted(-2, -2, 2, 2);
+        }
         frame = std::move(next);
         if (gl) {
             if (gl->ready && (!gl->isValid() || !gl->context()->isValid()))

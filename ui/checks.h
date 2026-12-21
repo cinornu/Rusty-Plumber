@@ -101,13 +101,39 @@ inline bool Terminal::checkClipboard() {
     output("글", 9);
     if (!copied || anchor != -1)
         return false;
-    // F6/T09: fixed left margin, coordinate round-trip, and highlight toggle preserving columns/selection.
+    // F6/T09: compact fixed left margin, coordinate round-trip, highlight toggle, and cursor bounds.
     const qreal marginBefore = leftMargin();
-    if (!qFuzzyCompare(marginBefore, 6 + gutterWidth()))
+    if (!qFuzzyCompare(marginBefore, 3 + gutterWidth()) || marginBefore > qCeil(cw) + 10)
         return false;
     const auto cellCenter = cell(0, 0).center().toPoint();
     if (position(cellCenter) != QPoint(0, 0))
         return false;
+    {
+        QImage img(width(), height(), QImage::Format_ARGB32_Premultiplied);
+        img.fill(Qt::transparent);
+        const auto savedPhase = phase;
+        const auto savedCursor = frame.cursor;
+        const auto savedX = frame.x;
+        const auto savedY = frame.y;
+        phase = Phase::Online;
+        frame.cursor = true;
+        frame.x = 2;
+        frame.y = 2;
+        QPainter p(&img);
+        draw(p);
+        p.end();
+        const auto caretRect = cell(frame.x, frame.y);
+        const int aboveY = int(std::floor(caretRect.top())) - 1;
+        const int midX = int(std::floor(caretRect.center().x()));
+        const QColor bg = color(257);
+        phase = savedPhase;
+        frame.cursor = savedCursor;
+        frame.x = savedX;
+        frame.y = savedY;
+        if (aboveY >= 0 && aboveY < img.height() && midX >= 0 && midX < img.width() &&
+            img.pixelColor(midX, aboveY) != bg)
+            return false;
+    }
     anchor = 0;
     tip = 1;
     const int colsBefore = columns;

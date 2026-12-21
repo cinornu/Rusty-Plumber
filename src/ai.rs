@@ -2,10 +2,12 @@ use crate::ffi::{AiExtract, AiPending, AiStatus, Token};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::path::Component;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     io,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock, Weak},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
