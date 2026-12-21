@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 Add-Type -Path "$PSScriptRoot/windows-launcher.cs"
 $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
@@ -49,7 +49,21 @@ try {
     Compress-Archive -Path "$source/*" -DestinationPath $zip -Force
     $null = Prepare-Package
     if (!(Test-Path -LiteralPath $dll)) { throw 'Missing DLL not recovered.' }
-    Write-Host 'PASS extraction, reuse, damaged/extra/missing DLL, path traversal and recovery'
+
+    $t = $false; $m = $false; $v = $false; $r = $false
+    [WindowsLauncher]::ParseOptions(
+        [string[]]@('--cpu', '--verify-install', '--recover-update', '--data-dir', 'custom'),
+        [ref]$t, [ref]$m, [ref]$v, [ref]$r
+    )
+    if ($t -or $m -or !$v -or !$r) { throw 'New 5b-2 CLI options were not parsed.' }
+    $badOption = $false
+    try {
+        [WindowsLauncher]::ParseOptions([string[]]@('--unknown-option'), [ref]$t, [ref]$m, [ref]$v, [ref]$r)
+    } catch [ArgumentException] {
+        $badOption = $true
+    }
+    if (!$badOption) { throw 'Unknown option was accepted.' }
+    Write-Host 'PASS extraction, reuse, damaged/extra/missing DLL, path traversal, CLI options and recovery'
 } finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

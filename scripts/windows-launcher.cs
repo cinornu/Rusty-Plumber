@@ -165,10 +165,17 @@ public static class WindowsLauncher
         return result.Append('\\', slashes * 2).Append('"').ToString();
     }
 
-    static void ParseOptions(string[] args, out bool test, out bool mcp)
+    public static void ParseOptions(
+        string[] args,
+        out bool test,
+        out bool mcp,
+        out bool verifyInstall,
+        out bool recoverUpdate)
     {
         test = false;
         mcp = false;
+        verifyInstall = false;
+        recoverUpdate = false;
         for (int i = 0; i < args.Length; i++)
         {
             string arg = args[i];
@@ -176,6 +183,10 @@ public static class WindowsLauncher
                 test = true;
             else if (arg == "--mcp")
                 mcp = true;
+            else if (arg == "--verify-install")
+                verifyInstall = true;
+            else if (arg == "--recover-update")
+                recoverUpdate = true;
             else if (arg == "--data-dir")
             {
                 if (++i >= args.Length || args[i].Length == 0 || args[i].StartsWith("--", StringComparison.Ordinal))
@@ -184,35 +195,45 @@ public static class WindowsLauncher
             else if (arg == "--data-dir=")
                 throw new ArgumentException("--data-dir requires a path.");
             else if (arg != "--cpu" && !arg.StartsWith("--data-dir=", StringComparison.Ordinal))
-                throw new ArgumentException("Supported options: --cpu, --self-test, --mcp, --data-dir <path>");
+                throw new ArgumentException(
+                    "Supported options: --cpu, --self-test, --mcp, --recover-update, --verify-install, --data-dir <path>");
         }
     }
 
-    static async Task ForwardStandardError(Stream source)
+    static async Task ForwardStream(Stream source, bool standardOutput)
     {
         using (source)
         {
             try
             {
-                using (var target = Console.OpenStandardError())
+                using (var target = standardOutput ? Console.OpenStandardOutput() : Console.OpenStandardError())
                     await source.CopyToAsync(target).ConfigureAwait(false);
                 return;
             }
             catch (IOException) { }
             catch (ObjectDisposedException) { }
 
-            // Keep draining if the parent closed stderr, so the child can still exit.
+            // Keep draining if the parent closed the pipe, so the child can still exit.
             await source.CopyToAsync(Stream.Null).ConfigureAwait(false);
         }
     }
 
+    static void FinishStream(Task task)
+    {
+        if (task == null)
+            return;
+        try { task.GetAwaiter().GetResult(); }
+        catch (IOException) { }
+        catch (ObjectDisposedException) { }
+    }
+
     public static int Main(string[] args)
     {
-        bool test = false, mcp = false;
+        bool test = false, mcp = false, verifyInstall = false, recoverUpdate = false;
         try
         {
-            ParseOptions(args, out test, out mcp);
-            string cache = test ? Environment.GetEnvironmentVariable("RP_PACKAGE_TEST_ROOT") : null;
+            ParseOptions(args, out test, out mcp, out verifyInstall, out recoverUpdate);
+            string cache = (test || verifyInstall) ? Environment.GetEnvironmentVariable("RP_PACKAGE_TEST_ROOT") : null;
             if (String.IsNullOrEmpty(cache))
             {
                 var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
@@ -232,7 +253,7 @@ public static class WindowsLauncher
             start.WorkingDirectory = Environment.CurrentDirectory;
             start.EnvironmentVariables["QT_PLUGIN_PATH"] = folder;
             start.EnvironmentVariables.Remove("QT_QPA_PLATFORM_PLUGIN_PATH");
-            if (!test && String.IsNullOrEmpty(start.EnvironmentVariables["RP_PORTABLE_ROOT"]))
+            if (!test && !verifyInstall && String.IsNullOrEmpty(start.EnvironmentVariables["RP_PORTABLE_ROOT"]))
             {
                 string exeDir = !String.IsNullOrEmpty(assembly.Location)
                     ? Path.GetDirectoryName(assembly.Location) : AppDomain.CurrentDomain.BaseDirectory;
@@ -240,28 +261,34 @@ public static class WindowsLauncher
                     start.EnvironmentVariables["RP_PORTABLE_ROOT"] = exeDir;
             }
 
-            // Redirecting one stream makes .NET pass STARTF_USESTDHANDLES; the GUI
-            // child then receives the launcher's MCP stdin/stdout pipes unchanged.
-            start.RedirectStandardError = mcp;
+            // Redirecting stderr for --mcp makes .NET pass STARTF_USESTDHANDLES while
+            // leaving stdin/stdout pipes inherited unchanged. --verify-install forwards
+            // both stdout and stderr so callers can inspect the reported version string.
+            bool forwardStdout = verifyInstall && !mcp;
+            bool forwardStderr = mcp || verifyInstall || recoverUpdate;
+            start.RedirectStandardOutput = forwardStdout;
+            start.RedirectStandardError = forwardStderr;
             using (var child = Process.Start(start))
             {
-                if (!test && !mcp)
+                if (!test && !mcp && !verifyInstall && !recoverUpdate)
                     return 0;
-                var stderr = mcp ? ForwardStandardError(child.StandardError.BaseStream) : null;
+                var stdout = forwardStdout ? ForwardStream(child.StandardOutput.BaseStream, true) : null;
+                var stderr = forwardStderr ? ForwardStream(child.StandardError.BaseStream, false) : null;
                 child.WaitForExit();
-                if (stderr != null)
-                {
-                    try { stderr.GetAwaiter().GetResult(); }
-                    catch (IOException) { }
-                    catch (ObjectDisposedException) { }
-                }
+                FinishStream(stdout);
+                FinishStream(stderr);
                 return child.ExitCode;
             }
         }
         catch (Exception error)
         {
-            // Invalid MCP options must report on stderr rather than block on a dialog.
-            if (test || mcp || Array.IndexOf(args, "--self-test") >= 0 || Array.IndexOf(args, "--mcp") >= 0)
+            // Headless CLI options must report on stderr rather than block on a dialog.
+            bool headless = test || mcp || verifyInstall || recoverUpdate ||
+                Array.IndexOf(args, "--self-test") >= 0 ||
+                Array.IndexOf(args, "--mcp") >= 0 ||
+                Array.IndexOf(args, "--verify-install") >= 0 ||
+                Array.IndexOf(args, "--recover-update") >= 0;
+            if (headless)
                 Console.Error.WriteLine(error.Message);
             else
                 MessageBox(IntPtr.Zero, error.Message, "Rusty Plumber", 0x10);

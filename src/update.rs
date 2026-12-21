@@ -4650,106 +4650,213 @@ mod tests {
         );
     }
 
+    fn find_python3() -> Result<Option<(String, Vec<&'static str>)>, String> {
+        let candidates: &[(&str, &[&str])] = if cfg!(windows) {
+            &[("python3", &[]), ("python", &[]), ("py", &["-3"])]
+        } else {
+            &[("python3", &[])]
+        };
+        let mut last_err: Option<String> = None;
+        for &(bin, prefix) in candidates {
+            match Command::new(bin)
+                .args(prefix)
+                .args([
+                    "-c",
+                    "import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)",
+                ])
+                .output()
+            {
+                Ok(out) if out.status.success() => {
+                    return Ok(Some((bin.to_owned(), prefix.to_vec())));
+                }
+                Ok(out) => {
+                    // On Windows, `python3` may resolve to the Microsoft Store execution alias (exit 9009).
+                    if cfg!(windows) && bin == "python3" {
+                        continue;
+                    }
+                    last_err = Some(format!(
+                        "{bin} exited with {}: {}",
+                        out.status,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    last_err = Some(format!("failed to execute {bin}: {e}"));
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            Err(err)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn find_openssl() -> Result<Option<PathBuf>, String> {
+        let mut candidates = Vec::new();
+        if let Some(configured) = std::env::var_os("OPENSSL_BIN").filter(|v| !v.is_empty()) {
+            candidates.push(PathBuf::from(configured));
+        }
+        candidates.push(PathBuf::from("openssl"));
+        if cfg!(windows) {
+            for base in [
+                std::env::var_os("ProgramFiles"),
+                std::env::var_os("ProgramFiles(x86)"),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let base = PathBuf::from(base);
+                candidates.push(base.join("Git/usr/bin/openssl.exe"));
+                candidates.push(base.join("OpenSSL-Win64/bin/openssl.exe"));
+            }
+        }
+        let mut last_err: Option<String> = None;
+        for bin in candidates {
+            match Command::new(&bin).arg("version").output() {
+                Ok(out) if out.status.success() => return Ok(Some(bin)),
+                Ok(out) => {
+                    last_err = Some(format!(
+                        "{} exited with {}: {}",
+                        bin.display(),
+                        out.status,
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    ));
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => {
+                    last_err = Some(format!("failed to execute {}: {e}", bin.display()));
+                }
+            }
+        }
+        if let Some(err) = last_err {
+            Err(err)
+        } else {
+            Ok(None)
+        }
+    }
+
     #[test]
     fn l1_python_release_manifest_interoperates_with_rust_verifier_and_helper_ast() {
         let v_next = next_version(1);
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-manifest.py");
-        assert!(
-            Command::new("python3").arg("--version").output().is_ok(),
-            "python3 is required for manifest interoperability test"
-        );
-        assert!(
-            Command::new("openssl").arg("version").output().is_ok(),
-            "openssl is required for manifest interoperability test"
-        );
-        let dir = tempfile::tempdir().unwrap();
-        let priv_pem = dir.path().join("ed25519.pem");
-        let pub_pem = dir.path().join("ed25519.pub.pem");
-        assert!(
-            Command::new("openssl")
-                .args(["genpkey", "-algorithm", "ED25519", "-out"])
-                .arg(&priv_pem)
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(
-            Command::new("openssl")
-                .args(["pkey", "-in"])
-                .arg(&priv_pem)
-                .args(["-pubout", "-out"])
-                .arg(&pub_pem)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let zip_path = dir.path().join(format!("rusty-plumber-{v_next}.zip"));
-        fs::write(&zip_path, sample_zip_for_target()).unwrap();
-        let manifest_path = dir.path().join("release-manifest.json");
-        let sig_path = dir.path().join("release-manifest.json.sig");
+        assert!(script.is_file(), "Missing scripts/release-manifest.py");
+        let python = find_python3().unwrap_or_else(|e| panic!("python3 probe failed: {e}"));
+        let openssl = find_openssl().unwrap_or_else(|e| panic!("openssl probe failed: {e}"));
+        let require_interop = !cfg!(windows)
+            || std::env::var_os("CI").is_some()
+            || std::env::var_os("RP_REQUIRE_MANIFEST_INTEROP").is_some();
+        if require_interop {
+            assert!(
+                python.is_some(),
+                "python3 is required for manifest interoperability test"
+            );
+            assert!(
+                openssl.is_some(),
+                "openssl is required for manifest interoperability test"
+            );
+        }
+        if let (Some((py_bin, py_prefix)), Some(openssl_bin)) = (python, openssl) {
+            let dir = tempfile::tempdir().unwrap();
+            let priv_pem = dir.path().join("ed25519.pem");
+            let pub_pem = dir.path().join("ed25519.pub.pem");
+            assert!(
+                Command::new(&openssl_bin)
+                    .args(["genpkey", "-algorithm", "ED25519", "-out"])
+                    .arg(&priv_pem)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                Command::new(&openssl_bin)
+                    .args(["pkey", "-in"])
+                    .arg(&priv_pem)
+                    .args(["-pubout", "-out"])
+                    .arg(&pub_pem)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let zip_path = dir.path().join(format!("rusty-plumber-{v_next}.zip"));
+            fs::write(&zip_path, sample_zip_for_target()).unwrap();
+            let manifest_path = dir.path().join("release-manifest.json");
+            let sig_path = dir.path().join("release-manifest.json.sig");
 
-        let pkg_arg = format!(
-            "{}:{}:{}:{}",
-            TARGET.os,
-            TARGET.arch,
-            FORMAT,
-            zip_path.display()
-        );
-        assert!(
-            Command::new("python3")
+            let pkg_arg = format!(
+                "{}:{}:{}:{}",
+                TARGET.os,
+                TARGET.arch,
+                FORMAT,
+                zip_path.display()
+            );
+            assert!(
+                Command::new(&py_bin)
+                    .args(&py_prefix)
+                    .arg(&script)
+                    .env("OPENSSL_BIN", &openssl_bin)
+                    .args([
+                        "generate",
+                        "--version",
+                        &v_next,
+                        "--channel",
+                        "stable",
+                        "--expires-days",
+                        "30",
+                        "--package",
+                        &pkg_arg,
+                        "--out"
+                    ])
+                    .arg(&manifest_path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            assert!(
+                Command::new(&py_bin)
+                    .args(&py_prefix)
+                    .arg(&script)
+                    .env("OPENSSL_BIN", &openssl_bin)
+                    .args(["sign", "--manifest"])
+                    .arg(&manifest_path)
+                    .arg("--key")
+                    .arg(&priv_pem)
+                    .arg("--out")
+                    .arg(&sig_path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+            let pub_hex_out = Command::new(&py_bin)
+                .args(&py_prefix)
                 .arg(&script)
-                .args([
-                    "generate",
-                    "--version",
-                    &v_next,
-                    "--channel",
-                    "stable",
-                    "--expires-days",
-                    "30",
-                    "--package",
-                    &pkg_arg,
-                    "--out"
-                ])
-                .arg(&manifest_path)
-                .status()
-                .unwrap()
-                .success()
-        );
-        assert!(
-            Command::new("python3")
-                .arg(&script)
-                .args(["sign", "--manifest"])
-                .arg(&manifest_path)
-                .arg("--key")
-                .arg(&priv_pem)
-                .arg("--out")
-                .arg(&sig_path)
-                .status()
-                .unwrap()
-                .success()
-        );
-        let pub_hex_out = Command::new("python3")
-            .arg(&script)
-            .args(["pubkey-hex", "--pubkey"])
-            .arg(&pub_pem)
-            .output()
+                .env("OPENSSL_BIN", &openssl_bin)
+                .args(["pubkey-hex", "--pubkey"])
+                .arg(&pub_pem)
+                .output()
+                .unwrap();
+            assert!(pub_hex_out.status.success());
+            let pub_hex = String::from_utf8(pub_hex_out.stdout).unwrap();
+            let channel = Channel::from_env(
+                Some("https://github.com/cinornu/Rusty-Plumber/releases/latest/download/release-manifest.json"),
+                Some(pub_hex.trim()),
+                Some("stable"),
+            )
             .unwrap();
-        assert!(pub_hex_out.status.success());
-        let pub_hex = String::from_utf8(pub_hex_out.stdout).unwrap();
-        let channel = Channel::from_env(
-            Some("https://github.com/cinornu/Rusty-Plumber/releases/latest/download/release-manifest.json"),
-            Some(pub_hex.trim()),
-            Some("stable"),
-        )
-        .unwrap();
-        let signed = SignedManifest {
-            manifest: fs::read_to_string(&manifest_path).unwrap(),
-            signature: hex(&fs::read(&sig_path).unwrap()),
-        };
-        let rel = validate_release(&channel, signed, CURRENT, TARGET, now_unix())
-            .unwrap()
-            .unwrap();
-        assert_eq!(rel.version, v_next);
+            let signed = SignedManifest {
+                manifest: fs::read_to_string(&manifest_path).unwrap(),
+                signature: hex(&fs::read(&sig_path).unwrap()),
+            };
+            let rel = validate_release(&channel, signed, CURRENT, TARGET, now_unix())
+                .unwrap()
+                .unwrap();
+            assert_eq!(rel.version, v_next);
+        } else {
+            eprintln!(
+                "Skipping Python/OpenSSL release-manifest interoperability check on Windows (python3/openssl not found on PATH)."
+            );
+        }
 
         assert!(WINDOWS_HELPER.contains("Restrict-OwnerOnly"));
         assert!(WINDOWS_HELPER.contains("Write-TransactionMarker"));

@@ -5,8 +5,10 @@ import argparse
 import datetime
 import hashlib
 import json
+import os
 import pathlib
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,8 +21,27 @@ GITHUB_RELEASES = "https://github.com/cinornu/Rusty-Plumber/releases/download"
 ED25519_SPKI = bytes.fromhex("302a300506032b6570032100")
 
 
+def openssl_executable():
+    configured = os.environ.get("OPENSSL_BIN")
+    if configured:
+        return configured
+    found = shutil.which("openssl")
+    if found:
+        return found
+    if os.name == "nt":
+        for key in ("ProgramFiles", "ProgramFiles(x86)"):
+            base = os.environ.get(key)
+            if not base:
+                continue
+            for rel in ("Git/usr/bin/openssl.exe", "OpenSSL-Win64/bin/openssl.exe"):
+                candidate = pathlib.Path(base) / rel
+                if candidate.is_file():
+                    return str(candidate)
+    return "openssl"
+
+
 def run_openssl(*args):
-    result = subprocess.run(["openssl", *args], check=False, capture_output=True)
+    result = subprocess.run([openssl_executable(), *args], check=False, capture_output=True)
     if result.returncode:
         raise ValueError(result.stderr.decode(errors="replace").strip()
                          or result.stdout.decode(errors="replace").strip()

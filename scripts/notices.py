@@ -99,7 +99,8 @@ if options.archive:
                          ".github/workflows/windows.yml", "assets/Pretendard/PretendardVariable.ttf"):
                 add(name, name)
             for pattern in ("src/**/*.rs", "ui/*.h", "ui/*.cpp", "i18n/*.h", "i18n/*.qm", "i18n/*.ts",
-                            "scripts/*.sh", "scripts/notices.py", "assets/app.*", "assets/rusty-plumber.*",
+                            "scripts/*.sh", "scripts/notices.py", "scripts/release-manifest.py",
+                            "assets/app.*", "assets/rusty-plumber.*",
                             "assets/workspace.qss", "assets/D2Coding/*", "assets/licenses/*.txt"):
                 for path in sorted(Path(".").glob(pattern)):
                     add(path, path.as_posix())

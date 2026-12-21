@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position=0)]
@@ -9,12 +9,250 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
 function Invoke-Checked([string] $Tool, [string[]] $Arguments) {
     & $Tool @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Tool failed ($LASTEXITCODE)" }
 }
 
-function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler) {
+function Get-PackageVersion([string] $CargoTomlPath) {
+    $inPackage = $false
+    foreach ($line in Get-Content -LiteralPath $CargoTomlPath) {
+        if ($line -match '^\s*\[([^\]]+)\]\s*$') {
+            $inPackage = ($Matches[1].Trim() -eq 'package')
+            continue
+        }
+        if ($inPackage -and $line -match '^\s*version\s*=\s*"([^"]+)"') {
+            return $Matches[1]
+        }
+    }
+    throw "Could not determine package version from $CargoTomlPath"
+}
+
+function Test-UpdateChannelEnv() {
+    $hasUrl = Test-Path Env:RP_UPDATE_MANIFEST_URL
+    $hasPub = Test-Path Env:RP_UPDATE_PUBKEY_HEX
+    $hasChan = Test-Path Env:RP_UPDATE_CHANNEL
+    $url = if ($hasUrl) { $env:RP_UPDATE_MANIFEST_URL } else { $null }
+    $pub = if ($hasPub) { $env:RP_UPDATE_PUBKEY_HEX } else { $null }
+    $channel = if ($hasChan) { $env:RP_UPDATE_CHANNEL } else { $null }
+
+    if (!$hasUrl -and !$hasPub) {
+        if ($hasChan) {
+            throw 'RP_UPDATE_CHANNEL is set without RP_UPDATE_MANIFEST_URL and RP_UPDATE_PUBKEY_HEX.'
+        }
+        Write-Host 'Update channel unconfigured (development build)'
+        return
+    }
+    if (!$hasUrl -or !$hasPub) {
+        throw 'Set both RP_UPDATE_MANIFEST_URL and RP_UPDATE_PUBKEY_HEX, or unset both for a development build.'
+    }
+    if ($url.Length -gt 4092 -or $url -cnotmatch '^https://[\x21-\x7e]+$' -or
+        $url.Contains('\') -or $url.Contains('#') -or $url.Contains('?') -or $url.EndsWith('/')) {
+        throw 'RP_UPDATE_MANIFEST_URL must be an ASCII https:// URL (<= 4092 chars) without whitespace, query, fragment, backslash, or trailing slash.'
+    }
+    $rest = $url.Substring(8)
+    $slashIdx = $rest.IndexOf('/')
+    if ($slashIdx -le 0) {
+        throw 'RP_UPDATE_MANIFEST_URL must include both host and manifest path.'
+    }
+    $hostPart = $rest.Substring(0, $slashIdx)
+    $pathPart = $rest.Substring($slashIdx + 1)
+    if ($hostPart.Length -gt 253 -or !$pathPart -or $pathPart.StartsWith('/')) {
+        throw 'RP_UPDATE_MANIFEST_URL has an invalid host or path.'
+    }
+    foreach ($label in $hostPart.Split('.')) {
+        if ($label -cnotmatch '^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$') {
+            throw "RP_UPDATE_MANIFEST_URL has an invalid host label: $label"
+        }
+    }
+    foreach ($seg in $pathPart.Split('/')) {
+        if ($seg -eq '.' -or $seg -eq '..') {
+            throw 'RP_UPDATE_MANIFEST_URL path cannot contain . or .. segments.'
+        }
+    }
+    for ($i = 0; $i -lt $pathPart.Length; $i++) {
+        if ($pathPart[$i] -eq '%') {
+            if ($i + 2 -ge $pathPart.Length) {
+                throw 'RP_UPDATE_MANIFEST_URL has an incomplete percent-encoding.'
+            }
+            $hex = $pathPart.Substring($i + 1, 2)
+            if ($hex -cnotmatch '^[0-9a-fA-F]{2}$') {
+                throw "RP_UPDATE_MANIFEST_URL has an invalid percent-encoding: %$hex"
+            }
+            $b = [Convert]::ToByte($hex, 16)
+            if ($b -lt 0x20 -or $b -eq 0x7f -or $b -in @(0x25, 0x2f, 0x5c, 0x2e, 0x3f, 0x23)) {
+                throw "RP_UPDATE_MANIFEST_URL contains a forbidden percent-encoded byte: %$hex"
+            }
+            $i += 2
+        }
+    }
+    if ($pub -cnotmatch '^[0-9a-fA-F]{64}$') {
+        throw 'RP_UPDATE_PUBKEY_HEX must be an exact 64-character hex string with no surrounding whitespace.'
+    }
+    if ($hasChan -and $channel -cnotmatch '^[a-z0-9_-]{1,32}$') {
+        throw 'RP_UPDATE_CHANNEL must match lowercase ^[a-z0-9_-]{1,32}$ with no whitespace.'
+    }
+    $ch = if ($hasChan) { $channel } else { 'stable' }
+    Write-Host "Update channel configured ($ch): $url"
+}
+
+function Invoke-VerifyInstall([string] $ExePath, [string] $WorkDir, [string] $ExpectedVersion) {
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = $ExePath
+    $psi.Arguments = '--verify-install'
+    $psi.WorkingDirectory = $WorkDir
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $proc = [Diagnostics.Process]::Start($psi)
+    try {
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
+        if (!$proc.WaitForExit(15000)) {
+            try { $proc.Kill($true) } catch {}
+            try { [void]$proc.WaitForExit(5000) } catch {}
+            throw "$ExePath --verify-install timed out."
+        }
+        $stdout = if ($outTask.Wait(2000)) { $outTask.Result.Trim() } else { '' }
+        $stderr = if ($errTask.Wait(2000)) { $errTask.Result.Trim() } else { '' }
+        $expected = "rusty-plumber $ExpectedVersion"
+        if ($proc.ExitCode -ne 0 -or $stdout -ne $expected) {
+            throw "$ExePath --verify-install failed (exit $($proc.ExitCode), stdout '$stdout', expected '$expected', stderr '$stderr')."
+        }
+    } finally {
+        $proc.Dispose()
+    }
+}
+
+function Write-PortableZipFile([string] $Stage, [string] $OutPath) {
+    if (Test-Path -LiteralPath $OutPath) { Remove-Item -LiteralPath $OutPath -Force }
+    $files = Get-ChildItem -LiteralPath $Stage -Recurse -File | Sort-Object {
+        [IO.Path]::GetRelativePath($Stage, $_.FullName).Replace('\', '/')
+    }
+    $fs = [IO.File]::Open($OutPath, [IO.FileMode]::Create, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    try {
+        $archive = New-Object IO.Compression.ZipArchive($fs, [IO.Compression.ZipArchiveMode]::Create, $true)
+        try {
+            foreach ($file in $files) {
+                $relative = [IO.Path]::GetRelativePath($Stage, $file.FullName).Replace('\', '/')
+                $entry = $archive.CreateEntry($relative, [IO.Compression.CompressionLevel]::Optimal)
+                $entryStream = $entry.Open()
+                try {
+                    $srcStream = [IO.File]::OpenRead($file.FullName)
+                    try { $srcStream.CopyTo($entryStream) } finally { $srcStream.Dispose() }
+                } finally { $entryStream.Dispose() }
+            }
+        } finally { $archive.Dispose() }
+    } finally { $fs.Dispose() }
+}
+
+function Test-PortableZip([string] $ZipPath, [string[]] $RequiredFiles) {
+    $zipLen = (Get-Item -LiteralPath $ZipPath).Length
+    if ($zipLen -le 0 -or $zipLen -gt 268435456) {
+        throw "Portable ZIP size ($zipLen bytes) exceeds 256 MiB limit."
+    }
+    $archive = [IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $entries = @($archive.Entries)
+        if ($entries.Count -eq 0 -or $entries.Count -gt 8192) {
+            throw "Unexpected Portable ZIP entry count ($($entries.Count))."
+        }
+        $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        $exactNames = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+        $expanded = 0L
+        foreach ($entry in $entries) {
+            $name = $entry.FullName
+            if (!$name -or $name.Length -gt 1024 -or $name.StartsWith('/') -or $name.EndsWith('/') -or $name.Contains('\')) {
+                throw "Unsafe Portable ZIP entry path: $name"
+            }
+            foreach ($part in $name.Split('/')) {
+                if (!$part -or $part -eq '.' -or $part -eq '..' -or $part.Length -gt 255 -or
+                    $part.EndsWith('.') -or $part.EndsWith(' ') -or
+                    $part -cnotmatch '^[\x20-\x7e]+$' -or $part -match '[\\/:*?"<>|~]' -or
+                    $part -ieq 'userdata' -or $part -ilike '.update-*') {
+                    throw "Unsafe or protected Portable ZIP path component: $name"
+                }
+                $stem = ($part.Split('.')[0]).TrimEnd().ToUpperInvariant()
+                if ($stem -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$') {
+                    throw "Reserved Windows device name in Portable ZIP: $name"
+                }
+            }
+            if (!$names.Add($name)) {
+                throw "Duplicate or case-colliding Portable ZIP entry: $name"
+            }
+            [void]$exactNames.Add($name)
+            $expanded += $entry.Length
+            if ($expanded -gt 1073741824) {
+                throw "Portable ZIP expanded size ($expanded bytes) exceeds 1 GiB limit."
+            }
+        }
+        foreach ($req in $RequiredFiles) {
+            if (!$exactNames.Contains($req)) { throw "Portable ZIP missing required file: $req" }
+        }
+        $extraMd = @($exactNames | Where-Object { $_ -like '*.md' -and $_ -notin @('USAGE.md', 'THIRD_PARTY.md') })
+        if ($extraMd.Count -gt 0) {
+            throw "Portable ZIP contains unexpected Markdown: $($extraMd -join ', ')"
+        }
+        $dlls = @($entries | Where-Object { $_.FullName -like '*.dll' })
+        Write-Host "Portable ZIP validated ($($entries.Count) files, $expanded bytes expanded, $($dlls.Count) DLLs)"
+        Write-Host "DLL count $($dlls.Count)"
+        $dlls | Sort-Object Length -Descending | Select-Object -First 10 | ForEach-Object {
+            Write-Host ("  DLL {0}: {1} bytes (compressed {2} bytes)" -f $_.FullName, $_.Length, $_.CompressedLength)
+        }
+    } finally {
+        $archive.Dispose()
+    }
+}
+
+function New-ValidatedPortableZip([string] $Stage, [string] $ZipPath, [string[]] $RequiredFiles) {
+    $tmp = "$ZipPath.tmp"
+    try {
+        Write-PortableZipFile $Stage $tmp
+        Test-PortableZip $tmp $RequiredFiles
+        [IO.File]::Move($tmp, $ZipPath, $true)
+    } finally {
+        if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
+    }
+}
+
+function Report-ManifestInteropTools() {
+    $pyFound = $null
+    foreach ($cand in @(@('python3'), @('python'), @('py', '-3'))) {
+        try {
+            $exe = $cand[0]
+            $extra = if ($cand.Count -gt 1) { $cand[1..($cand.Count - 1)] } else { @() }
+            & $exe @extra -c "import sys; raise SystemExit(0 if sys.version_info[0] == 3 else 1)" *> $null
+            if ($LASTEXITCODE -eq 0) { $pyFound = ($cand -join ' '); break }
+        } catch {}
+    }
+    $sslFound = $null
+    $sslCandidates = @()
+    if ($env:OPENSSL_BIN) { $sslCandidates += $env:OPENSSL_BIN }
+    $sslCandidates += 'openssl'
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if ($base) {
+            $sslCandidates += (Join-Path $base 'Git\usr\bin\openssl.exe')
+            $sslCandidates += (Join-Path $base 'OpenSSL-Win64\bin\openssl.exe')
+        }
+    }
+    foreach ($cand in $sslCandidates) {
+        try {
+            & $cand version *> $null
+            if ($LASTEXITCODE -eq 0) { $sslFound = $cand; break }
+        } catch {}
+    }
+    if ($pyFound -and $sslFound) {
+        Write-Host "Manifest interop tools ready (python: $pyFound, openssl: $sslFound)"
+    } else {
+        Write-Warning "Manifest interop tools missing (python: $(if ($pyFound) { $pyFound } else { 'missing' }), openssl: $(if ($sslFound) { $sslFound } else { 'missing' })); Python/OpenSSL interop sub-check in cargo test will be skipped unless CI/RP_REQUIRE_MANIFEST_INTEROP is set."
+    }
+}
+
+function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler, [string] $AppVersion) {
     $work = Join-Path $Stage 'single-exe'
     $manifest = Join-Path $work 'files.sha256'
     $launcher = Join-Path $work 'launcher.exe'
@@ -60,6 +298,11 @@ function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler) {
             }
             Write-Host "Single EXE $pass passed"
         }
+        Invoke-VerifyInstall $launcher $work $AppVersion
+        Write-Host 'Single EXE verify-install passed'
+        if (Test-Path -LiteralPath (Join-Path $work 'userdata')) {
+            throw 'Single EXE verification unexpectedly created userdata directory.'
+        }
         [IO.File]::Move($launcher, $output, $true)
         Write-Host "Created $output"
     } finally {
@@ -80,6 +323,8 @@ $stage = $null
 Push-Location -LiteralPath $root
 try {
     if (!$IsWindows) { throw 'Use the x64 Native Tools Command Prompt on Windows.' }
+    $appVersion = Get-PackageVersion (Join-Path $root 'Cargo.toml')
+    Test-UpdateChannelEnv
     if ($SingleExe) {
         $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
         if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
@@ -110,6 +355,7 @@ try {
         $options += '--release'
         Invoke-Checked 'cargo.exe' (@('build') + $options)
     } else {
+        Report-ManifestInteropTools
         Invoke-Checked 'cargo.exe' (@('build','--bins','--tests') + $options)
         Invoke-Checked 'cargo.exe' (@('test') + $options)
     }
@@ -136,6 +382,11 @@ try {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $check = Start-Process -FilePath $app -ArgumentList '--self-test' -WorkingDirectory $stage -PassThru -Wait
     if ($check.ExitCode -ne 0) { throw "Packaged Qt self-test failed ($($check.ExitCode))" }
+    Invoke-VerifyInstall $app $stage $appVersion
+    Write-Host "Verify install passed (rusty-plumber $appVersion)"
+    if ((Test-Path -LiteralPath "$stage/userdata") -or (Get-ChildItem -LiteralPath $stage -Filter '.update-*')) {
+        throw 'Staged package directory was polluted with userdata or update metadata during self-test.'
+    }
     $env:PATH = $oldPath
 
     foreach ($file in 'LICENSE','USAGE.md','THIRD_PARTY.md',
@@ -145,9 +396,15 @@ try {
         Copy-Item -Path $file -Destination "$stage/$folder"
     }
     $zip = Join-Path $out "$name.zip"
-    Compress-Archive -Path "$stage/*" -DestinationPath $zip -Force
+    $requiredZipFiles = @(
+        'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
+        'platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'qt.conf',
+        'LICENSE', 'USAGE.md', 'THIRD_PARTY.md',
+        'assets/D2Coding/OFL.txt', 'assets/licenses/rust-notices.txt'
+    )
+    New-ValidatedPortableZip $stage $zip $requiredZipFiles
     Write-Host "Created $zip"
-    if ($SingleExe) { New-SingleExe $zip $stage $compiler }
+    if ($SingleExe) { New-SingleExe $zip $stage $compiler $appVersion }
 } finally {
     $env:PATH = $oldPath
     $env:QMAKE = $oldQmake

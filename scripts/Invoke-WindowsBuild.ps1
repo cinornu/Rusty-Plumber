@@ -1,4 +1,4 @@
-#requires -Version 7.0
+﻿#requires -Version 7.0
 <#
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release -SingleExe
@@ -14,6 +14,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
 $Mode = $Mode.ToLowerInvariant()
 $root = Split-Path -Parent $PSScriptRoot
 $report = Join-Path $root 'AGENTS/Windows-Build-Report.md'
@@ -90,13 +91,18 @@ try {
     try {
         $names = $archive.Entries.FullName -replace '\\', '/'
         foreach ($name in 'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
-            'platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'qt.conf', 'LICENSE') {
+            'platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'qt.conf', 'LICENSE',
+            'USAGE.md', 'THIRD_PARTY.md', 'assets/D2Coding/OFL.txt', 'assets/licenses/rust-notices.txt') {
             if ($name -notin $names) { throw "ZIP 필수 파일 누락 $name" }
         }
+        $badPaths = @($archive.Entries.FullName | Where-Object {
+            $_ -like '*\*' -or ($_ -split '/' | Where-Object { $_ -ieq 'userdata' -or $_ -ilike '.update-*' })
+        })
+        if ($badPaths.Count -gt 0) { throw "ZIP 허용되지 않은 경로 포함: $($badPaths -join ', ')" }
     } finally {
         $archive.Dispose()
     }
-    $details += 'Qt offscreen 자체 검사 통과, ZIP 필수 파일 8개 확인'
+    $details += 'Qt offscreen 자체 검사 및 --verify-install 통과, ZIP 필수 파일 12개 및 Portable 경로 규칙 확인'
     if ($Mode -eq 'release') { $details += 'Rust 기본 테스트 미실행 (release)' }
     foreach ($file in $files) {
         $details += "$file ($((Get-Item -LiteralPath $file).Length) bytes)"
@@ -114,7 +120,7 @@ try {
     Pop-Location
 }
 
-$details += $messages -match 'test result:|\.\.\. ignored|warning|경고|Skipping plugin|Single EXE .* passed' |
+$details += $messages -match 'test result:|\.\.\. ignored|warning|경고|Skipping |Manifest interop |Verify install passed|Portable ZIP validated|DLL count|  DLL |Single EXE .* passed|Update channel ' |
     Select-Object -Unique
 $result = if ($status) { '실패' } else { '성공' }
 $heading = "## $started Windows x64 $Mode $result"

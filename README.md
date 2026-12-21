@@ -36,10 +36,12 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release
 
 | 모드 | 실행하는 검사 | 결과 |
 |---|---|---|
-| test | Rust 기본 테스트와 패키지의 Qt 자체 검사 | `target/rusty-plumber-windows-x64-test.zip` |
-| release | 최적화 빌드와 패키지의 Qt 자체 검사 | `target/rusty-plumber-windows-x64-release.zip` |
+| test | Rust 기본 테스트, 패키지 Qt 자체 검사, `--verify-install`, Portable ZIP 구조 검증 | `target/rusty-plumber-windows-x64-test.zip` |
+| release | 최적화 빌드, 패키지 Qt 자체 검사, `--verify-install`, Portable ZIP 구조 검증 | `target/rusty-plumber-windows-x64-release.zip` |
 
-두 모드 모두 [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html)로 Qt 런타임을 수집한다. 패키지 사본에서 Qt 개발 폴더를 PATH에서 제외하고 offscreen 자체 검사가 성공해야 ZIP을 만든다. 수신 PC에는 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)이 필요하다. 압축을 풀고 `rusty-plumber.exe`를 실행한다. 설정과 데이터는 실행 파일 옆 `userdata/` 폴더에 Portable 전용으로 저장된다(`userdata/settings.toml`, `userdata/data/`, 지속 로그를 켠 경우에만 `userdata/logs/`). 다른 경로를 쓰려면 `--data-dir <경로>`를 지정한다. Windows의 `Program Files` 같은 읽기 전용 폴더에서는 쓰기가 실패하며 AppData로 자동 우회하지 않으므로 쓰기 가능한 일반 폴더에 두고 실행해야 한다. 단일 EXE 실행 시에도 실행 파일 옆 `userdata/`를 사용하며, 다른 PC로 옮길 때는 `userdata/` 폴더를 함께 복사하면 마스터 비밀번호로 계정을 복호화해 쓸 수 있다.
+두 모드 모두 [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html)로 Qt 런타임을 수집한다. 패키지 사본에서 Qt 개발 폴더를 PATH에서 제외하고 offscreen 자체 검사와 `--verify-install` 버전·로드 확인이 통과해야 Portable ZIP을 만든다. ZIP은 자동 업데이트 검증기 규칙(`/` 경로 구분자, `userdata/`·`.update-*` 제외, 필수 고지 파일 포함)에 맞춰 직접 생성·검증한다. 수신 PC에는 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)이 필요하다. 압축을 풀고 `rusty-plumber.exe`를 실행한다. 설정과 데이터는 실행 파일 옆 `userdata/` 폴더에 Portable 전용으로 저장된다(`userdata/settings.toml`, `userdata/data/`, 지속 로그를 켠 경우에만 `userdata/logs/`). 다른 경로를 쓰려면 `--data-dir <경로>`를 지정한다. Windows의 `Program Files` 같은 읽기 전용 폴더에서는 쓰기가 실패하며 AppData로 자동 우회하지 않으므로 쓰기 가능한 일반 폴더에 두고 실행해야 한다. 단일 EXE 실행 시에도 실행 파일 옆 `userdata/`를 사용하며, 다른 PC로 옮길 때는 `userdata/` 폴더를 함께 복사하면 마스터 비밀번호로 계정을 복호화해 쓸 수 있다.
+
+Windows에서 자동화된 개발자 셸 초기화·빌드·결과 보고서 기록까지 한 번에 실행하려면 [scripts/Invoke-WindowsBuild.ps1](scripts/Invoke-WindowsBuild.ps1)을 사용할 수 있다(`pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 release -SingleExe`). `RP_UPDATE_MANIFEST_URL`과 `RP_UPDATE_PUBKEY_HEX`를 둘 중 하나만 설정한 상태에서는 오구성을 막기 위해 빌드가 즉시 중단된다.
 
 실행용 ZIP과 EXE에 포함하는 Markdown은 사용자 안내서 `USAGE.md`와 제3자 고지 `THIRD_PARTY.md` 두 개다. 라이선스 원문도 함께 배포한다. 빌드 설명과 아이콘 출처는 공개 소스 묶음에서 확인할 수 있다.
 
