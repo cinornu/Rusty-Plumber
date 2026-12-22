@@ -2079,9 +2079,16 @@ inline bool Window::check() {
                               access, new_ai_hub(rs(sandbox.path())),
                               new_test_update_hub(rs(sandbox.path()))};
             Window main(session);
-            access.accessChanged = [&] { session.refreshAccess(); };
+            access.accessChanged = [&] {
+                session.refreshAccess();
+                main.refreshStatus();
+            };
             session.initialize();
             session.finishWrite();
+            main.refreshStatus();
+            auto vaultBtn = main.statusBar()->findChild<QToolButton *>("vaultStatus");
+            if (!vaultBtn || vaultBtn->isHidden() || vaultBtn->text() != UiText::tr("Locked · Unlock"))
+                return uiCheckFailed(__LINE__);
             auto bar = main.ui.tabs;
             if (session.opened.size() != 2 || !session.written.contains("float.example") ||
                 session.capture().size() != 2 || !main.onLockedGroup() || main.current() ||
@@ -2108,7 +2115,17 @@ inline bool Window::check() {
                 !main.pages[0]->recovered ||
                 !main.pages[0]->recovered->isReadOnly() || !main.current()->recovered ||
                 main.current()->term->isVisible() || main.focusWidget() != main.current()->recovered ||
-                !main.current()->recovered->hasFocus())
+                !main.current()->recovered->hasFocus() ||
+                vaultBtn->isHidden() || vaultBtn->text() != UiText::tr("Unlocked · Lock"))
+                return uiCheckFailed(__LINE__);
+            vaultBtn->click();
+            qApp->processEvents();
+            if (access.vault->unlocked() || vaultBtn->text() != UiText::tr("Locked · Unlock"))
+                return uiCheckFailed(__LINE__);
+            dialogs.inspect = unlockDialog;
+            vaultBtn->click();
+            qApp->processEvents();
+            if (!access.vault->unlocked() || vaultBtn->text() != UiText::tr("Unlocked · Lock"))
                 return uiCheckFailed(__LINE__);
             auto extra = session.opened.last();
             auto floatLive = new Page(session.root, "float-live.example", 22, opt);
@@ -2184,8 +2201,12 @@ inline bool Window::check() {
                   "restoration");
     }
     {
+        auto vaultBtn = statusBar()->findChild<QToolButton *>("vaultStatus");
         auto aiBtn = statusBar()->findChild<QToolButton *>("aiStatus");
-        if (!aiBtn || aiBtn->isVisible())
+        auto aiMenuAct = findChild<QAction *>("aiSharingMenu");
+        auto mcpMenuAct = findChild<QAction *>("aiMcpMenu");
+        if (!vaultBtn || vaultBtn->isVisible() || !aiBtn || aiBtn->isVisible() || !aiMenuAct ||
+            !mcpMenuAct)
             return uiCheckFailed(__LINE__);
         const auto offStatus = desk.ai->status();
         const QString endpoint = qs(offStatus.endpoint);
@@ -2223,27 +2244,135 @@ inline bool Window::check() {
         dialogs.inspect = [&](QDialog *d) {
             auto pe = d->findChild<QLineEdit *>("aiPairingCode");
             auto lpe = d->findChild<QLineEdit *>("aiLocalPairingCode");
+            auto unlockBtn = d->findChild<QPushButton *>("aiUnlockVault");
+            auto mcpBtn = d->findChild<QPushButton *>("aiMcpSetup");
             unlockedDialogOk = pe && pe->text() == code && lpe && lpe->text() == localCode &&
-                               lpe->text() != pe->text();
+                               lpe->text() != pe->text() && unlockBtn && !unlockBtn->isVisible() &&
+                               mcpBtn && mcpBtn->isVisible();
             d->accept();
         };
-        manageAiSharing(this, *desk.ai, true);
+        manageAiSharing(
+            this, *desk.ai, true, [](QWidget *) { return false; }, desk.root, false);
         if (!unlockedDialogOk)
             return uiCheckFailed(__LINE__);
         desk.ai->set_screen_locked(true);
         if (!desk.ai->local_pairing_code().empty())
             return uiCheckFailed(__LINE__);
         bool lockedDialogOk = false;
+        bool unlockCallbackHit = false;
         dialogs.inspect = [&](QDialog *d) {
             auto pe = d->findChild<QLineEdit *>("aiPairingCode");
             auto lpe = d->findChild<QLineEdit *>("aiLocalPairingCode");
-            lockedDialogOk = pe && pe->text().isEmpty() && lpe && lpe->text().isEmpty();
+            auto unlockBtn = d->findChild<QPushButton *>("aiUnlockVault");
+            lockedDialogOk = pe && pe->text().isEmpty() && lpe && lpe->text().isEmpty() &&
+                             unlockBtn && unlockBtn->isVisible();
+            if (unlockBtn)
+                unlockBtn->click();
             d->accept();
         };
-        manageAiSharing(this, *desk.ai, true);
-        if (!lockedDialogOk)
+        manageAiSharing(
+            this, *desk.ai, true,
+            [&](QWidget *) {
+                unlockCallbackHit = true;
+                return false;
+            },
+            desk.root, false);
+        if (!lockedDialogOk || !unlockCallbackHit)
             return uiCheckFailed(__LINE__);
         desk.ai->set_screen_locked(false);
+        {
+            // MCP JSON generation, merge preservation, validation, file save & symlink rejection.
+            const auto customEntry =
+                buildMcpServerEntry(qs(onStatus.endpoint), code, false, "Claude Desktop",
+                                    QStringLiteral("/tmp/custom-rp"), true);
+            const auto customArgs = customEntry["args"].toArray();
+            if (customArgs.size() != 3 || customArgs[0].toString() != "--mcp" ||
+                customArgs[1].toString() != "--data-dir" ||
+                customEntry["env"].toObject()["RP_AI_CLIENT_NAME"].toString() != "Claude Desktop" ||
+                customEntry["env"].toObject()["RP_AI_PAIRING_CODE"].toString() != code)
+                return uiCheckFailed(__LINE__);
+
+            QString merged;
+            QString mergeErr;
+            const QString existingJson =
+                QStringLiteral(R"({"theme":"dark","mcpServers":{"other":{"command":"echo"}}})");
+            if (!mergeMcpConfigJson(existingJson, QStringLiteral("rusty-plumber"), customEntry,
+                                    merged, mergeErr) ||
+                !mergeErr.isEmpty())
+                return uiCheckFailed(__LINE__);
+            const auto parsed = QJsonDocument::fromJson(merged.toUtf8()).object();
+            if (parsed["theme"].toString() != "dark" ||
+                !parsed["mcpServers"].toObject().contains("other") ||
+                parsed["mcpServers"]
+                        .toObject()["rusty-plumber"]
+                        .toObject()["env"]
+                        .toObject()["RP_AI_ENDPOINT"]
+                        .toString() != qs(onStatus.endpoint))
+                return uiCheckFailed(__LINE__);
+
+            if (mergeMcpConfigJson(QStringLiteral("{bad json"), QStringLiteral("rusty-plumber"),
+                                   customEntry, merged, mergeErr) ||
+                mergeErr.isEmpty())
+                return uiCheckFailed(__LINE__);
+            if (mergeMcpConfigJson(QStringLiteral("[]"), QStringLiteral("rusty-plumber"),
+                                   customEntry, merged, mergeErr) ||
+                mergeErr.isEmpty())
+                return uiCheckFailed(__LINE__);
+            if (mergeMcpConfigJson(QStringLiteral(R"({"mcpServers":[]})"),
+                                   QStringLiteral("rusty-plumber"), customEntry, merged, mergeErr) ||
+                mergeErr.isEmpty())
+                return uiCheckFailed(__LINE__);
+            if (mergeMcpConfigJson(QString(), QStringLiteral("bad key/!"), customEntry, merged,
+                                   mergeErr) ||
+                mergeErr.isEmpty())
+                return uiCheckFailed(__LINE__);
+
+            QTemporaryDir mcpDir;
+            const QString mcpFile = mcpDir.filePath(QStringLiteral("mcp.json"));
+            QString loadedText;
+            if (!saveMcpConfigFile(mcpFile, merged, mergeErr) ||
+                !loadMcpConfigFile(mcpFile, loadedText, mergeErr) || loadedText != merged)
+                return uiCheckFailed(__LINE__);
+#ifndef Q_OS_WIN
+            const QString mcpLink = mcpDir.filePath(QStringLiteral("mcp-link.json"));
+            if (!QFile::link(mcpFile, mcpLink) ||
+                saveMcpConfigFile(mcpLink, merged, mergeErr) ||
+                loadMcpConfigFile(mcpLink, loadedText, mergeErr))
+                return uiCheckFailed(__LINE__);
+#endif
+            bool mcpDialogOk = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto gen = d->findChild<QPlainTextEdit *>("aiMcpGenerated");
+                auto inc = d->findChild<QCheckBox *>("aiMcpIncludeCode");
+                auto dest = d->findChild<QComboBox *>("aiMcpDestination");
+                auto input = d->findChild<QPlainTextEdit *>("aiMcpInput");
+                auto mergeBtn = d->findChild<QPushButton *>("aiMcpMerge");
+                if (gen && inc && dest && input && mergeBtn) {
+                    const bool hasActiveCode = gen->toPlainText().contains(code) &&
+                                               gen->toPlainText().contains(qs(onStatus.endpoint));
+                    inc->setChecked(false);
+                    const bool hasPlaceholder =
+                        gen->toPlainText().contains(QStringLiteral("<PASTE_PAIRING_CODE>"));
+                    inc->setChecked(true);
+                    dest->setCurrentIndex(1);
+                    const bool hasLocalCode = gen->toPlainText().contains(localCode) &&
+                                              gen->toPlainText().contains(QStringLiteral("\"local\""));
+                    input->setPlainText(existingJson);
+                    mergeBtn->click();
+                    const auto mergedObj =
+                        QJsonDocument::fromJson(input->toPlainText().toUtf8()).object();
+                    const bool mergedOk =
+                        mergedObj["theme"].toString() == "dark" &&
+                        mergedObj["mcpServers"].toObject().contains("other") &&
+                        mergedObj["mcpServers"].toObject().contains("rusty-plumber");
+                    mcpDialogOk = hasActiveCode && hasPlaceholder && hasLocalCode && mergedOk;
+                }
+                d->accept();
+            };
+            configureMcpJson(this, *desk.ai, desk.root, false);
+            if (!mcpDialogOk)
+                return uiCheckFailed(__LINE__);
+        }
         QStringList rawLines;
         for (int i = 1; i <= 520; ++i)
             rawLines << QStringLiteral("line %1").arg(i);

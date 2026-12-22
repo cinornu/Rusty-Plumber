@@ -97,7 +97,7 @@ class Window final : public QMainWindow {
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
     QLabel *stats, *status, *recoveryStatus, *logStatus;
-    QToolButton *aiStatus, *updateStatus;
+    QToolButton *vaultStatus, *aiStatus, *updateStatus;
     QTimer logFlushTimer;
     QPushButton *prompt;
     WelcomeArt *artwork;
@@ -687,6 +687,23 @@ class Window final : public QMainWindow {
             logStatus->setToolTip(QString());
             logStatus->hide();
         }
+        if (!desk.accounts.vault->initialized()) {
+            vaultStatus->hide();
+            vaultStatus->setText(QString());
+            vaultStatus->setToolTip(QString());
+        } else if (desk.accounts.vault->unlocked()) {
+            vaultStatus->setText(UiText::tr("Unlocked · Lock"));
+            vaultStatus->setToolTip(UiText::tr(
+                "Master password is unlocked. Click to lock saved accounts, restored output, "
+                "and AI sharing immediately."));
+            vaultStatus->show();
+        } else {
+            vaultStatus->setText(UiText::tr("Locked · Unlock"));
+            vaultStatus->setToolTip(UiText::tr(
+                "Master password is locked. Click to unlock saved accounts, restored output, "
+                "and AI sharing."));
+            vaultStatus->show();
+        }
         const auto ai = desk.ai->status();
         const bool aiWanted = desk.config["ai_api_enabled"].toBool(false);
         if (!ai.enabled && !(ai.failed && aiWanted)) {
@@ -1086,6 +1103,15 @@ class Window final : public QMainWindow {
             wake();
         });
         connect(lock, &QAction::triggered, this, [this] { desk.accounts.lock(); });
+        security->addSeparator();
+        auto aiSharing =
+            captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "AI sharing"));
+        aiSharing->setObjectName("aiSharingMenu");
+        connect(aiSharing, &QAction::triggered, this, [this] { openAiSharing(); });
+        auto mcpSetupMenu = captions.bind(security->addAction(QString()),
+                                          QT_TRANSLATE_NOOP("UiText", "MCP JSON setup…"));
+        mcpSetupMenu->setObjectName("aiMcpMenu");
+        connect(mcpSetupMenu, &QAction::triggered, this, [this] { openMcpSetup(); });
         auto welcome = new QWidget;
         auto intro = new QVBoxLayout(welcome);
         prompt = new QPushButton(">_");
@@ -1193,15 +1219,30 @@ class Window final : public QMainWindow {
             renderStatus();
         });
         updateLogTimer();
+        vaultStatus = new QToolButton;
+        vaultStatus->setObjectName("vaultStatus");
+        vaultStatus->setAutoRaise(true);
+        vaultStatus->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        vaultStatus->hide();
+        connect(vaultStatus, &QToolButton::clicked, this, [this] {
+            if (!desk.accounts.vault->initialized())
+                return;
+            if (desk.accounts.vault->unlocked()) {
+                desk.accounts.lock();
+            } else if (desk.accounts.unlock(this) && desk.accounts.vault->unlocked()) {
+                activateWindow();
+                if (auto cur = current())
+                    cur->focusContent();
+            }
+            wake();
+            renderStatus();
+        });
         aiStatus = new QToolButton;
         aiStatus->setObjectName("aiStatus");
         aiStatus->setAutoRaise(true);
         aiStatus->setToolButtonStyle(Qt::ToolButtonTextOnly);
         aiStatus->hide();
-        connect(aiStatus, &QToolButton::clicked, this, [this] {
-            manageAiSharing(this, *desk.ai, desk.config["ai_api_enabled"].toBool(false));
-            renderStatus();
-        });
+        connect(aiStatus, &QToolButton::clicked, this, [this] { openAiSharing(); });
         updateStatus = new QToolButton;
         updateStatus->setObjectName("updateStatusBar");
         updateStatus->setAutoRaise(true);
@@ -1210,6 +1251,7 @@ class Window final : public QMainWindow {
         connect(updateStatus, &QToolButton::clicked, this, [this, prefs] { prefs->trigger(); });
         statusBar()->addPermanentWidget(recoveryStatus);
         statusBar()->addPermanentWidget(logStatus);
+        statusBar()->addPermanentWidget(vaultStatus);
         statusBar()->addPermanentWidget(aiStatus);
         statusBar()->addPermanentWidget(updateStatus);
         statusBar()->addPermanentWidget(stats);
@@ -1288,6 +1330,19 @@ class Window final : public QMainWindow {
             queued.remove(this);
         }
         sync();
+    }
+    void refreshStatus() { renderStatus(); }
+    void openAiSharing() {
+        manageAiSharing(
+            this, *desk.ai, desk.config["ai_api_enabled"].toBool(false),
+            [this](QWidget *p) { return desk.accounts.unlock(p); }, desk.root, custom_data_dir());
+        wake();
+        renderStatus();
+    }
+    void openMcpSetup() {
+        configureMcpJson(this, *desk.ai, desk.root, custom_data_dir());
+        wake();
+        renderStatus();
     }
     void changeEvent(QEvent *e) override {
         QMainWindow::changeEvent(e);
@@ -1592,8 +1647,14 @@ int32_t run_ui(bool test, bool safe) {
         syncAiLocks();
         if (desk.outputEnabled())
             desk.refreshAccess();
+        for (auto w : desk.opened)
+            w->refreshStatus();
     };
-    accounts.screenLockChanged = [syncAiLocks](bool) { syncAiLocks(); };
+    accounts.screenLockChanged = [&desk, syncAiLocks](bool) {
+        syncAiLocks();
+        for (auto w : desk.opened)
+            w->refreshStatus();
+    };
     syncAiLocks();
     accounts.startupLogin();
     syncAiLocks();

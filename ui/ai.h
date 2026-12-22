@@ -1,27 +1,382 @@
 #pragma once
 #include "page.h"
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
+#include <QJsonParseError>
+#include <QPlainTextEdit>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <functional>
 
-inline QString aiMcpSnippet() {
-    QJsonObject env;
-    env["RP_AI_ENDPOINT"] = QStringLiteral("<PASTE_ENDPOINT>");
-    env["RP_AI_PAIRING_CODE"] = QStringLiteral("<PASTE_PAIRING_CODE>");
-    env["RP_AI_DESTINATION"] = QStringLiteral("external");
-
-    QJsonObject server;
-    server["command"] = QCoreApplication::applicationFilePath();
-    server["args"] = QJsonArray{QStringLiteral("--mcp")};
-    server["env"] = env;
-
-    QJsonObject servers;
-    servers["rusty-plumber"] = server;
-
-    QJsonObject root;
-    root["mcpServers"] = servers;
-    return QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
+inline bool isValidMcpServerKey(const QString &key) {
+    static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9._-]{1,64}$"));
+    return re.match(key).hasMatch();
 }
 
-inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = true) {
+inline QJsonObject buildMcpServerEntry(const QString &endpoint, const QString &pairingCode,
+                                       bool localDestination, const QString &clientName = {},
+                                       const QString &dataDirRoot = {},
+                                       bool customDataDir = false) {
+    QJsonObject env;
+    env["RP_AI_ENDPOINT"] =
+        endpoint.isEmpty() ? QStringLiteral("<PASTE_ENDPOINT>") : endpoint;
+    env["RP_AI_PAIRING_CODE"] =
+        pairingCode.isEmpty() ? QStringLiteral("<PASTE_PAIRING_CODE>") : pairingCode;
+    env["RP_AI_DESTINATION"] =
+        localDestination ? QStringLiteral("local") : QStringLiteral("external");
+    const QString trimmedClient = clientName.trimmed();
+    if (!trimmedClient.isEmpty())
+        env["RP_AI_CLIENT_NAME"] = trimmedClient;
+
+    QJsonArray args{QStringLiteral("--mcp")};
+    if (customDataDir && !dataDirRoot.isEmpty()) {
+        args.append(QStringLiteral("--data-dir"));
+        args.append(QDir::toNativeSeparators(dataDirRoot));
+    }
+
+    QJsonObject server;
+    server["command"] = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+    server["args"] = args;
+    server["env"] = env;
+    return server;
+}
+
+inline bool mergeMcpConfigJson(const QString &existingText, const QString &serverKey,
+                               const QJsonObject &entry, QString &mergedOut,
+                               QString &errorOut) {
+    const QString key = serverKey.trimmed();
+    if (!isValidMcpServerKey(key)) {
+        errorOut = UiText::tr(
+            "Server key must be 1–64 characters using letters, digits, '.', '_' or '-'.");
+        return false;
+    }
+
+    QJsonObject root;
+    if (!existingText.trimmed().isEmpty()) {
+        QJsonParseError pe{};
+        const auto doc = QJsonDocument::fromJson(existingText.toUtf8(), &pe);
+        if (pe.error != QJsonParseError::NoError) {
+            errorOut =
+                UiText::tr("Invalid JSON (offset %1): %2").arg(pe.offset).arg(pe.errorString());
+            return false;
+        }
+        if (!doc.isObject()) {
+            errorOut = UiText::tr("Top-level MCP configuration must be a JSON object.");
+            return false;
+        }
+        root = doc.object();
+    }
+
+    QJsonObject servers;
+    if (root.contains(QStringLiteral("mcpServers"))) {
+        const auto existing = root.value(QStringLiteral("mcpServers"));
+        if (!existing.isObject()) {
+            errorOut = UiText::tr("Existing \"mcpServers\" field must be a JSON object.");
+            return false;
+        }
+        servers = existing.toObject();
+    }
+
+    servers[key] = entry;
+    root[QStringLiteral("mcpServers")] = servers;
+    mergedOut = QString::fromUtf8(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    errorOut.clear();
+    return true;
+}
+
+inline bool loadMcpConfigFile(const QString &path, QString &textOut, QString &errorOut) {
+    const QFileInfo fi(path);
+    if (fi.isSymLink() || QFileInfo(fi.absolutePath()).isSymLink()) {
+        errorOut = UiText::tr("Refusing to read through a symbolic link.");
+        return false;
+    }
+    if (!fi.exists() || !fi.isFile()) {
+        errorOut = UiText::tr("Configuration file not found.");
+        return false;
+    }
+    constexpr qint64 kMaxMcpFileBytes = 1024 * 1024;
+    if (fi.size() > kMaxMcpFileBytes) {
+        errorOut = UiText::tr("Configuration file is larger than 1 MiB.");
+        return false;
+    }
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        errorOut = UiText::tr("Could not open the configuration file.");
+        return false;
+    }
+    const QByteArray bytes = file.read(kMaxMcpFileBytes + 1);
+    if (bytes.size() > kMaxMcpFileBytes) {
+        errorOut = UiText::tr("Configuration file is larger than 1 MiB.");
+        return false;
+    }
+    textOut = QString::fromUtf8(bytes);
+    errorOut.clear();
+    return true;
+}
+
+inline bool saveMcpConfigFile(const QString &path, const QString &jsonText, QString &errorOut) {
+    const QFileInfo fi(path);
+    if (fi.isSymLink() || QFileInfo(fi.absolutePath()).isSymLink()) {
+        errorOut = UiText::tr("Refusing to write through a symbolic link.");
+        return false;
+    }
+    QSaveFile out(path);
+    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+        errorOut = UiText::tr("Could not write to the configuration file.");
+        return false;
+    }
+    const QByteArray bytes = jsonText.toUtf8();
+    if (out.write(bytes) != bytes.size() || !out.commit()) {
+        out.cancelWriting();
+        errorOut = UiText::tr("Could not save the configuration file.");
+        return false;
+    }
+    errorOut.clear();
+    return true;
+}
+
+inline QString aiMcpSnippet() {
+    QString out;
+    QString err;
+    mergeMcpConfigJson(QString(), QStringLiteral("rusty-plumber"),
+                       buildMcpServerEntry({}, {}, false), out, err);
+    return out;
+}
+
+inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDirRoot = {},
+                             bool customDataDir = false) {
+    QDialog d(parent);
+    d.setObjectName("aiMcpDialog");
+    d.setProperty("aiDialog", true);
+    d.setWindowTitle(UiText::tr("MCP JSON setup"));
+    d.setMinimumWidth(560);
+    QVBoxLayout layout(&d);
+
+    QLabel stateNote;
+    stateNote.setObjectName("aiMcpStateNote");
+    stateNote.setTextFormat(Qt::PlainText);
+    stateNote.setWordWrap(true);
+    layout.addWidget(&stateNote);
+
+    QFormLayout form;
+    QComboBox destCombo;
+    destCombo.setObjectName("aiMcpDestination");
+    destCombo.addItem(UiText::tr("External / Cloud (always asks consent)"), false);
+    destCombo.addItem(UiText::tr("Trusted local LLM only"), true);
+    form.addRow(UiText::tr("Destination mode"), &destCombo);
+
+    QLineEdit serverKeyEdit(QStringLiteral("rusty-plumber"));
+    serverKeyEdit.setObjectName("aiMcpServerKey");
+    serverKeyEdit.setMaxLength(64);
+    form.addRow(UiText::tr("Server key"), &serverKeyEdit);
+
+    QLineEdit clientEdit;
+    clientEdit.setObjectName("aiMcpClientName");
+    clientEdit.setMaxLength(64);
+    clientEdit.setPlaceholderText(UiText::tr("e.g. Claude Desktop, Cursor, OpenClaw"));
+    form.addRow(UiText::tr("Client name (optional)"), &clientEdit);
+
+    QCheckBox includeCode(UiText::tr("Include active pairing code in generated JSON"));
+    includeCode.setObjectName("aiMcpIncludeCode");
+    includeCode.setChecked(true);
+    form.addRow(QString(), &includeCode);
+
+    QLabel codeNote(UiText::tr(
+        "Pairing codes rotate on restart or regeneration. Keep saved MCP config files private."));
+    codeNote.setWordWrap(true);
+    form.addRow(QString(), &codeNote);
+    layout.addLayout(&form);
+
+    QFont monoFont("D2Coding", 9);
+    monoFont.setStyleHint(QFont::Monospace);
+
+    auto *previewHeader = new QHBoxLayout;
+    previewHeader->addWidget(new QLabel(UiText::tr("Generated MCP config")));
+    previewHeader->addStretch(1);
+    QPushButton copyGenerated(UiText::tr("Copy JSON"));
+    copyGenerated.setObjectName("aiMcpCopyGenerated");
+    previewHeader->addWidget(&copyGenerated);
+    layout.addLayout(previewHeader);
+
+    QPlainTextEdit generatedEdit;
+    generatedEdit.setObjectName("aiMcpGenerated");
+    generatedEdit.setReadOnly(true);
+    generatedEdit.setFont(monoFont);
+    generatedEdit.setMinimumHeight(115);
+    layout.addWidget(&generatedEdit);
+
+    layout.addWidget(new QLabel(UiText::tr("Existing MCP config JSON (paste or load to merge)")));
+    QPlainTextEdit inputEdit;
+    inputEdit.setObjectName("aiMcpInput");
+    inputEdit.setFont(monoFont);
+    inputEdit.setMinimumHeight(125);
+    inputEdit.setPlaceholderText(UiText::tr(
+        "Paste an existing MCP config JSON here, or leave empty to create a new file. "
+        "Other servers and settings are preserved."));
+    layout.addWidget(&inputEdit);
+
+    QLabel statusLabel;
+    statusLabel.setObjectName("aiMcpStatus");
+    statusLabel.setTextFormat(Qt::PlainText);
+    statusLabel.setWordWrap(true);
+    layout.addWidget(&statusLabel);
+
+    QHBoxLayout actions;
+    QPushButton loadBtn(UiText::tr("Load JSON…"));
+    loadBtn.setObjectName("aiMcpLoadFile");
+    QPushButton mergeBtn(UiText::tr("Merge"));
+    mergeBtn.setObjectName("aiMcpMerge");
+    QPushButton copyMergedBtn(UiText::tr("Copy merged"));
+    copyMergedBtn.setObjectName("aiMcpCopyMerged");
+    QPushButton saveBtn(UiText::tr("Save to file…"));
+    saveBtn.setObjectName("aiMcpSaveFile");
+    QPushButton closeBtn(UiText::tr("Close"));
+    actions.addWidget(&loadBtn);
+    actions.addWidget(&mergeBtn);
+    actions.addWidget(&copyMergedBtn);
+    actions.addWidget(&saveBtn);
+    actions.addStretch(1);
+    actions.addWidget(&closeBtn);
+    layout.addLayout(&actions);
+
+    QString lastFilePath;
+
+    auto currentEntry = [&] {
+        const auto st = hub.status();
+        const bool active = st.enabled && !st.locked;
+        const bool localDest = destCombo.currentData().toBool();
+        const QString endpoint = qs(st.endpoint);
+        const QString code =
+            (includeCode.isChecked() && active)
+                ? qs(localDest ? hub.local_pairing_code() : hub.pairing_code())
+                : QString();
+        return buildMcpServerEntry(endpoint, code, localDest, clientEdit.text(), dataDirRoot,
+                                   customDataDir);
+    };
+
+    auto refreshPreview = [&] {
+        const auto st = hub.status();
+        if (st.failed) {
+            stateNote.setText(UiText::tr(
+                "AI API reported an error. Fix it in AI sharing first; placeholders are shown."));
+        } else if (!st.enabled) {
+            stateNote.setText(UiText::tr(
+                "AI API is disabled. Enable it in Settings to obtain an active pairing code; "
+                "placeholders are shown."));
+        } else if (st.locked) {
+            stateNote.setText(UiText::tr(
+                "AI API is locked. Unlock the master password to embed the active pairing code; "
+                "placeholders are shown."));
+        } else {
+            stateNote.setText(UiText::tr(
+                "AI API is active. Current local endpoint and pairing code are ready to use."));
+        }
+
+        QString preview;
+        QString err;
+        if (mergeMcpConfigJson(QString(), serverKeyEdit.text(), currentEntry(), preview, err)) {
+            generatedEdit.setPlainText(preview);
+            copyGenerated.setEnabled(true);
+        } else {
+            generatedEdit.setPlainText(err);
+            copyGenerated.setEnabled(false);
+        }
+    };
+
+    QObject::connect(&destCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &d,
+                     refreshPreview);
+    QObject::connect(&serverKeyEdit, &QLineEdit::textChanged, &d, refreshPreview);
+    QObject::connect(&clientEdit, &QLineEdit::textChanged, &d, refreshPreview);
+    QObject::connect(&includeCode, &QCheckBox::toggled, &d, refreshPreview);
+
+    QObject::connect(&copyGenerated, &QPushButton::clicked, &d, [&] {
+        QString preview;
+        QString err;
+        if (mergeMcpConfigJson(QString(), serverKeyEdit.text(), currentEntry(), preview, err)) {
+            setClipboardText(&d, preview);
+            statusLabel.setText(UiText::tr("Copied generated MCP JSON to clipboard."));
+        } else {
+            statusLabel.setText(err);
+        }
+    });
+    QObject::connect(&loadBtn, &QPushButton::clicked, &d, [&] {
+        const QString path = QFileDialog::getOpenFileName(
+            &d, UiText::tr("Load MCP config JSON"), lastFilePath,
+            UiText::tr("JSON files (*.json);;All files (*)"));
+        if (path.isEmpty())
+            return;
+        QString text;
+        QString err;
+        if (loadMcpConfigFile(path, text, err)) {
+            lastFilePath = path;
+            inputEdit.setPlainText(text);
+            statusLabel.setText(
+                UiText::tr("Loaded %1").arg(QDir::toNativeSeparators(path)));
+        } else {
+            statusLabel.setText(err);
+        }
+    });
+    QObject::connect(&mergeBtn, &QPushButton::clicked, &d, [&] {
+        QString merged;
+        QString err;
+        if (mergeMcpConfigJson(inputEdit.toPlainText(), serverKeyEdit.text(), currentEntry(),
+                               merged, err)) {
+            inputEdit.setPlainText(merged);
+            statusLabel.setText(
+                UiText::tr("Merged \"%1\" into MCP JSON while preserving existing entries.")
+                    .arg(serverKeyEdit.text().trimmed()));
+        } else {
+            statusLabel.setText(err);
+        }
+    });
+    QObject::connect(&copyMergedBtn, &QPushButton::clicked, &d, [&] {
+        QString merged;
+        QString err;
+        if (mergeMcpConfigJson(inputEdit.toPlainText(), serverKeyEdit.text(), currentEntry(),
+                               merged, err)) {
+            inputEdit.setPlainText(merged);
+            setClipboardText(&d, merged);
+            statusLabel.setText(UiText::tr("Copied merged MCP JSON to clipboard."));
+        } else {
+            statusLabel.setText(err);
+        }
+    });
+    QObject::connect(&saveBtn, &QPushButton::clicked, &d, [&] {
+        QString merged;
+        QString err;
+        if (!mergeMcpConfigJson(inputEdit.toPlainText(), serverKeyEdit.text(), currentEntry(),
+                                merged, err)) {
+            statusLabel.setText(err);
+            return;
+        }
+        const QString suggested =
+            lastFilePath.isEmpty() ? QStringLiteral("mcp-config.json") : lastFilePath;
+        const QString path = QFileDialog::getSaveFileName(
+            &d, UiText::tr("Save MCP config JSON"), suggested,
+            UiText::tr("JSON files (*.json);;All files (*)"));
+        if (path.isEmpty())
+            return;
+        if (saveMcpConfigFile(path, merged, err)) {
+            lastFilePath = path;
+            inputEdit.setPlainText(merged);
+            statusLabel.setText(
+                UiText::tr("Saved MCP JSON to %1").arg(QDir::toNativeSeparators(path)));
+        } else {
+            statusLabel.setText(err);
+        }
+    });
+    QObject::connect(&closeBtn, &QPushButton::clicked, &d, &QDialog::accept);
+
+    refreshPreview();
+    d.exec();
+}
+
+inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = true,
+                            std::function<bool(QWidget *)> unlockVault = {},
+                            const QString &dataDirRoot = {}, bool customDataDir = false) {
     QDialog d(parent);
     d.setObjectName("aiManageDialog");
     d.setProperty("aiDialog", true);
@@ -92,14 +447,18 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
     QPushButton retryBtn(UiText::tr("Retry"));
     retryBtn.setObjectName("aiRetry");
     retryBtn.setVisible(false);
+    QPushButton unlockBtn(UiText::tr("Unlock"));
+    unlockBtn.setObjectName("aiUnlockVault");
+    unlockBtn.setVisible(false);
     QPushButton revokeAll(UiText::tr("Stop all and revoke"));
     revokeAll.setObjectName("aiRevokeAll");
-    QPushButton copyMcp(UiText::tr("Copy MCP config example"));
-    copyMcp.setObjectName("aiCopyMcp");
+    QPushButton mcpSetup(UiText::tr("MCP JSON setup…"));
+    mcpSetup.setObjectName("aiMcpSetup");
     QPushButton closeBtn(UiText::tr("Close"));
     actions.addWidget(&retryBtn);
+    actions.addWidget(&unlockBtn);
     actions.addWidget(&revokeAll);
-    actions.addWidget(&copyMcp);
+    actions.addWidget(&mcpSetup);
     actions.addStretch(1);
     actions.addWidget(&closeBtn);
     layout.addLayout(&actions);
@@ -145,6 +504,7 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
         if (countsLabel.text() != countsText)
             countsLabel.setText(countsText);
         retryBtn.setVisible(st.failed && configEnabled);
+        unlockBtn.setVisible(st.locked && bool(unlockVault));
         copyEndpoint.setEnabled(!st.endpoint.empty());
         togglePairing.setEnabled(active && !code.isEmpty());
         copyPairing.setEnabled(active && !code.isEmpty());
@@ -187,13 +547,18 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
         hub.set_enabled(true);
         refresh();
     });
+    QObject::connect(&unlockBtn, &QPushButton::clicked, &d, [&] {
+        if (unlockVault && unlockVault(&d))
+            refresh();
+    });
 
     QObject::connect(&revokeAll, &QPushButton::clicked, &d, [&] {
         hub.revoke_all();
         refresh();
     });
-    QObject::connect(&copyMcp, &QPushButton::clicked, &d, [&] {
-        setClipboardText(&d, aiMcpSnippet());
+    QObject::connect(&mcpSetup, &QPushButton::clicked, &d, [&] {
+        configureMcpJson(&d, hub, dataDirRoot, customDataDir);
+        refresh();
     });
     QObject::connect(&closeBtn, &QPushButton::clicked, &d, &QDialog::accept);
 
