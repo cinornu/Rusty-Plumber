@@ -195,6 +195,172 @@ inline bool Terminal::checkClipboard() {
                    qFuzzyCompare(leftMargin(), marginBefore) && hasSelection &&
                    selAnchor == CellPos{0, 0} && selTip == CellPos{0, 1};
     clearSelection();
+    // Phase 1-2: glyph atlas UTF-8 decoding, pixel output, cache reuse, and batched render timing.
+    {
+        uint32_t cp = 0;
+        if (!decodeSingleBmpUtf8("A", 1, cp) || cp != 'A' ||
+            !decodeSingleBmpUtf8("\xC3\xA9", 2, cp) || cp != 0x00E9 ||
+            !decodeSingleBmpUtf8("\xED\x95\x9C", 3, cp) || cp != 0xD55C ||
+            decodeSingleBmpUtf8("\xF0\x9F\x98\x80", 4, cp) ||
+            decodeSingleBmpUtf8("e\xCC\x81", 3, cp) ||
+            decodeSingleBmpUtf8("", 0, cp))
+            return false;
+        const auto savedLines = lines;
+        const auto savedFrame = frame;
+        const auto savedPhase = phase;
+        phase = Phase::Online;
+        const int benchRows = 60, benchCols = 120;
+        Frame bench{};
+        bench.rows = benchRows;
+        bench.cursor = true;
+        bench.x = 0;
+        bench.y = 0;
+        for (int y = 0; y < benchRows; ++y) {
+            Row r{};
+            r.y = y;
+            r.tag = (y % 15 == 0) ? 2 : 0;
+            std::string lineStr;
+            for (int x = 0; x < benchCols; ++x) {
+                Glyph g{};
+                g.x = x;
+                g.y = y;
+                g.start = lineStr.size();
+                // Row 2 has clean isolated probe cells: (5,2)='M', (10,2)='한', (15,2)=' ' (no cursor/bg/underline/highlight).
+                if (y == 2) {
+                    if (x == 5) {
+                        lineStr.push_back('M');
+                        g.len = 1;
+                    } else if (x == 10) {
+                        lineStr += "\xED\x95\x9C";
+                        g.len = 3;
+                        g.wide = true;
+                        g.fg = 256;
+                        g.bg = 257;
+                        r.cells.push_back(g);
+                        ++x;
+                        continue;
+                    } else {
+                        lineStr.push_back(' ');
+                        g.len = 1;
+                    }
+                    g.fg = 256;
+                    g.bg = 257;
+                    r.cells.push_back(g);
+                    continue;
+                }
+                // Row 3 tests M1: continuous ANSI blue background (4) with highlight transition (ERROR -> normal).
+                if (y == 3 && x < 12) {
+                    lineStr.push_back(' ');
+                    g.len = 1;
+                    g.fg = 256;
+                    g.bg = 4;
+                    g.highlight = (x < 5) ? 2 : 0;
+                    r.cells.push_back(g);
+                    continue;
+                }
+                char c = char('!' + ((x + y) % 90));
+                lineStr.push_back(c);
+                g.len = 1;
+                g.fg = (x % 16 == 0) ? 1 : 256;
+                g.bg = (y % 10 == 0 && x < 20) ? 4 : 257;
+                g.bold = (x % 12 == 0);
+                g.underline = (y == 1 && x < 10);
+                g.highlight = (y % 15 == 0 && x < 8) ? 2 : 0;
+                r.cells.push_back(g);
+            }
+            r.text = rust::String(lineStr);
+            bench.changes.push_back(std::move(r));
+        }
+        lines.clear();
+        updateRows(bench);
+        frame = std::move(bench);
+        const qreal dpr = qMax<qreal>(1.0, devicePixelRatioF());
+        const int logW = qMax(width(), int(leftMargin() + benchCols * cw + 16));
+        const int logH = qMax(height(), int(12 + benchRows * ch + 16));
+        QImage canvas(qCeil(logW * dpr), qCeil(logH * dpr), QImage::Format_ARGB32_Premultiplied);
+        canvas.setDevicePixelRatio(dpr);
+        const auto regular = font();
+        auto bold = regular;
+        bold.setBold(true);
+        auto &atlasRef = GlyphAtlas::sharedFor(this, regular, bold, cw, ch, baseline);
+        // Warmup pass populates atlas slots.
+        {
+            QPainter p(&canvas);
+            draw(p);
+        }
+        const uint64_t rasterBefore = atlasRef.rasterizeCount();
+        const uint64_t hitsBefore = atlasRef.hitCount();
+        const auto t0 = std::chrono::steady_clock::now();
+        constexpr int kFrames = 5;
+        for (int i = 0; i < kFrames; ++i) {
+            QPainter p(&canvas);
+            draw(p);
+        }
+        const auto elapsedUs = std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now() - t0)
+                                   .count();
+        const uint64_t rasterAfter = atlasRef.rasterizeCount();
+        const uint64_t hitsAfter = atlasRef.hitCount();
+        std::fprintf(stderr, "BENCH terminal 120x60 avg=%.2f ms (cached=%d, hits=+%llu, raster=+%llu)\n",
+                     double(elapsedUs) / (1000.0 * kFrames), atlasRef.cachedCount(),
+                     static_cast<unsigned long long>(hitsAfter - hitsBefore),
+                     static_cast<unsigned long long>(rasterAfter - rasterBefore));
+        // Verify rendered ink strictly inside isolated ASCII (5,2) and Korean (10,2), no ink in space (15,2),
+        // and M1 highlight tint visible over continuous ANSI blue background on (2,3) vs plain blue (8,3).
+        const QColor bg = color(257);
+        auto hasInteriorInk = [&](const QRectF &rc) {
+            const int x0 = qBound(0, int(std::ceil(rc.left() * dpr)) + 1, canvas.width() - 1);
+            const int x1 = qBound(0, int(std::floor(rc.right() * dpr)) - 1, canvas.width() - 1);
+            const int y0 = qBound(0, int(std::ceil(rc.top() * dpr)) + 1, canvas.height() - 1);
+            const int y1 = qBound(0, int(std::floor(rc.bottom() * dpr)) - 1, canvas.height() - 1);
+            for (int py = y0; py <= y1; ++py)
+                for (int px = x0; px <= x1; ++px)
+                    if (canvas.pixelColor(px, py) != bg)
+                        return true;
+            return false;
+        };
+        auto centerColor = [&](const QRectF &rc) {
+            const int px = qBound(0, int(std::floor(rc.center().x() * dpr)), canvas.width() - 1);
+            const int py = qBound(0, int(std::floor(rc.center().y() * dpr)), canvas.height() - 1);
+            return canvas.pixelColor(px, py);
+        };
+        const QColor tintedBlue = centerColor(cell(2, 3, 1));
+        const QColor plainBlue = centerColor(cell(8, 3, 1));
+        const bool tintOverBgOk = plainBlue == color(4) && tintedBlue != plainBlue;
+        // Verify overflow negative cache ignores 24-bit foreground color and enforces the 4,096 cap.
+        bool overflowCapOk = true;
+        {
+            GlyphAtlas tinyAtlas;
+            tinyAtlas.configure(this, regular, bold, 1.0, 1.0, 0.5);
+            std::vector<QPainter::PixmapFragment> probeFrags;
+            QPainter probePainter(&canvas);
+            for (int c = 0; c < 64; ++c) {
+                const QRgb rgb = qRgb((c * 37) & 255, (c * 73) & 255, (c * 131) & 255);
+                if (tinyAtlas.enqueue(probePainter, probeFrags, GlyphAtlasKey{'M', rgb, 0}, 0, 0))
+                    overflowCapOk = false;
+            }
+            overflowCapOk &= tinyAtlas.cachedCount() == 0 && tinyAtlas.overflowCount() == 1;
+            int distinctInserted = 1;
+            for (uint32_t cp = 0xAC00;
+                 cp <= 0xD7A3 && distinctInserted <= GlyphAtlas::maxOverflowCount(); ++cp) {
+                if (!tinyAtlas.enqueue(probePainter, probeFrags, GlyphAtlasKey{cp, qRgb(255, 255, 255), 0},
+                                       0, 0))
+                    ++distinctInserted;
+            }
+            overflowCapOk &= distinctInserted == GlyphAtlas::maxOverflowCount() + 1 &&
+                             tinyAtlas.cachedCount() == 0 && tinyAtlas.overflowCount() == 1 &&
+                             tinyAtlas.overflowCount() <= GlyphAtlas::maxOverflowCount();
+        }
+        const bool atlasOk = atlasRef.cachedCount() > 0 && rasterAfter == rasterBefore &&
+                             hitsAfter > hitsBefore && hasInteriorInk(cell(5, 2, 1)) &&
+                             hasInteriorInk(cell(10, 2, 2)) && !hasInteriorInk(cell(15, 2, 1)) &&
+                             tintOverBgOk && overflowCapOk;
+        lines = savedLines;
+        frame = savedFrame;
+        phase = savedPhase;
+        if (!atlasOk)
+            return false;
+    }
     return highlightOk;
 }
 inline bool Window::check() {
@@ -476,7 +642,7 @@ inline bool Window::check() {
         return uiCheckFailed(__LINE__);
     dialogs.inspect = [&](QDialog *d) {
         auto tabs = d->findChild<QTabWidget *>();
-        if (tabs && tabs->count() == 5) {
+        if (tabs && tabs->count() == 4) {
             const auto text = [tabs](int i) {
                 return static_cast<QPlainTextEdit *>(tabs->widget(i))->toPlainText();
             };
@@ -484,9 +650,9 @@ inline bool Window::check() {
                              text(0).contains("Version 3, 29 June 2007") &&
                              text(1).contains("russh-sftp ") && text(1).contains("LICENSE-BoringSSL") &&
                              text(2).contains("LESSER GENERAL PUBLIC LICENSE") &&
-                             text(3).contains("NAVER Corporation") &&
-                             text(4).contains("Kil Hyung-jin") &&
-                             text(4).contains("SIL OPEN FONT LICENSE");
+                             !text(2).contains("Concurrent") &&
+                             text(3).contains("Kil Hyung-jin") &&
+                             text(3).contains("SIL OPEN FONT LICENSE");
         }
         d->accept();
     };
@@ -673,11 +839,45 @@ inline bool Window::check() {
     auto category = second->tabColor;
     if (!category.isValid() || tabsBefore == ui.tabs->grab().toImage())
         return uiCheckFailed(__LINE__);
+    const auto expectedMono = Theme::initialMonoFamily();
     if (ui.book->count() != 2 || pages.size() != 2 || current() != second ||
         ui.tabs->font().family() != "Pretendard Variable" || ui.tabs->font().pointSize() != 11 ||
-        term->font().pointSize() != 10 || term->font().family() != "D2Coding" ||
-        !QFontDatabase::families().contains("D2Coding")) {
+        term->font().pointSize() != 10 || term->font().family() != expectedMono) {
         return uiCheckFailed(__LINE__);
+    }
+    // Verify first-run setup persists initialMonoFamily on both defaults and explicit OK,
+    // and missing saved font afterwards falls back to OS monospace (never re-auto-select D2Coding).
+    {
+        QTemporaryDir firstDefaultsDir, firstOkDir;
+        if (!firstDefaultsDir.isValid() || !firstOkDir.isValid())
+            return uiCheckFailed(__LINE__);
+        auto defCfg =
+            QJsonDocument::fromJson(qs(load_settings(rs(firstDefaultsDir.path()))).toUtf8()).object();
+        dialogs.inspect = [&](QDialog *d) { d->done(2); };
+        if (!configure(this, firstDefaultsDir.path(), defCfg, {}))
+            return uiCheckFailed(__LINE__);
+        auto reloadedDef =
+            QJsonDocument::fromJson(qs(load_settings(rs(firstDefaultsDir.path()))).toUtf8()).object();
+        if (!reloadedDef["complete"].toBool() ||
+            reloadedDef["font"].toString() != Theme::initialMonoFamily())
+            return uiCheckFailed(__LINE__);
+
+        auto okCfg =
+            QJsonDocument::fromJson(qs(load_settings(rs(firstOkDir.path()))).toUtf8()).object();
+        dialogs.inspect = [&](QDialog *d) { d->accept(); };
+        if (!configure(this, firstOkDir.path(), okCfg, {}))
+            return uiCheckFailed(__LINE__);
+        auto reloadedOk =
+            QJsonDocument::fromJson(qs(load_settings(rs(firstOkDir.path()))).toUtf8()).object();
+        if (!reloadedOk["complete"].toBool() ||
+            reloadedOk["font"].toString() != Theme::initialMonoFamily())
+            return uiCheckFailed(__LINE__);
+
+        auto missingFontCfg = reloadedOk;
+        missingFontCfg["font"] = "Missing Font Sample XYZ";
+        missingFontCfg["fallback_font"] = "";
+        if (Terminal::terminalFont(missingFontCfg).family() != Theme::systemMonoFamily())
+            return uiCheckFailed(__LINE__);
     }
     if (ui.outer->orientation() != Qt::Horizontal || ui.left->orientation() != Qt::Vertical ||
         ui.outer->widget(0) != ui.left || !ui.left->widget(0)->isAncestorOf(ui.history) ||
@@ -911,11 +1111,11 @@ inline bool Window::check() {
     auto fallbackConfig = config;
     fallbackConfig["fallback_font"] = "Pretendard Variable";
     term->apply(fallbackConfig);
-    if (term->font().families() != QStringList{"D2Coding", "Pretendard Variable"})
+    if (term->font().families() != QStringList{expectedMono, "Pretendard Variable"})
         return uiCheckFailed(__LINE__);
     fallbackConfig["fallback_font"] = "Unavailable sample family xyz";
     term->apply(fallbackConfig);
-    if (term->font().families() != QStringList{"D2Coding"})
+    if (term->font().families() != QStringList{expectedMono})
         return uiCheckFailed(__LINE__);
     term->apply(config);
     auto gpuConfig = config;
@@ -2785,7 +2985,7 @@ inline bool Window::check() {
         "frames, tab addresses, file toolbar, history icons, remote path, file icons, exit summary, "
         "icon, tab menu, ping, IEC units, languages, Rust action, layout, dividers, defaults, timer "
         "(3600/60s), mask, "
-        "paste, fallback, D2Coding, "
+        "paste, fallback, mono font, "
         "detach, dock, upload confirmation, progress, log, last tab, closed keys, session search, "
         "renderer "
         "settings");

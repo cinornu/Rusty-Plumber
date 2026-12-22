@@ -1,6 +1,6 @@
 #pragma once
+#include "async.h"
 #include "dialogs.h"
-#include <QtConcurrent/QtConcurrentRun>
 
 inline QStringList matchingLines(const QString &record, const QString &query, Qt::CaseSensitivity mode) {
     QStringList found;
@@ -70,7 +70,7 @@ class SearchDialog final : public QDialog {
         summary.setText(UiText::tr("Searching…"));
         highlight.query = query.text();
         highlight.mode = exact.isChecked() ? Qt::CaseSensitive : Qt::CaseInsensitive;
-        worker.setFuture(QtConcurrent::run(
+        worker.setFuture(runAsync(
             [source = core.search_source(), term = highlight.query, mode = highlight.mode] {
                 return matchingLines(qs(source->text()), term, mode);
             }));

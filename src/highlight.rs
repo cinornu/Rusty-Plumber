@@ -1,3 +1,6 @@
+use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
+use std::sync::Arc;
+
 pub const NONE: u8 = 0;
 pub const WARN: u8 = 1;
 pub const ERROR: u8 = 2;
@@ -13,13 +16,31 @@ pub const DEFAULT_CRITICAL_COLOR: &str = "#ff5572";
 const MAX_KEYWORDS: usize = 64;
 const MAX_KEYWORD_BYTES: usize = 64;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
+struct CompiledMatcher {
+    ac: AhoCorasick,
+    meta: Vec<(u8, bool)>, // (severity, is_ascii)
+}
+
+#[derive(Clone, Debug)]
 pub struct HighlightRules {
     pub enabled: bool,
     warn: Vec<String>,
     error: Vec<String>,
     critical: Vec<String>,
+    compiled: Option<Arc<CompiledMatcher>>,
 }
+
+impl PartialEq for HighlightRules {
+    fn eq(&self, other: &Self) -> bool {
+        self.enabled == other.enabled
+            && self.warn == other.warn
+            && self.error == other.error
+            && self.critical == other.critical
+    }
+}
+
+impl Eq for HighlightRules {}
 
 impl Default for HighlightRules {
     fn default() -> Self {
@@ -45,13 +66,47 @@ fn parse_keywords(raw: &str) -> Vec<String> {
     list
 }
 
+fn compile_matcher(
+    critical: &[String],
+    error: &[String],
+    warn: &[String],
+) -> Option<Arc<CompiledMatcher>> {
+    let total = critical.len() + error.len() + warn.len();
+    if total == 0 {
+        return None;
+    }
+    let mut patterns: Vec<&str> = Vec::with_capacity(total);
+    let mut meta: Vec<(u8, bool)> = Vec::with_capacity(total);
+    for (severity, list) in [(CRITICAL, critical), (ERROR, error), (WARN, warn)] {
+        for kw in list {
+            patterns.push(kw.as_str());
+            meta.push((severity, kw.is_ascii()));
+        }
+    }
+    let ac = AhoCorasickBuilder::new()
+        .ascii_case_insensitive(true)
+        .match_kind(MatchKind::Standard)
+        .build(&patterns)
+        .ok()?;
+    Some(Arc::new(CompiledMatcher { ac, meta }))
+}
+
 impl HighlightRules {
     pub fn new(enabled: bool, warn: &str, error: &str, critical: &str) -> Self {
+        let warn = parse_keywords(warn);
+        let error = parse_keywords(error);
+        let critical = parse_keywords(critical);
+        let compiled = if enabled {
+            compile_matcher(&critical, &error, &warn)
+        } else {
+            None
+        };
         Self {
             enabled,
-            warn: parse_keywords(warn),
-            error: parse_keywords(error),
-            critical: parse_keywords(critical),
+            warn,
+            error,
+            critical,
+            compiled,
         }
     }
 
@@ -113,50 +168,84 @@ fn boundary_ok(text: &str, start: usize, end: usize, ascii_keyword: bool) -> boo
 /// Returns `(max_severity, spans)` where each span is `(byte_start, byte_end, severity)`
 /// in `text`, sorted and non-overlapping. Higher severity wins on overlap.
 pub fn match_line(text: &str, rules: &HighlightRules) -> (u8, Vec<(usize, usize, u8)>) {
-    if !rules.enabled || text.is_empty() || rules.is_empty() {
+    let Some(compiled) = rules.compiled.as_deref() else {
+        return (NONE, Vec::new());
+    };
+    if !rules.enabled || text.is_empty() {
         return (NONE, Vec::new());
     }
-    // ASCII-only lowercasing preserves exact UTF-8 byte lengths and char boundaries.
-    let folded = text.to_ascii_lowercase();
-    let mut occupied = vec![false; text.len()];
-    let mut spans: Vec<(usize, usize, u8)> = Vec::new();
-    for (severity, keywords) in [
-        (CRITICAL, &rules.critical),
-        (ERROR, &rules.error),
-        (WARN, &rules.warn),
-    ] {
-        if keywords.is_empty() {
+    let mut masks: [Vec<u64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut any = false;
+    for m in compiled.ac.find_overlapping_iter(text) {
+        let start = m.start();
+        let end = m.end();
+        let len = end - start;
+        if len == 0
+            || len > MAX_KEYWORD_BYTES
+            || !text.is_char_boundary(start)
+            || !text.is_char_boundary(end)
+        {
             continue;
         }
-        let mut level_cands: Vec<(usize, usize)> = Vec::new();
-        for kw in keywords {
-            let ascii_kw = kw.is_ascii();
-            let mut offset = 0;
-            while let Some(pos) = folded[offset..].find(kw.as_str()) {
-                let start = offset + pos;
-                let end = start + kw.len();
-                if boundary_ok(text, start, end, ascii_kw)
-                    && !occupied[start..end].iter().any(|&b| b)
-                {
-                    level_cands.push((start, end));
-                }
-                offset = start + folded[start..].chars().next().map_or(1, char::len_utf8);
+        let (severity, ascii_kw) = compiled.meta[m.pattern().as_usize()];
+        if boundary_ok(text, start, end, ascii_kw) {
+            let bucket = &mut masks[(severity - 1) as usize];
+            if bucket.is_empty() {
+                bucket.resize(text.len(), 0);
             }
-        }
-        level_cands
-            .sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| (b.1 - b.0).cmp(&(a.1 - a.0))));
-        for (start, end) in level_cands {
-            if !occupied[start..end].iter().any(|&b| b) {
-                occupied[start..end].fill(true);
-                spans.push((start, end, severity));
-            }
+            bucket[start] |= 1u64 << (len - 1);
+            any = true;
         }
     }
-    if spans.is_empty() {
+    if !any {
         return (NONE, Vec::new());
     }
-    spans.sort_unstable_by_key(|s| s.0);
-    let max_severity = spans.iter().map(|s| s.2).max().unwrap_or(NONE);
+    let mut occupied = vec![false; text.len()];
+    let mut by_level: [Vec<(usize, usize, u8)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut max_severity = NONE;
+    for severity in [CRITICAL, ERROR, WARN] {
+        let bucket = &masks[(severity - 1) as usize];
+        if bucket.is_empty() {
+            continue;
+        }
+        let out = &mut by_level[(severity - 1) as usize];
+        for (start, &mask) in bucket.iter().enumerate() {
+            let mut bits = mask;
+            while bits != 0 {
+                let bit = 63 - bits.leading_zeros();
+                let len = (bit + 1) as usize;
+                bits &= !(1u64 << bit);
+                let end = start + len;
+                if !occupied[start..end].iter().any(|&b| b) {
+                    occupied[start..end].fill(true);
+                    out.push((start, end, severity));
+                    max_severity = max_severity.max(severity);
+                    break;
+                }
+            }
+        }
+    }
+    let total = by_level[0].len() + by_level[1].len() + by_level[2].len();
+    if total == 0 {
+        return (NONE, Vec::new());
+    }
+    // Linear 3-way merge of already start-sorted non-overlapping severity spans (O(N), no sort).
+    let mut spans = Vec::with_capacity(total);
+    let mut idx = [0usize; 3];
+    while spans.len() < total {
+        let mut best_lvl = 0usize;
+        let mut best_start = usize::MAX;
+        for lvl in 0..3 {
+            if let Some(&(s, _, _)) = by_level[lvl].get(idx[lvl])
+                && s < best_start
+            {
+                best_start = s;
+                best_lvl = lvl;
+            }
+        }
+        spans.push(by_level[best_lvl][idx[best_lvl]]);
+        idx[best_lvl] += 1;
+    }
     (max_severity, spans)
 }
 
@@ -250,5 +339,50 @@ mod tests {
         let (max, spans) = match_line(&huge, &rules);
         assert_eq!(max, WARN);
         assert_eq!(spans.len(), 500 * 250);
+
+        // Worst-case overlapping repeated symbol lists across all 3 severities stay O(N) memory.
+        let list = (1..=40)
+            .map(|n| ".".repeat(n))
+            .collect::<Vec<_>>()
+            .join(",");
+        let dense = HighlightRules::new(true, &list, &list, &list);
+        let (dmax, dspans) = match_line(&huge, &dense);
+        assert_eq!(dmax, CRITICAL);
+        assert_eq!(dspans.len(), (500 * 250) / 40);
+    }
+
+    #[test]
+    fn shorter_lower_severity_candidate_survives_when_longer_overlaps_higher() {
+        let rules = HighlightRules::new(true, ".., .", "", "!!");
+        let line = ".!!";
+        let (max, spans) = match_line(line, &rules);
+        assert_eq!(max, CRITICAL);
+        assert_eq!(spans, vec![(0, 1, WARN), (1, 3, CRITICAL)]);
+
+        let rules2 = HighlightRules::new(true, "..!, .", "", "!");
+        let (max2, spans2) = match_line("..!", &rules2);
+        assert_eq!(max2, CRITICAL);
+        assert_eq!(spans2, vec![(0, 1, WARN), (1, 2, WARN), (2, 3, CRITICAL)]);
+    }
+
+    #[test]
+    fn bulk_highlight_throughput_handles_normal_and_matched_lines() {
+        let rules = HighlightRules::default();
+        let plain = "2026-12-23T00:00:00Z INFO worker-01 processed request id=987654321 ok\n";
+        let alert = "2026-12-23T00:00:00Z [WARN] disk latency high; ERROR retry 실패\n";
+        let mut hits = 0usize;
+        for i in 0..5_000 {
+            let line = if i % 20 == 0 { alert } else { plain };
+            let (sev, spans) = match_line(line, &rules);
+            if i % 20 == 0 {
+                assert_eq!(sev, ERROR);
+                assert_eq!(spans.len(), 3);
+                hits += spans.len();
+            } else {
+                assert_eq!(sev, NONE);
+                assert!(spans.is_empty());
+            }
+        }
+        assert_eq!(hits, 250 * 3);
     }
 }

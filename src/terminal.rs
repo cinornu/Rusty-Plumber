@@ -275,7 +275,7 @@ impl Screen {
             }
             (first, last)
         };
-        let apply_highlight = !alt && self.highlight.enabled;
+        let apply_highlight = !alt && self.highlight.enabled && !self.highlight.is_empty();
         let bytes_changed = self.bytes != self.last_bytes;
         self.last_bytes = self.bytes;
         if apply_highlight
@@ -285,6 +285,20 @@ impl Screen {
             && (wraps(vis_bot) || self.last_wrapped.get(rows - 1).copied().unwrap_or(false))
         {
             lines.push(rows - 1);
+        }
+        if lines.is_empty() {
+            let frame = Frame {
+                changes: Vec::new(),
+                rows: rows as u32,
+                x: view.cursor.point.column.0 as i32,
+                y: view.cursor.point.line.0 + view.display_offset as i32,
+                cursor: view.cursor.shape != CursorShape::Hidden,
+                bytes: self.bytes,
+                offset: view.display_offset as u32,
+                full: self.term.history_size() >= self.history,
+            };
+            drop(view);
+            return frame;
         }
         let target_rows: Vec<usize> = if apply_highlight {
             let mut set = std::collections::BTreeSet::new();
@@ -319,14 +333,23 @@ impl Screen {
         } else {
             lines
         };
-        let cur_wrapped: Vec<bool> = (0..rows).map(|sy| wraps(sy as i32 - offset)).collect();
+        let cur_wrapped: Vec<bool> = if apply_highlight {
+            (0..rows).map(|sy| wraps(sy as i32 - offset)).collect()
+        } else {
+            Vec::new()
+        };
         let mut changes = Vec::with_capacity(target_rows.len());
         let build_row = |sy: usize, logical: Option<&mut String>| -> (Row, Vec<(usize, usize)>) {
             let gy = sy as i32 - offset;
             let row = &grid[Line(gy)];
             let mut cells = Vec::with_capacity(grid.columns());
             let mut text = String::with_capacity(grid.columns());
-            let mut ranges = Vec::with_capacity(grid.columns());
+            let track_ranges = logical.is_some();
+            let mut ranges = if track_ranges {
+                Vec::with_capacity(grid.columns())
+            } else {
+                Vec::new()
+            };
             let mut logical = logical;
             for x in 0..grid.columns() {
                 let c = &row[Column(x)];
@@ -364,7 +387,9 @@ impl Screen {
                     underline: c.flags.contains(Flags::UNDERLINE),
                     highlight: highlight::NONE,
                 });
-                ranges.push((m_start, m_end));
+                if track_ranges {
+                    ranges.push((m_start, m_end));
+                }
             }
             (
                 Row {
@@ -386,7 +411,8 @@ impl Screen {
                 continue;
             }
             let (first, last) = logical_bounds(sy as i32 - offset);
-            let mut logical = String::new();
+            let mut logical =
+                String::with_capacity(cols.saturating_mul((last - first + 1) as usize));
             let mut group: Vec<(Row, Vec<(usize, usize)>)> = Vec::new();
             for gy in first..=last {
                 let vis = gy + offset;

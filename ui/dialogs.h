@@ -263,9 +263,7 @@ inline void editWelcomeArt(QWidget *parent, QString &art) {
     layout.addWidget(new QLabel(UiText::tr("UTF-8 up to 64 KiB · ANSI colors or Fastfetch $1–$9")));
     QPlainTextEdit text;
     text.setObjectName("artText");
-    QFont artFont("D2Coding", 10);
-    Theme::smooth(artFont);
-    text.setFont(artFont);
+    text.setFont(Theme::monoFont(10));
     text.setLineWrapMode(QPlainTextEdit::NoWrap);
     text.setPlainText(art);
     layout.addWidget(&text);
@@ -576,8 +574,10 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         if (name == "D2Coding" || QFontDatabase::isFixedPitch(name))
             font.addItem(name);
     auto family = cfg["font"].toString();
+    if (first && family.isEmpty())
+        family = Theme::initialMonoFamily();
     if (font.findText(family) < 0)
-        family = QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+        family = Theme::systemMonoFamily();
     font.setCurrentText(family);
     appearance->addRow(UiText::tr("Monospace font"), &font);
     QComboBox fallback;
@@ -962,6 +962,8 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["right"] = right.currentIndex();
             next["copy"] = c.toString(QKeySequence::PortableText);
             next["paste"] = v.toString(QKeySequence::PortableText);
+        } else if (first && next["font"].toString().isEmpty()) {
+            next["font"] = Theme::initialMonoFamily();
         }
         if (next["log_enabled"].toBool(false) && !cfg["log_enabled"].toBool(false)) {
             if (QMessageBox::question(

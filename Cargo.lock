@@ -1851,6 +1851,7 @@ name = "rusty-plumber"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "aho-corasick",
  "alacritty_terminal",
  "argon2",
  "cxx",

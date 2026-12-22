@@ -33,7 +33,6 @@ fn main() {
         .crate_include_root(Some("ui".into()))
         .qt_module("Gui")
         .qt_module("Widgets")
-        .qt_module("Concurrent")
         .qt_module("OpenGL")
         .qt_module("OpenGLWidgets")
         .qrc("assets/app.qrc")

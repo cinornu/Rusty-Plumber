@@ -32,6 +32,30 @@ inline void smooth(QFont &font) {
     font.setHintingPreference(QFont::PreferVerticalHinting);
 #endif
 }
+inline QString systemMonoFamily() {
+    const auto installed = QFontDatabase::families();
+    for (const char *candidate : {"Cascadia Mono", "Consolas"}) {
+        const auto name = QString::fromLatin1(candidate);
+        if (installed.contains(name))
+            return name;
+    }
+    return QFontDatabase::systemFont(QFontDatabase::FixedFont).family();
+}
+inline QString initialMonoFamily() {
+    const auto installed = QFontDatabase::families();
+    if (installed.contains("D2Coding"))
+        return QStringLiteral("D2Coding");
+    return systemMonoFamily();
+}
+inline QFont monoFont(int pointSize, QFont::Weight weight = QFont::Normal) {
+    auto f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+    f.setFamily(systemMonoFamily());
+    f.setPointSize(pointSize);
+    if (weight != QFont::Normal)
+        f.setWeight(weight);
+    smooth(f);
+    return f;
+}
 } // namespace Theme
 
 class WorkspaceStyle final : public QProxyStyle {

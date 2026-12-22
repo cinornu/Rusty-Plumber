@@ -23,7 +23,7 @@ Windows x64용 다중 탭 SSH·SFTP 클라이언트 개발판이다. Rust와 Qt 
 
 1. [Visual Studio Build Tools 2022](https://visualstudio.microsoft.com/downloads/)에서 C++ 데스크톱 개발, MSVC v143 x64와 Windows SDK를 설치한다. SDK의 rc.exe로 실행 파일에 아이콘을 삽입한다.
 2. [Rustup](https://rustup.rs/)과 [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows)을 설치한다.
-3. [Qt 설치 관리자](https://www.qt.io/download-qt-installer-oss)에서 Qt 6.12.1 MSVC 2022 64비트 키트를 설치한다. Core, Gui, Widgets, Concurrent, OpenGL, OpenGLWidgets와 qmake, moc, rcc, windeployqt, qwindows 및 qoffscreen 플러그인이 필요하다. Qt 번역의 `qtbase_ko.qm`이 설치돼 있으면 스크립트가 `translations/`에 복사한다. 누락 시 Qt 대체 대화상자의 일부 문구가 영어로 나올 수 있어 경고한다.
+3. [Qt 설치 관리자](https://www.qt.io/download-qt-installer-oss)에서 Qt 6.12.1 MSVC 2022 64비트 키트를 설치한다. Core, Gui, Widgets, OpenGL, OpenGLWidgets와 qmake, moc, rcc, windeployqt, qwindows 및 qoffscreen(빌드 중 자체 검사 전용, 릴리스 ZIP 미포함) 플러그인이 필요하다. Qt 번역의 `qtbase_ko.qm`이 설치돼 있으면 스크립트가 `translations/`에 복사한다. 누락 시 Qt 대체 대화상자의 일부 문구가 영어로 나올 수 있어 경고한다.
 4. **x64 Native Tools Command Prompt for VS 2022**에서 프로젝트 루트로 이동한다. 아래 QMAKE 경로는 설치 위치에 맞추고 빌드 모드 하나를 선택한다.
 
 ```bat
@@ -39,7 +39,7 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release
 | test | Rust 기본 테스트, 패키지 Qt 자체 검사, `--verify-install`, Portable ZIP 구조 검증 | `target/rusty-plumber-windows-x64-test.zip` |
 | release | 최적화 빌드, 패키지 Qt 자체 검사, `--verify-install`, Portable ZIP 구조 검증 | `target/rusty-plumber-windows-x64-release.zip` |
 
-두 모드 모두 [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html)로 Qt 런타임을 수집하며, 불필요한 번들 용량을 줄이기 위해 `--no-opengl-sw`, `--no-system-d3d-compiler`, `--no-system-dxc-compiler`, `--skip-plugin-types generic,iconengines,networkinformation,tls`, `--exclude-plugins qgif,qico,qsvg` 옵션을 적용한다. Rusty Plumber는 기본 CPU Raster(`QWidget`+`QPainter`)와 선택적 하드웨어 OpenGL(`QOpenGLWidget`, 실패 시 CPU 자동 복귀)만 사용하므로 소프트웨어 OpenGL(`opengl32sw.dll`), Direct3D/DXC 셰이더 컴파일러(`d3dcompiler_47.dll`, `dxcompiler.dll`, `dxil.dll`), 미사용 Qt 모듈(`Qt6Network.dll`, `Qt6Svg.dll`)의 유입을 패키징 검증 단계에서 차단한다(실제 절감 용량은 Windows 실기 재측정 필요). 패키지 사본에서 Qt 개발 폴더를 PATH에서 제외하고 offscreen 자체 검사와 `--verify-install` 버전·로드 확인이 통과해야 Portable ZIP을 만든다. ZIP은 자동 업데이트 검증기 규칙(`/` 경로 구분자, `userdata/`·`.update-*` 제외, 필수 Qt DLL 6종·플랫폼 플러그인·고지 파일 포함)에 맞춰 직접 생성·검증한다. 수신 PC에는 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)이 필요하다. 압축을 풀고 `rusty-plumber.exe`를 실행한다. 설정과 데이터는 실행 파일 옆 `userdata/` 폴더에 Portable 전용으로 저장된다(`userdata/settings.toml`, `userdata/data/`, 지속 로그를 켠 경우에만 `userdata/logs/`). 다른 경로를 쓰려면 `--data-dir <경로>`를 지정한다. Windows의 `Program Files` 같은 읽기 전용 폴더에서는 쓰기가 실패하며 AppData로 자동 우회하지 않으므로 쓰기 가능한 일반 폴더에 두고 실행해야 한다. 단일 EXE 실행 시에도 실행 파일 옆 `userdata/`를 사용하며, 다른 PC로 옮길 때는 `userdata/` 폴더를 함께 복사하면 마스터 비밀번호로 계정을 복호화해 쓸 수 있다.
+두 모드 모두 [windeployqt](https://doc.qt.io/qt-6/windows-deployment.html)로 Qt 런타임을 수집하며, 불필요한 번들 용량을 줄이기 위해 `--no-opengl-sw`, `--no-system-d3d-compiler`, `--no-system-dxc-compiler`, `--skip-plugin-types generic,iconengines,networkinformation,tls`, `--exclude-plugins qgif,qico,qsvg` 옵션을 적용한다. Rusty Plumber는 기본 CPU Raster(`QWidget`+`QPainter`)와 선택적 하드웨어 OpenGL(`QOpenGLWidget`, 실패 시 CPU 자동 복귀)만 사용하며 비동기 UI 작업은 `Qt6Core`의 `QThreadPool`/`QPromise`를 사용하므로 소프트웨어 OpenGL(`opengl32sw.dll`), Direct3D/DXC 셰이더 컴파일러(`d3dcompiler_47.dll`, `dxcompiler.dll`, `dxil.dll`), 미사용·테스트 전용 Qt 모듈(`Qt6Network.dll`, `Qt6Svg.dll`, `Qt6Concurrent.dll`, `qoffscreen.dll`)의 유입을 패키징 검증 단계에서 차단한다(실제 절감 용량은 Windows 실기 재측정 필요). 패키지 사본에서 Qt 개발 폴더를 PATH에서 제외하고 임시 `qoffscreen.dll`로 offscreen 자체 검사를 통과한 뒤 `qoffscreen.dll`을 제거하고 `--verify-install` 버전·로드 확인까지 마쳐야 Portable ZIP을 만든다. ZIP은 자동 업데이트 검증기 규칙(`/` 경로 구분자, `userdata/`·`.update-*` 제외, 필수 Qt DLL 5종·`qwindows.dll`·고지 파일 포함)에 맞춰 직접 생성·검증한다. 수신 PC에는 [Microsoft Visual C++ x64 런타임](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)이 필요하다. 압축을 풀고 `rusty-plumber.exe`를 실행한다. 설정과 데이터는 실행 파일 옆 `userdata/` 폴더에 Portable 전용으로 저장된다(`userdata/settings.toml`, `userdata/data/`, 지속 로그를 켠 경우에만 `userdata/logs/`). 다른 경로를 쓰려면 `--data-dir <경로>`를 지정한다. Windows의 `Program Files` 같은 읽기 전용 폴더에서는 쓰기가 실패하며 AppData로 자동 우회하지 않으므로 쓰기 가능한 일반 폴더에 두고 실행해야 한다. 단일 EXE 실행 시에도 실행 파일 옆 `userdata/`를 사용하며, 다른 PC로 옮길 때는 `userdata/` 폴더를 함께 복사하면 마스터 비밀번호로 계정을 복호화해 쓸 수 있다.
 
 Windows에서 자동화된 개발자 셸 초기화·빌드·결과 보고서 기록까지 한 번에 실행하려면 [scripts/Invoke-WindowsBuild.ps1](scripts/Invoke-WindowsBuild.ps1)을 사용할 수 있다(`pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 release -SingleExe`). `RP_UPDATE_MANIFEST_URL`과 `RP_UPDATE_PUBKEY_HEX`를 둘 중 하나만 설정한 상태에서는 오구성을 막기 위해 빌드가 즉시 중단된다.
 
@@ -56,7 +56,7 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release -SingleExe
 
 - 결과는 `target/rusty-plumber-windows-x64-test.exe` 또는 `target/rusty-plumber-windows-x64-release.exe`다. ZIP과 EXE를 각각 독립적으로 전달할 수 있다.
 - EXE 빌드에는 [.NET Framework 4.8 이상](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server)과 `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`가 필요하다. [실행기](scripts/windows-launcher.cs)에 패키지 ZIP과 파일별 SHA-256 목록을 리소스로 포함한다. 실행할 PC에는 .NET Framework와 기존 MSVC x64 런타임이 필요하다.
-- 빌드 시 사용자 캐시와 분리된 임시 폴더에서 EXE를 두 번 실행한다. 첫 압축 해제와 다음 실행의 캐시 재사용, 두 번의 Qt 자체 검사가 통과해야 EXE를 출력한다. 이전 EXE가 남아 있어도 이번 실행의 성공 여부와 `Created` 경로를 확인한다.
+- 빌드 시 사용자 캐시와 분리된 임시 폴더에서 EXE를 두 번 실행해 첫 압축 해제(`extract`)와 다음 실행의 캐시 재사용(`reuse`) 및 `--verify-install`(필수 Qt DLL 로드·버전 일치·`userdata/` 미생성)을 확인한다. 패키지 Qt UI 자체 검사(`--self-test`)는 ZIP 생성 직전 `stage` 사본에서 임시 `qoffscreen.dll`로 별도 통과시킨 뒤 `qoffscreen.dll`을 제거한다. 이전 EXE가 남아 있어도 이번 실행의 성공 여부와 `Created` 경로를 확인한다.
 - `pwsh -NoProfile -File scripts\test-windows-launcher.ps1`로 합성 패키지의 캐시 복구와 경로 이탈 차단을 별도 확인한다. Windows 실기에서는 Qt가 없는 일반 사용자 계정에서 새 EXE를 두 번 실행하고 `--cpu`, 한글 경로, 동시 실행, 설정 유지와 손상 복구를 확인한다. [저장 위치와 정리 방법](USAGE.md#직접-빌드한-앱-실행)을 참고한다.
 
 ### GitHub Actions에서 빌드 및 정식 릴리스 게시
@@ -248,7 +248,7 @@ Windows 수동 검사에서는 GPU 가속을 켠 상태로 앱을 시작하고 �
 
 UI에는 [Pretendard Variable 1.3.9](assets/Pretendard/PretendardVariable.ttf)를 Qt 리소스로 압축해 넣는다. 기본 크기는 11pt, 파일 목록은 9pt다. [OFL 원문](assets/licenses/Pretendard-OFL.txt)은 프로그램 정보와 Windows ZIP에도 포함한다. 터미널에는 기본 고정폭 글꼴 다음에 대체 글꼴을 지정할 수 있다. 설정의 `fallback_font`가 비어 있거나 설치되지 않았으면 Qt 자동 대체를 사용한다. 기존 설정 파일에서 이 항목은 생략할 수 있다.
 
-[네이버 D2Coding 1.4.0](https://github.com/naver/d2-coding-font/releases/tag/VER1.4.0) 일반판의 Regular와 Bold를 담은 TTC와 [OFL 원문](assets/D2Coding/OFL.txt)을 실행 파일에 포함한다. 두 글꼴을 Qt 리소스에 압축 저장하고 앱에서만 등록한다. 별도 설치가 필요 없다. 배포 파일, 검증 해시, 고지 사항은 [THIRD_PARTY.md](THIRD_PARTY.md)에 기록했다.
+터미널 글꼴은 배포본에 내장하지 않는다. 최초 설정 1회에 한해 시스템에 D2Coding이 설치되어 있으면 자동 선택해 설정에 저장하며, 미설치 환경이나 이후 저장 글꼴이 없을 때는 운영체제 기본 고정폭 글꼴(Windows `Cascadia Mono`/`Consolas` 등)을 사용한다. 배포 파일, 검증 해시, 고지 사항은 [THIRD_PARTY.md](THIRD_PARTY.md)에 기록했다.
 
 ## 의존성 관리
 
@@ -257,7 +257,7 @@ UI에는 [Pretendard Variable 1.3.9](assets/Pretendard/PretendardVariable.ttf)�
 | 구성 | 개발판 버전과 라이선스 | 용도 |
 |---|---|---|
 | [KDAB CXX-Qt](https://github.com/KDAB/cxx-qt), [CXX](https://github.com/dtolnay/cxx) | 0.10.0, 1.0.206 · MIT 또는 Apache-2.0 | Qt 빌드와 타입 경계 |
-| [Qt](https://doc.qt.io/qt-6/licensing.html) | 6.12.1 사용 · 모듈별 LGPL/GPL 또는 상용 조건 검토 | 창, 입력, 렌더링, Qt Concurrent 백그라운드 검색 |
+| [Qt](https://doc.qt.io/qt-6/licensing.html) | 6.12.1 사용 · 모듈별 LGPL/GPL 또는 상용 조건 검토 | 창, 입력, 렌더링, `Qt6Core` `QThreadPool` 백그라운드 작업 |
 | [russh-sftp](https://github.com/AspectUnk/russh-sftp) | 4.0.0 · Apache-2.0 | 별도 SSH 채널에서 원격 파일 조회와 전송 |
 | [rusqlite](https://github.com/rusqlite/rusqlite) | 0.44.0 · MIT | 접속 기록과 즐겨찾기. bundled 기능으로 SQLite 빌드 |
 | [russh](https://github.com/warp-tech/russh), [ring](https://github.com/briansmith/ring) | 0.66.1 · Apache-2.0, 0.17.14 · Apache-2.0 및 ISC | SSH, ring 백엔드 하나 |

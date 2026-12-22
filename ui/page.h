@@ -1,4 +1,5 @@
 #pragma once
+#include "async.h"
 #include "terminal.h"
 #include "files.h"
 #include "inspection.h"
@@ -104,7 +105,7 @@ class Page final : public QWidget {
             core->set_restored_output(target, rs(text));
             wake();
         });
-        watcher->setFuture(QtConcurrent::run(
+        watcher->setFuture(runAsync(
             [job = restoreOwner->vault->output_job(), id = outputId, h = host, p = port] {
                 try {
                     auto data = job->read_output(rs(id), rs(h), p);

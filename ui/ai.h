@@ -190,7 +190,7 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
     form.addRow(QString(), &codeNote);
     layout.addLayout(&form);
 
-    QFont monoFont("D2Coding", 9);
+    auto monoFont = Theme::monoFont(9);
     monoFont.setStyleHint(QFont::Monospace);
 
     auto *previewHeader = new QHBoxLayout;

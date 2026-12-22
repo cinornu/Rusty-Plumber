@@ -54,7 +54,7 @@ impl Default for Settings {
             language: "ko".into(),
             gpu: false,
             fps: crate::default_fps(),
-            font: "D2Coding".into(),
+            font: String::new(),
             fallback_font: String::new(),
             record_history: true,
             workspace_mode: 0,
@@ -235,7 +235,7 @@ fn defaults_and_roundtrip() {
     let mut s: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
     assert!(!s.gpu && !s.complete && s.fps == 60);
     assert_eq!(s.size, 10);
-    assert_eq!(s.font, "D2Coding");
+    assert!(s.font.is_empty());
     assert_eq!(s.language, "ko");
     assert!(!s.recover_output);
     s.recover_output = true;

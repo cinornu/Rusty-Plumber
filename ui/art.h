@@ -61,8 +61,7 @@ class WelcomeArt final : public QLabel {
             resize(0, 0);
             return;
         }
-        QFont f("D2Coding", 10);
-        Theme::smooth(f);
+        const auto f = Theme::monoFont(10);
         setFont(f);
         setAlignment(Qt::AlignLeft | Qt::AlignTop);
         const QFontMetricsF metrics(f);

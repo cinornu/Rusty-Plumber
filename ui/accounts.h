@@ -1,6 +1,6 @@
 #pragma once
+#include "async.h"
 #include "dialogs.h"
-#include <QtConcurrent/QtConcurrentRun>
 #ifdef Q_OS_WIN
 #include <wtsapi32.h>
 #endif
@@ -192,7 +192,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                     reset.setEnabled(true);
                     (exists ? current : next).setFocus();
                 });
-                watcher->setFuture(QtConcurrent::run([job] { return (*job)->derive_master(); }));
+                watcher->setFuture(runAsync([job] { return (*job)->derive_master(); }));
             } catch (const std::exception &) {
                 status.setText(UiText::tr(
                     "Cannot open the account file. Close other copies and check folder permissions."));

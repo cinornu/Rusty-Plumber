@@ -1115,9 +1115,7 @@ class Window final : public QMainWindow {
         auto welcome = new QWidget;
         auto intro = new QVBoxLayout(welcome);
         prompt = new QPushButton(">_");
-        QFont promptFont("D2Coding", 25, QFont::Bold);
-        Theme::smooth(promptFont);
-        prompt->setFont(promptFont);
+        prompt->setFont(Theme::monoFont(25, QFont::Bold));
         prompt->setFlat(true);
         prompt->setAutoDefault(false);
         prompt->setCursor(Qt::PointingHandCursor);
@@ -1284,11 +1282,10 @@ class Window final : public QMainWindow {
             };
             addText("GPL-3.0-only", read("GPL-3.0-only.txt"));
             addText(UiText::tr("Rust dependencies"), read("rust-notices.txt"));
-            addText("Qt 6", "Qt Core, Gui, Widgets, Concurrent, OpenGL, OpenGLWidgets\n"
+            addText("Qt 6", "Qt Core, Gui, Widgets, OpenGL, OpenGLWidgets\n"
                             "The Qt Company Ltd. and contributors\n"
                             "https://doc.qt.io/qt-6/licensing.html\n\n" +
                                 read("LGPL-3.0-only.txt"));
-            addText("D2Coding 1.4.0 · OFL 1.1", read("D2Coding-OFL.txt"));
             addText("Pretendard 1.3.9 · OFL 1.1", read("Pretendard-OFL.txt"));
             auto find = new QLineEdit;
             find->setPlaceholderText(UiText::tr("Find in this tab · Enter for next match"));
@@ -1581,10 +1578,9 @@ int32_t run_ui(bool test, bool safe) {
     app.setApplicationVersion(QString::fromUtf8(version.data(), version.size()));
     app.setDesktopFileName("rusty-plumber");
     app.setWindowIcon(QIcon(":/rusty-plumber.png"));
-    const int font = QFontDatabase::addApplicationFont(":/D2Coding/D2Coding.ttc");
     const int uiId = QFontDatabase::addApplicationFont(":/Pretendard/PretendardVariable.ttf");
     const auto families = QFontDatabase::applicationFontFamilies(uiId);
-    if ((font < 0 || !families.contains("Pretendard Variable")) && test)
+    if (!families.contains("Pretendard Variable") && test)
         return 3;
     auto uiFont = app.font();
     if (families.contains("Pretendard Variable"))
@@ -1615,9 +1611,12 @@ int32_t run_ui(bool test, bool safe) {
     }
     languages.select(cfg["language"].toString());
     Accounts accounts(root, cfg["lock_minutes"].toInt());
-    if (!test && !cfg["complete"].toBool() &&
-        !configure(nullptr, root, cfg, {}, {},
-                   [&accounts](QWidget *parent) { return accounts.prepareOutput(parent); }))
+    if (test) {
+        if (cfg["font"].toString().isEmpty())
+            cfg["font"] = Theme::initialMonoFamily();
+    } else if (!cfg["complete"].toBool() &&
+               !configure(nullptr, root, cfg, {}, {},
+                          [&accounts](QWidget *parent) { return accounts.prepareOutput(parent); }))
         return 0;
     languages.select(cfg["language"].toString());
     accounts.setMinutes(cfg["lock_minutes"].toInt());

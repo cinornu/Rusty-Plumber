@@ -1,6 +1,7 @@
 #pragma once
 #include "dialogs.h"
 #include "frame.h"
+#include "glyph_atlas.h"
 #include "keymap.h"
 #include "theme.h"
 #include <QOpenGLWidget>
@@ -82,6 +83,7 @@ class Terminal final : public QWidget {
     QString preedit;
     bool resettingIme = false, committed = false, hadPreedit = false, pasting = false;
     Qt::MouseButton reported = Qt::NoButton;
+    mutable std::vector<QPainter::PixmapFragment> glyphFragments;
     qreal gutterWidth() const { return qMax<qreal>(10, qCeil(cw) + 2); }
     qreal leftMargin() const { return 3 + gutterWidth(); }
     QRectF cell(int x, int y, int width = 1) const {
@@ -125,10 +127,27 @@ class Terminal final : public QWidget {
             const auto &base = highlightColors[level - 1];
             return light ? base.darker(145) : base;
         };
+        const bool hasClip = !region.isEmpty();
+        const QRect clipRect = hasClip ? region.boundingRect().adjusted(-2, -2, 2, 2) : QRect();
+        const qreal margin = leftMargin();
+        const int curOffset = int(frame.offset);
+        auto cellVisible = [&](qreal cellLeft, qreal cellRight, qreal rowTop, qreal spanW) {
+            if (!hasClip)
+                return true;
+            if (cellRight < clipRect.left() || cellLeft > clipRect.right())
+                return false;
+            return region.intersects(
+                QRectF(cellLeft, rowTop, spanW, ch).toAlignedRect().adjusted(-2, -2, 2, 2));
+        };
+        // Pass 1: backgrounds, selection, highlight tints, and gutter tags.
         for (const auto &row : lines) {
+            const qreal rowTop = 6 + row.y * ch;
+            const qreal rowBot = rowTop + ch;
+            if (hasClip && (rowBot < clipRect.top() || rowTop > clipRect.bottom()))
+                continue;
             if (highlightEnabled && row.tag >= 1 && row.tag <= 3) {
-                QRectF gutter(2, 6 + row.y * ch, gutterWidth() - 1, ch);
-                if (region.isEmpty() || region.intersects(gutter.toAlignedRect().adjusted(-2, -2, 2, 2))) {
+                QRectF gutter(2, rowTop, gutterWidth() - 1, ch);
+                if (!hasClip || region.intersects(gutter.toAlignedRect().adjusted(-2, -2, 2, 2))) {
                     const auto accent = tagColor(row.tag);
                     p.fillRect(QRectF(gutter.x(), gutter.y() + 2, 2.0, ch - 4), accent);
                     p.setPen(accent);
@@ -138,34 +157,178 @@ class Terminal final : public QWidget {
                                QString::fromUtf8(symbols[row.tag - 1]));
                 }
             }
+            bool bgOpen = false;
+            int bgStartX = 0, bgEndX = 0;
+            QColor bgColor;
+            auto flushBg = [&] {
+                if (bgOpen) {
+                    p.fillRect(QRectF(margin + bgStartX * cw, rowTop, (bgEndX - bgStartX) * cw, ch),
+                               bgColor);
+                    bgOpen = false;
+                }
+            };
+            std::vector<std::pair<QRectF, QColor>> rowTints;
+            bool tintOpen = false;
+            int tintStartX = 0, tintEndX = 0;
+            QColor tintColor;
+            auto flushTint = [&] {
+                if (tintOpen) {
+                    rowTints.emplace_back(
+                        QRectF(margin + tintStartX * cw, rowTop, (tintEndX - tintStartX) * cw, ch),
+                        tintColor);
+                    tintOpen = false;
+                }
+            };
             for (const auto &g : row.cells) {
-                auto r = cell(g.x, g.y, g.wide ? 2 : 1);
-                if (!region.isEmpty() && !region.intersects(r.toAlignedRect().adjusted(-2, -2, 2, 2)))
+                const int spanCols = g.wide ? 2 : 1;
+                const qreal spanW = spanCols * cw;
+                const qreal cellLeft = margin + g.x * cw;
+                if (!cellVisible(cellLeft, cellLeft + spanW, rowTop, spanW)) {
+                    flushBg();
+                    flushTint();
                     continue;
-                const bool marked = selected(g, int(frame.offset));
+                }
+                const bool marked = selected(g, curOffset);
                 const bool hasServerColor = g.fg != 256 || g.bg != 257;
                 const bool applyHighlight = highlightEnabled && g.highlight >= 1 && g.highlight <= 3 &&
                                             (!highlightPreserveColors || !hasServerColor);
                 if (marked) {
-                    p.fillRect(r, Theme::selection);
+                    if (bgOpen && bgEndX == g.x && bgColor == Theme::selection)
+                        bgEndX = g.x + spanCols;
+                    else {
+                        flushBg();
+                        bgOpen = true;
+                        bgStartX = g.x;
+                        bgEndX = g.x + spanCols;
+                        bgColor = Theme::selection;
+                    }
+                    flushTint();
                 } else {
-                    if (g.bg != 257)
-                        p.fillRect(r, color(g.bg));
+                    if (g.bg != 257) {
+                        const QColor c = color(g.bg);
+                        if (bgOpen && bgEndX == g.x && bgColor == c)
+                            bgEndX = g.x + spanCols;
+                        else {
+                            flushBg();
+                            bgOpen = true;
+                            bgStartX = g.x;
+                            bgEndX = g.x + spanCols;
+                            bgColor = c;
+                        }
+                    } else {
+                        flushBg();
+                    }
                     if (applyHighlight) {
                         QColor tint = highlightColors[g.highlight - 1];
                         tint.setAlpha(light ? 48 : 54);
-                        p.fillRect(r, tint);
+                        if (tintOpen && tintEndX == g.x && tintColor == tint)
+                            tintEndX = g.x + spanCols;
+                        else {
+                            flushTint();
+                            tintOpen = true;
+                            tintStartX = g.x;
+                            tintEndX = g.x + spanCols;
+                            tintColor = tint;
+                        }
+                    } else {
+                        flushTint();
                     }
                 }
-                if (!g.underline && (!g.len || (g.len == 1 && row.text.data()[g.start] == ' ')))
-                    continue;
-                p.setPen(marked ? Qt::white : applyHighlight ? tagColor(g.highlight) : color(g.fg));
-                p.setFont((g.bold || applyHighlight) ? bold : regular);
-                p.drawText(QPointF(r.x(), r.y() + baseline), glyphText(row, g));
-                if (g.underline)
-                    p.drawLine(r.bottomLeft() - QPointF(0, 1), r.bottomRight() - QPointF(0, 1));
             }
+            flushBg();
+            flushTint();
+            for (const auto &[rc, col] : rowTints)
+                p.fillRect(rc, col);
         }
+        // Pass 2: batched glyph atlas fragments, non-BMP/combining fallbacks, and underline runs.
+        auto &atlas = GlyphAtlas::sharedFor(this, regular, bold, cw, ch, baseline);
+        glyphFragments.clear();
+        struct FallbackGlyph {
+            qreal x, y;
+            QColor fg;
+            bool bold;
+            const Row *row;
+            uint32_t start, len;
+        };
+        struct UnderlineRun {
+            qreal x, y, w;
+            QColor fg;
+        };
+        std::vector<FallbackGlyph> fallbacks;
+        std::vector<UnderlineRun> underlines;
+        for (const auto &row : lines) {
+            const qreal rowTop = 6 + row.y * ch;
+            const qreal rowBot = rowTop + ch;
+            if (hasClip && (rowBot < clipRect.top() || rowTop > clipRect.bottom()))
+                continue;
+            bool ulOpen = false;
+            int ulStartX = 0, ulEndX = 0;
+            QColor ulColor;
+            auto flushUl = [&] {
+                if (ulOpen) {
+                    underlines.push_back(
+                        UnderlineRun{margin + ulStartX * cw, rowBot - 1.0, (ulEndX - ulStartX) * cw,
+                                     ulColor});
+                    ulOpen = false;
+                }
+            };
+            for (const auto &g : row.cells) {
+                const bool hasVisibleChar =
+                    g.len > 0 && !(g.len == 1 && row.text.data()[g.start] == ' ');
+                if (!g.underline && !hasVisibleChar) {
+                    flushUl();
+                    continue;
+                }
+                const int spanCols = g.wide ? 2 : 1;
+                const qreal spanW = spanCols * cw;
+                const qreal cellLeft = margin + g.x * cw;
+                if (!cellVisible(cellLeft, cellLeft + spanW, rowTop, spanW)) {
+                    flushUl();
+                    continue;
+                }
+                const bool marked = selected(g, curOffset);
+                const bool hasServerColor = g.fg != 256 || g.bg != 257;
+                const bool applyHighlight = highlightEnabled && g.highlight >= 1 && g.highlight <= 3 &&
+                                            (!highlightPreserveColors || !hasServerColor);
+                const QColor fg =
+                    marked ? QColor(Qt::white) : applyHighlight ? tagColor(g.highlight) : color(g.fg);
+                if (g.underline) {
+                    if (ulOpen && ulEndX == g.x && ulColor == fg)
+                        ulEndX = g.x + spanCols;
+                    else {
+                        flushUl();
+                        ulOpen = true;
+                        ulStartX = g.x;
+                        ulEndX = g.x + spanCols;
+                        ulColor = fg;
+                    }
+                } else {
+                    flushUl();
+                }
+                if (!hasVisibleChar)
+                    continue;
+                const bool useBold = g.bold || applyHighlight;
+                uint32_t cp = 0;
+                if (decodeSingleBmpUtf8(row.text.data() + g.start, g.len, cp) && cp > 0x20) {
+                    const uint8_t flags = (useBold ? 1u : 0u) | (g.wide ? 2u : 0u);
+                    if (atlas.enqueue(p, glyphFragments, GlyphAtlasKey{cp, fg.rgba(), flags},
+                                      cellLeft, rowTop))
+                        continue;
+                }
+                fallbacks.push_back(FallbackGlyph{cellLeft, rowTop + baseline, fg, useBold, &row,
+                                                  uint32_t(g.start), uint32_t(g.len)});
+            }
+            flushUl();
+        }
+        atlas.flush(p, glyphFragments);
+        for (const auto &fb : fallbacks) {
+            p.setPen(fb.fg);
+            p.setFont(fb.bold ? bold : regular);
+            p.drawText(QPointF(fb.x, fb.y),
+                       QString::fromUtf8(fb.row->text.data() + fb.start, fb.len));
+        }
+        for (const auto &ul : underlines)
+            p.fillRect(QRectF(ul.x, ul.y, ul.w, 1.0), ul.fg);
         auto caret = cell(frame.x, frame.y);
         if (phase == Phase::Online && frame.cursor && hasFocus()) {
             const qreal stroke = 1.0;
@@ -573,7 +736,7 @@ class Terminal final : public QWidget {
         const auto installed = QFontDatabase::families();
         const auto primary = cfg["font"].toString();
         const auto fallback = cfg["fallback_font"].toString();
-        QStringList families{installed.contains(primary) ? primary : f.family()};
+        QStringList families{installed.contains(primary) ? primary : Theme::systemMonoFamily()};
         if (!families.contains(fallback) && installed.contains(fallback))
             families.append(fallback);
         f.setFamilies(families);

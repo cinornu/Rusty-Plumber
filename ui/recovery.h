@@ -405,7 +405,7 @@ inline bool Workspace::checkpoint(bool final) {
         if (job == pending)
             finishWrite();
     });
-    pending->setFuture(QtConcurrent::run(std::move(save)));
+    pending->setFuture(runAsync(std::move(save)));
     if (final) {
         finishWrite();
         if (written.isEmpty() || outputFailed) {

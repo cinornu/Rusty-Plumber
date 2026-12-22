@@ -1,6 +1,6 @@
 #pragma once
+#include "async.h"
 #include "dialogs.h"
-#include <QtConcurrent/QtConcurrentRun>
 
 class HostKeyDialog final : public QDialog {
     QString root;
@@ -17,7 +17,7 @@ class HostKeyDialog final : public QDialog {
         fingerprint.clear();
         lookup.setEnabled(false);
         status.setText(UiText::tr("Loading host keys…"));
-        worker.setFuture(QtConcurrent::run([path = root, sites = book.sites(0)]() mutable {
+        worker.setFuture(runAsync([path = root, sites = book.sites(0)]() mutable {
             try {
                 return std::make_shared<HostKeys>(host_keys(rs(path), std::move(sites)));
             } catch (const std::exception &) {

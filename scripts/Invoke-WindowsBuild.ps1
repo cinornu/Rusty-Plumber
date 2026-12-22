@@ -91,14 +91,14 @@ try {
     try {
         $names = $archive.Entries.FullName -replace '\\', '/'
         foreach ($name in 'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
-            'Qt6Concurrent.dll', 'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
-            'platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'qt.conf', 'LICENSE',
-            'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/D2Coding/OFL.txt', 'assets/licenses/rust-notices.txt') {
+            'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
+            'platforms/qwindows.dll', 'qt.conf', 'LICENSE',
+            'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/rust-notices.txt') {
             if ($name -notin $names) { throw "ZIP 필수 파일 누락 $name" }
         }
         $forbiddenDlls = @(
             'opengl32sw.dll', 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll',
-            'Qt6Network.dll', 'Qt6Svg.dll'
+            'Qt6Network.dll', 'Qt6Svg.dll', 'Qt6Concurrent.dll', 'qoffscreen.dll'
         )
         $presentForbidden = @($names | Where-Object {
             $forbiddenDlls -contains (Split-Path -Leaf $_)
@@ -113,7 +113,7 @@ try {
     } finally {
         $archive.Dispose()
     }
-    $details += 'Qt offscreen 자체 검사 및 --verify-install 통과, ZIP 필수 파일 16개·제외 DLL 6종 미포함 및 Portable 경로 규칙 확인'
+    $details += 'Qt offscreen 자체 검사 및 --verify-install 통과, ZIP 필수 파일 14개·제외 DLL 8종 미포함 및 Portable 경로 규칙 확인'
     if ($Mode -eq 'release') { $details += 'Rust 기본 테스트 미실행 (release)' }
     foreach ($file in $files) {
         $details += "$file ($((Get-Item -LiteralPath $file).Length) bytes)"

@@ -199,7 +199,7 @@ function Test-PortableZip([string] $ZipPath, [string[]] $RequiredFiles) {
         }
         $forbiddenDlls = @(
             'opengl32sw.dll', 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll',
-            'Qt6Network.dll', 'Qt6Svg.dll'
+            'Qt6Network.dll', 'Qt6Svg.dll', 'Qt6Concurrent.dll', 'qoffscreen.dll'
         )
         $presentForbidden = @($entries | Where-Object {
             $leaf = Split-Path -Leaf $_.FullName
@@ -299,8 +299,7 @@ function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler, [
         $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
         $cached = Join-Path $env:RP_PACKAGE_TEST_ROOT "$key/rusty-plumber.exe"
         foreach ($pass in 'extract','reuse') {
-            $run = Start-Process -FilePath $launcher -ArgumentList '--self-test' -WorkingDirectory $work -Wait -PassThru
-            if ($run.ExitCode -ne 0) { throw "Single EXE $pass failed ($($run.ExitCode))" }
+            Invoke-VerifyInstall $launcher $work $AppVersion
             if ($pass -eq 'extract') {
                 $stamp = [datetime]::UtcNow.Date.AddDays(-1)
                 [IO.File]::SetLastWriteTimeUtc($cached, $stamp)
@@ -309,7 +308,6 @@ function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler, [
             }
             Write-Host "Single EXE $pass passed"
         }
-        Invoke-VerifyInstall $launcher $work $AppVersion
         Write-Host 'Single EXE verify-install passed'
         if (Test-Path -LiteralPath (Join-Path $work 'userdata')) {
             throw 'Single EXE verification unexpectedly created userdata directory.'
@@ -386,13 +384,7 @@ try {
         '--exclude-plugins', 'qgif,qico,qsvg',
         $app
     )
-    if (!(Test-Path -LiteralPath "$stage/Qt6Concurrent.dll")) {
-        $concurrentDll = Join-Path $bin 'Qt6Concurrent.dll'
-        if (Test-Path -LiteralPath $concurrentDll -PathType Leaf) {
-            Copy-Item -LiteralPath $concurrentDll -Destination $stage -Force
-        }
-    }
-    foreach ($dll in 'Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Concurrent.dll',
+    foreach ($dll in 'Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll',
                      'Qt6OpenGL.dll','Qt6OpenGLWidgets.dll','platforms/qwindows.dll') {
         if (!(Test-Path -LiteralPath "$stage/$dll")) { throw "Missing deployed file $dll" }
     }
@@ -410,6 +402,8 @@ try {
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
     $check = Start-Process -FilePath $app -ArgumentList '--self-test' -WorkingDirectory $stage -PassThru -Wait
     if ($check.ExitCode -ne 0) { throw "Packaged Qt self-test failed ($($check.ExitCode))" }
+    Remove-Item -LiteralPath "$stage/platforms/qoffscreen.dll" -Force
+    $env:QT_QPA_PLATFORM = $oldPlatform
     Invoke-VerifyInstall $app $stage $appVersion
     Write-Host "Verify install passed (rusty-plumber $appVersion)"
     if ((Test-Path -LiteralPath "$stage/userdata") -or (Get-ChildItem -LiteralPath $stage -Filter '.update-*')) {
@@ -418,7 +412,7 @@ try {
     $env:PATH = $oldPath
 
     foreach ($file in 'LICENSE','USAGE.md','THIRD_PARTY.md','AI_API.md',
-                       'assets/D2Coding/OFL.txt','assets/licenses/*.txt') {
+                       'assets/licenses/*.txt') {
         $folder = Split-Path -Parent $file
         if ($folder) { New-Item -ItemType Directory -Path "$stage/$folder" -Force | Out-Null }
         Copy-Item -Path $file -Destination "$stage/$folder"
@@ -426,10 +420,10 @@ try {
     $zip = Join-Path $out "$name.zip"
     $requiredZipFiles = @(
         'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
-        'Qt6Concurrent.dll', 'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
-        'platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'qt.conf',
+        'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
+        'platforms/qwindows.dll', 'qt.conf',
         'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
-        'assets/D2Coding/OFL.txt', 'assets/licenses/rust-notices.txt'
+        'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/rust-notices.txt'
     )
     New-ValidatedPortableZip $stage $zip $requiredZipFiles
     Write-Host "Created $zip"
