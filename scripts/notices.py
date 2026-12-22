@@ -96,7 +96,8 @@ if options.archive:
                          "THIRD_PARTY.md", "AI_API.md", "assets/ICON.md", "scripts/build-windows.ps1",
                          "scripts/Invoke-WindowsBuild.ps1",
                          "scripts/windows-launcher.cs", "scripts/test-windows-launcher.ps1",
-                         ".github/workflows/windows.yml", "assets/Pretendard/PretendardVariable.ttf"):
+                         ".github/workflows/windows.yml", ".github/workflows/release.yml",
+                         "assets/Pretendard/PretendardVariable.ttf"):
                 add(name, name)
             for pattern in ("src/**/*.rs", "ui/*.h", "ui/*.cpp", "i18n/*.h", "i18n/*.qm", "i18n/*.ts",
                             "scripts/*.sh", "scripts/notices.py", "scripts/release-manifest.py",

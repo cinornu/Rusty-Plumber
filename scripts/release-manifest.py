@@ -84,7 +84,7 @@ def package_entry(argument, base_url):
     name = file.name
     stem = name.split(".", 1)[0].rstrip().upper()
     if (not re.fullmatch(r"[ -~]{1,255}", name) or name.endswith((".", " "))
-            or any(char in name for char in '/\\:*?"<>|~%')
+            or any(char in name for char in '/\\:*?"<>|~%#')
             or re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9]", stem)):
         raise ValueError(f"Unsafe release filename: {name}")
     if fmt == "portable-zip" and file.suffix.lower() != ".zip":
@@ -232,8 +232,16 @@ def main():
     verifier.set_defaults(action=verify)
 
     pubkey = commands.add_parser("pubkey-hex")
-    pubkey.add_argument("--pubkey", required=True, type=pathlib.Path)
-    pubkey.set_defaults(action=lambda args: print(public_key_hex(args.pubkey)))
+    pubkey_src = pubkey.add_mutually_exclusive_group(required=True)
+    pubkey_src.add_argument("--pubkey", type=pathlib.Path)
+    pubkey_src.add_argument("--key", type=pathlib.Path)
+    pubkey.set_defaults(
+        action=lambda args: print(
+            public_key_hex(args.pubkey, public=True)
+            if args.pubkey
+            else public_key_hex(args.key, public=False)
+        )
+    )
 
     args = parser.parse_args()
     try:

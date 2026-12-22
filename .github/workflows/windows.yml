@@ -37,11 +37,48 @@ jobs:
         env:
           BUILD_MODE: ${{ inputs.mode }}
           EXE_OPTION: ${{ inputs.single_exe && '-SingleExe' || '' }}
+          RP_REQUIRE_MANIFEST_INTEROP: ${{ inputs.mode == 'test' && '1' || '' }}
         run: |
           call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
           rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal || exit /b 1
           set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc"
           pwsh -NoProfile -File scripts\build-windows.ps1 %BUILD_MODE% -Qmake "%QT_ROOT_DIR%\bin\qmake.exe" %EXE_OPTION%
+      - name: Summarize package metrics
+        shell: pwsh
+        env:
+          BUILD_MODE: ${{ inputs.mode }}
+          SINGLE_EXE: ${{ inputs.single_exe }}
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = "target/rusty-plumber-windows-x64-$env:BUILD_MODE.zip"
+          $zipInfo = Get-Item -LiteralPath $zipPath
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+          $arc = [IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entries = @($arc.Entries)
+            $expanded = ($entries | Measure-Object -Property Length -Sum).Sum
+            $dlls = @($entries | Where-Object { $_.FullName -like '*.dll' } | Sort-Object Length -Descending)
+          } finally { $arc.Dispose() }
+          $lines = @(
+            "### Windows x64 ($env:BUILD_MODE) Package Summary",
+            "",
+            "- **ZIP**: ``$($zipInfo.Name)`` — $($zipInfo.Length) bytes ($([Math]::Round($zipInfo.Length / 1MB, 2)) MiB), expanded $expanded bytes ($([Math]::Round($expanded / 1MB, 2)) MiB), $($entries.Count) files, $($dlls.Count) DLLs",
+            "- **ZIP SHA-256**: ``$zipHash``"
+          )
+          if ($env:SINGLE_EXE -eq 'true') {
+            $exePath = "target/rusty-plumber-windows-x64-$env:BUILD_MODE.exe"
+            $exeInfo = Get-Item -LiteralPath $exePath
+            $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exePath).Hash.ToLowerInvariant()
+            $lines += "- **Single EXE**: ``$($exeInfo.Name)`` — $($exeInfo.Length) bytes ($([Math]::Round($exeInfo.Length / 1MB, 2)) MiB)"
+            $lines += "- **EXE SHA-256**: ``$exeHash``"
+          }
+          $lines += ""
+          $lines += "| DLL | Uncompressed | Compressed |"
+          $lines += "|---|---:|---:|"
+          foreach ($d in ($dlls | Select-Object -First 10)) {
+            $lines += "| ``$($d.FullName)`` | $($d.Length) B | $($d.CompressedLength) B |"
+          }
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
       - uses: actions/upload-artifact@v7
         with:
           name: rusty-plumber-windows-x64-${{ inputs.mode }}

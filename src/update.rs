@@ -4839,6 +4839,19 @@ mod tests {
                 .unwrap();
             assert!(pub_hex_out.status.success());
             let pub_hex = String::from_utf8(pub_hex_out.stdout).unwrap();
+            let key_pub_hex_out = Command::new(&py_bin)
+                .args(&py_prefix)
+                .arg(&script)
+                .env("OPENSSL_BIN", &openssl_bin)
+                .args(["pubkey-hex", "--key"])
+                .arg(&priv_pem)
+                .output()
+                .unwrap();
+            assert!(key_pub_hex_out.status.success());
+            assert_eq!(
+                String::from_utf8(key_pub_hex_out.stdout).unwrap().trim(),
+                pub_hex.trim()
+            );
             let channel = Channel::from_env(
                 Some("https://github.com/cinornu/Rusty-Plumber/releases/latest/download/release-manifest.json"),
                 Some(pub_hex.trim()),
@@ -4853,6 +4866,42 @@ mod tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(rel.version, v_next);
+
+            // Negative interop check: filenames containing `#` are rejected by the generator
+            // to stay consistent with Rust's URL validator (which rejects `%23`).
+            let hash_zip = dir.path().join("a#b.zip");
+            fs::write(&hash_zip, sample_zip_for_target()).unwrap();
+            let bad_pkg_arg = format!(
+                "{}:{}:{}:{}",
+                TARGET.os,
+                TARGET.arch,
+                FORMAT,
+                hash_zip.display()
+            );
+            let bad_out = dir.path().join("bad-manifest.json");
+            let bad_status = Command::new(&py_bin)
+                .args(&py_prefix)
+                .arg(&script)
+                .env("OPENSSL_BIN", &openssl_bin)
+                .args([
+                    "generate",
+                    "--version",
+                    &v_next,
+                    "--channel",
+                    "stable",
+                    "--expires-days",
+                    "30",
+                    "--package",
+                    &bad_pkg_arg,
+                    "--out",
+                ])
+                .arg(&bad_out)
+                .output()
+                .unwrap();
+            assert!(
+                !bad_status.status.success(),
+                "release-manifest.py must reject `#` in package filenames"
+            );
         } else {
             eprintln!(
                 "Skipping Python/OpenSSL release-manifest interoperability check on Windows (python3/openssl not found on PATH)."

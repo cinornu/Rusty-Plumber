@@ -1,0 +1,560 @@
+name: Release
+
+# Single explicit dispatch path from the protected default branch so tag pushes never race
+# beta vs stable channels and signing never executes workflow YAML from an unreviewed tag/branch.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (stable: vX.Y.Z, beta: vX.Y.Z-beta.N; base X.Y.Z must match Cargo.toml)"
+        type: string
+        required: true
+      channel:
+        description: "Update manifest channel (beta requires vX.Y.Z-beta.N, prerelease=true, and RP_UPDATE_BETA_MANIFEST_URL)"
+        type: choice
+        options: [stable, beta]
+        default: stable
+        required: true
+      draft:
+        description: "Create as draft release (unsigned runs only upload an Actions preview artifact)"
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark as prerelease (always required for beta channel)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      channel: ${{ steps.meta.outputs.channel }}
+      draft: ${{ steps.meta.outputs.draft }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      signed: ${{ steps.meta.outputs.signed }}
+      manifest_url: ${{ steps.meta.outputs.manifest_url }}
+      pubkey_hex: ${{ steps.meta.outputs.pubkey_hex }}
+      tag_exists: ${{ steps.meta.outputs.tag_exists }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release tag, Cargo.toml version, and update channel
+        id: meta
+        env:
+          GITHUB_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          INPUT_DRAFT: ${{ inputs.draft }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
+          VAR_MANIFEST_URL: ${{ vars.RP_UPDATE_MANIFEST_URL }}
+          VAR_BETA_MANIFEST_URL: ${{ vars.RP_UPDATE_BETA_MANIFEST_URL }}
+          VAR_PUBKEY_HEX: ${{ vars.RP_UPDATE_PUBKEY_HEX }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="$INPUT_TAG"
+          CHANNEL="$INPUT_CHANNEL"
+          DRAFT="$INPUT_DRAFT"
+          PRERELEASE="$INPUT_PRERELEASE"
+
+          if [ "$CHANNEL" = "stable" ]; then
+            if ! printf '%s' "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'; then
+              echo "Stable release tag must match vMAJOR.MINOR.PATCH: $TAG" >&2
+              exit 1
+            fi
+            VERSION="${TAG#v}"
+          elif [ "$CHANNEL" = "beta" ]; then
+            if ! printf '%s' "$TAG" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-beta\.[1-9][0-9]*$'; then
+              echo "Beta release tag must match vMAJOR.MINOR.PATCH-beta.N: $TAG" >&2
+              exit 1
+            fi
+            if [ "$PRERELEASE" != "true" ]; then
+              echo "Beta channel releases must be marked as prerelease (prerelease=true)." >&2
+              exit 1
+            fi
+            VERSION="${TAG#v}"
+            VERSION="${VERSION%-beta.*}"
+          else
+            echo "Unsupported channel: $CHANNEL" >&2
+            exit 1
+          fi
+
+          CARGO_VERSION="$(python3 - <<'PY'
+          import pathlib, re, sys
+          in_pkg = False
+          for line in pathlib.Path("Cargo.toml").read_text(encoding="utf-8").splitlines():
+              m = re.match(r"^\s*\[([^\]]+)\]\s*$", line)
+              if m:
+                  in_pkg = m.group(1).strip() == "package"
+                  continue
+              if in_pkg:
+                  vm = re.match(r'^\s*version\s*=\s*"([^"]+)"', line)
+                  if vm:
+                      print(vm.group(1))
+                      sys.exit(0)
+          sys.exit(1)
+          PY
+          )"
+          if [ "$CARGO_VERSION" != "$VERSION" ]; then
+            echo "Tag base version ($VERSION) does not match Cargo.toml version ($CARGO_VERSION)." >&2
+            exit 1
+          fi
+
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            TAG_COMMIT="$(git rev-parse "${TAG}^{commit}")"
+            if [ "$TAG_COMMIT" != "$SHA" ]; then
+              echo "Tag ${TAG} points to ${TAG_COMMIT}, not checked-out commit ${SHA}." >&2
+              exit 1
+            fi
+            TAG_EXISTS="true"
+          else
+            if [ "$DRAFT" != "true" ]; then
+              echo "Non-draft release requires an existing Git tag ${TAG} pointing to ${SHA}." >&2
+              exit 1
+            fi
+            TAG_EXISTS="false"
+          fi
+
+          PUBKEY="$(printf '%s' "$VAR_PUBKEY_HEX" | tr -d '[:space:]')"
+          STABLE_URL="$(printf '%s' "$VAR_MANIFEST_URL" | tr -d '[:space:]')"
+          BETA_URL="$(printf '%s' "$VAR_BETA_MANIFEST_URL" | tr -d '[:space:]')"
+          DEFAULT_STABLE_URL="https://github.com/${REPO}/releases/latest/download/release-manifest.json"
+          if [ -z "$STABLE_URL" ]; then
+            STABLE_URL="$DEFAULT_STABLE_URL"
+          fi
+
+          if [ -n "$PUBKEY" ]; then
+            if ! printf '%s' "$PUBKEY" | grep -Eq '^[0-9a-fA-F]{64}$'; then
+              echo "vars.RP_UPDATE_PUBKEY_HEX must be an exact 64-character hex string." >&2
+              exit 1
+            fi
+            if [ "$GITHUB_REF" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+              echo "Signed releases must be dispatched from the protected default branch refs/heads/${DEFAULT_BRANCH} (got ${GITHUB_REF})." >&2
+              exit 1
+            fi
+            if [ "$CHANNEL" = "stable" ]; then
+              MANIFEST_URL="$STABLE_URL"
+            else
+              if [ -z "$BETA_URL" ]; then
+                echo "vars.RP_UPDATE_BETA_MANIFEST_URL must be set to a rolling HTTPS beta feed URL for beta releases." >&2
+                exit 1
+              fi
+              if [ "$BETA_URL" = "$STABLE_URL" ] || [ "$BETA_URL" = "$DEFAULT_STABLE_URL" ]; then
+                echo "vars.RP_UPDATE_BETA_MANIFEST_URL must be distinct from the stable manifest URL." >&2
+                exit 1
+              fi
+              if printf '%s' "$BETA_URL" | grep -Eq '^https://github\.com/[^/]+/[^/]+/releases/download/v[0-9]'; then
+                echo "vars.RP_UPDATE_BETA_MANIFEST_URL must be a rolling beta feed URL, not a fixed version-tag URL." >&2
+                exit 1
+              fi
+              MANIFEST_URL="$BETA_URL"
+            fi
+            SIGNED="true"
+          else
+            if [ "$DRAFT" != "true" ]; then
+              echo "vars.RP_UPDATE_PUBKEY_HEX is required for published releases; unsigned runs are preview-only (draft=true)." >&2
+              exit 1
+            fi
+            SIGNED="false"
+            MANIFEST_URL=""
+          fi
+
+          {
+            echo "tag=${TAG}"
+            echo "version=${VERSION}"
+            echo "channel=${CHANNEL}"
+            echo "draft=${DRAFT}"
+            echo "prerelease=${PRERELEASE}"
+            echo "signed=${SIGNED}"
+            echo "manifest_url=${MANIFEST_URL}"
+            echo "pubkey_hex=${PUBKEY}"
+            echo "tag_exists=${TAG_EXISTS}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Verify notices and build offline source archive
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/notices.py --check
+          python3 scripts/notices.py --archive
+          cp target/rusty-plumber-source.tar.gz "target/rusty-plumber-${TAG}-source.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-source
+          path: target/rusty-plumber-${{ steps.meta.outputs.tag }}-source.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  test-windows:
+    needs: prepare
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.12.1'
+          arch: win64_msvc2022_64
+      - name: Test launcher cache recovery
+        shell: pwsh
+        run: ./scripts/test-windows-launcher.ps1
+      - name: Run Windows test build and verification
+        shell: cmd
+        env:
+          RP_REQUIRE_MANIFEST_INTEROP: '1'
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal || exit /b 1
+          set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc"
+          pwsh -NoProfile -File scripts\build-windows.ps1 test -Qmake "%QT_ROOT_DIR%\bin\qmake.exe"
+
+  build-windows:
+    needs: prepare
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.12.1'
+          arch: win64_msvc2022_64
+      - name: Build Windows release Portable ZIP and Single EXE
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          SIGNED: ${{ needs.prepare.outputs.signed }}
+          CFG_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
+          CFG_PUBKEY_HEX: ${{ needs.prepare.outputs.pubkey_hex }}
+          CFG_CHANNEL: ${{ needs.prepare.outputs.channel }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' `
+              -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 x64 C++ tools missing' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'rustup toolchain install failed' }
+          $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
+          Remove-Item Env:RP_UPDATE_MANIFEST_URL, Env:RP_UPDATE_PUBKEY_HEX, Env:RP_UPDATE_CHANNEL -ErrorAction SilentlyContinue
+          if ($env:SIGNED -eq 'true') {
+            $env:RP_UPDATE_MANIFEST_URL = $env:CFG_MANIFEST_URL
+            $env:RP_UPDATE_PUBKEY_HEX = $env:CFG_PUBKEY_HEX
+            $env:RP_UPDATE_CHANNEL = $env:CFG_CHANNEL
+          }
+          & pwsh -NoProfile -File scripts\build-windows.ps1 release -Qmake "$env:QT_ROOT_DIR\bin\qmake.exe" -SingleExe
+          if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)" }
+          Copy-Item -LiteralPath 'target\rusty-plumber-windows-x64-release.zip' `
+              -Destination "target\rusty-plumber-$env:TAG-windows-x64-portable.zip" -Force
+          Copy-Item -LiteralPath 'target\rusty-plumber-windows-x64-release.exe' `
+              -Destination "target\rusty-plumber-$env:TAG-windows-x64-single.exe" -Force
+      - name: Summarize release package metrics
+        shell: pwsh
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = "target/rusty-plumber-$env:TAG-windows-x64-portable.zip"
+          $exePath = "target/rusty-plumber-$env:TAG-windows-x64-single.exe"
+          $zipInfo = Get-Item -LiteralPath $zipPath
+          $exeInfo = Get-Item -LiteralPath $exePath
+          $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exePath).Hash.ToLowerInvariant()
+          $arc = [IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $entries = @($arc.Entries)
+            $expanded = ($entries | Measure-Object -Property Length -Sum).Sum
+            $dlls = @($entries | Where-Object { $_.FullName -like '*.dll' } | Sort-Object Length -Descending)
+          } finally { $arc.Dispose() }
+          $lines = @(
+            "### Release $env:TAG Windows x64 Metrics",
+            "",
+            "- **Portable ZIP**: ``$($zipInfo.Name)`` — $($zipInfo.Length) bytes ($([Math]::Round($zipInfo.Length / 1MB, 2)) MiB), expanded $expanded bytes ($([Math]::Round($expanded / 1MB, 2)) MiB), $($entries.Count) files, $($dlls.Count) DLLs",
+            "- **ZIP SHA-256**: ``$zipHash``",
+            "- **Single EXE**: ``$($exeInfo.Name)`` — $($exeInfo.Length) bytes ($([Math]::Round($exeInfo.Length / 1MB, 2)) MiB)",
+            "- **EXE SHA-256**: ``$exeHash``",
+            "",
+            "| DLL | Uncompressed | Compressed |",
+            "|---|---:|---:|"
+          )
+          foreach ($d in ($dlls | Select-Object -First 10)) {
+            $lines += "| ``$($d.FullName)`` | $($d.Length) B | $($d.CompressedLength) B |"
+          }
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-zip
+          path: target/rusty-plumber-${{ needs.prepare.outputs.tag }}-windows-x64-portable.zip
+          if-no-files-found: error
+          compression-level: 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-windows-exe
+          path: target/rusty-plumber-${{ needs.prepare.outputs.tag }}-windows-x64-single.exe
+          if-no-files-found: error
+          compression-level: 0
+
+  preview-unsigned:
+    needs: [prepare, test-windows, build-windows]
+    if: needs.prepare.outputs.signed == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-source
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-windows-zip
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-windows-exe
+          path: dist
+      - name: Generate checksums for unsigned Actions preview
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (
+            cd dist
+            sha256sum \
+              "rusty-plumber-${TAG}-windows-x64-portable.zip" \
+              "rusty-plumber-${TAG}-windows-x64-single.exe" \
+              "rusty-plumber-${TAG}-source.tar.gz" > SHA256SUMS.txt
+          )
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-unsigned-preview-${{ needs.prepare.outputs.tag }}
+          path: dist
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [prepare, test-windows, build-windows]
+    if: needs.prepare.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-signing
+    permissions:
+      contents: write
+    steps:
+      # Fetch only the reviewed signing tool from the protected default branch.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: scripts/release-manifest.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-source
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-windows-zip
+          path: dist
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: release-windows-exe
+          path: dist
+      - name: Generate and verify signed release manifest
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          PUBKEY_HEX: ${{ needs.prepare.outputs.pubkey_hex }}
+          SIGNING_KEY_PEM: ${{ secrets.RP_UPDATE_SIGNING_KEY_PEM }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_KEY_PEM" ]; then
+            echo "secrets.RP_UPDATE_SIGNING_KEY_PEM (in environment release-signing) is required for signed releases." >&2
+            exit 1
+          fi
+          umask 077
+          TMPDIR_KEY="$(mktemp -d)"
+          trap 'rm -rf "$TMPDIR_KEY"' EXIT
+          printf '%s\n' "$SIGNING_KEY_PEM" > "${TMPDIR_KEY}/priv.pem"
+
+          DERIVED_PUB="$(python3 scripts/release-manifest.py pubkey-hex --key "${TMPDIR_KEY}/priv.pem" | tr '[:upper:]' '[:lower:]')"
+          EXPECTED_PUB="$(printf '%s' "$PUBKEY_HEX" | tr '[:upper:]' '[:lower:]')"
+          if [ "$DERIVED_PUB" != "$EXPECTED_PUB" ]; then
+            echo "Derived public key does not match vars.RP_UPDATE_PUBKEY_HEX." >&2
+            exit 1
+          fi
+          openssl pkey -in "${TMPDIR_KEY}/priv.pem" -pubout -out "${TMPDIR_KEY}/pub.pem"
+
+          ZIP_PATH="dist/rusty-plumber-${TAG}-windows-x64-portable.zip"
+          python3 scripts/release-manifest.py generate \
+            --version "$VERSION" \
+            --channel "$CHANNEL" \
+            --base-url "https://github.com/${REPO}/releases/download/${TAG}" \
+            --notes "Rusty Plumber ${TAG}" \
+            --package "windows:x86_64:portable-zip:${ZIP_PATH}" \
+            --out "dist/release-manifest.json"
+          python3 scripts/release-manifest.py sign \
+            --manifest "dist/release-manifest.json" \
+            --key "${TMPDIR_KEY}/priv.pem" \
+            --out "dist/release-manifest.json.sig"
+          rm -f "${TMPDIR_KEY}/priv.pem"
+          python3 scripts/release-manifest.py verify \
+            --manifest "dist/release-manifest.json" \
+            --sig "dist/release-manifest.json.sig" \
+            --pubkey "${TMPDIR_KEY}/pub.pem"
+      - name: Re-verify remote tag commit, create checksums, and publish signed GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          CHANNEL: ${{ needs.prepare.outputs.channel }}
+          MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
+          DRAFT: ${{ needs.prepare.outputs.draft }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          TAG_EXISTS: ${{ needs.prepare.outputs.tag_exists }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          # Query GitHub API and classify HTTP status strictly: only 404 is treated as absent;
+          # 403/5xx/network errors fail immediately rather than being misinterpreted as missing.
+          gh_api_fetch() {
+            local endpoint="$1"
+            local out_status_var="$2"
+            local out_body_file="$3"
+            local tmp_raw tmp_err rc status
+            tmp_raw="$(mktemp)"
+            tmp_err="$(mktemp)"
+            rc=0
+            gh api -i "$endpoint" >"$tmp_raw" 2>"$tmp_err" || rc=$?
+            status="$(awk 'NR==1 {gsub(/\r/, ""); print $2}' "$tmp_raw")"
+            if [ "$status" = "404" ]; then
+              : >"$out_body_file"
+              printf -v "$out_status_var" '%s' "404"
+              rm -f "$tmp_raw" "$tmp_err"
+              return 0
+            fi
+            if [ "$rc" -ne 0 ] || ! printf '%s' "$status" | grep -Eq '^[0-9]{3}$' || [ "$status" -lt 200 ] || [ "$status" -ge 300 ]; then
+              echo "GitHub API request failed (${endpoint}, status=${status:-none}, rc=${rc}):" >&2
+              cat "$tmp_err" >&2
+              cat "$tmp_raw" >&2
+              rm -f "$tmp_raw" "$tmp_err"
+              return 1
+            fi
+            awk 'BEGIN{body=0} body{print} /^\r?$/{body=1}' "$tmp_raw" >"$out_body_file"
+            printf -v "$out_status_var" '%s' "$status"
+            rm -f "$tmp_raw" "$tmp_err"
+          }
+
+          BODY_TMP="$(mktemp)"
+          trap 'rm -f "$BODY_TMP"' EXIT
+
+          # 1. Confirm no existing release for TAG (HTTP 404 required).
+          REL_STATUS=""
+          gh_api_fetch "repos/${REPO}/releases/tags/${TAG}" REL_STATUS "$BODY_TMP"
+          if [ "$REL_STATUS" != "404" ]; then
+            echo "Release ${TAG} already exists (HTTP ${REL_STATUS}); refusing to overwrite existing assets." >&2
+            exit 1
+          fi
+
+          # 2. Re-verify remote tag target right before publishing to catch tag move/delete races.
+          TAG_STATUS=""
+          gh_api_fetch "repos/${REPO}/git/ref/tags/${TAG}" TAG_STATUS "$BODY_TMP"
+          if [ "$TAG_STATUS" = "200" ]; then
+            OBJ_TYPE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["type"])' <"$BODY_TMP")"
+            OBJ_SHA="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])' <"$BODY_TMP")"
+            while [ "$OBJ_TYPE" = "tag" ]; do
+              TAG_OBJ_STATUS=""
+              gh_api_fetch "repos/${REPO}/git/tags/${OBJ_SHA}" TAG_OBJ_STATUS "$BODY_TMP"
+              if [ "$TAG_OBJ_STATUS" != "200" ]; then
+                echo "Annotated tag object ${OBJ_SHA} could not be resolved (HTTP ${TAG_OBJ_STATUS})." >&2
+                exit 1
+              fi
+              OBJ_TYPE="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["type"])' <"$BODY_TMP")"
+              OBJ_SHA="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["object"]["sha"])' <"$BODY_TMP")"
+            done
+            if [ "$OBJ_TYPE" != "commit" ] || [ "$OBJ_SHA" != "$SHA" ]; then
+              echo "Remote tag ${TAG} resolves to ${OBJ_TYPE} ${OBJ_SHA}, expected built commit ${SHA}." >&2
+              exit 1
+            fi
+            TAG_EXISTS="true"
+          elif [ "$TAG_STATUS" = "404" ]; then
+            if [ "$TAG_EXISTS" = "true" ]; then
+              echo "Remote tag ${TAG} was deleted before publish." >&2
+              exit 1
+            fi
+            if [ "$DRAFT" != "true" ]; then
+              echo "Non-draft release requires an existing remote tag ${TAG} pointing to ${SHA}." >&2
+              exit 1
+            fi
+          fi
+
+          (
+            cd dist
+            sha256sum \
+              "rusty-plumber-${TAG}-windows-x64-portable.zip" \
+              "rusty-plumber-${TAG}-windows-x64-single.exe" \
+              "rusty-plumber-${TAG}-source.tar.gz" \
+              "release-manifest.json" \
+              "release-manifest.json.sig" > SHA256SUMS.txt
+          )
+
+          ARGS=(
+            "$TAG"
+            --title "Rusty Plumber ${TAG}"
+            --generate-notes
+          )
+          if [ "$TAG_EXISTS" = "true" ]; then
+            ARGS+=(--verify-tag)
+          else
+            ARGS+=(--target "$SHA")
+          fi
+          if [ "$DRAFT" = "true" ]; then
+            ARGS+=(--draft)
+          fi
+          if [ "$CHANNEL" = "beta" ] || [ "$PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease --latest=false)
+          fi
+
+          gh release create "${ARGS[@]}" \
+            "dist/rusty-plumber-${TAG}-windows-x64-portable.zip" \
+            "dist/rusty-plumber-${TAG}-windows-x64-single.exe" \
+            "dist/rusty-plumber-${TAG}-source.tar.gz" \
+            "dist/SHA256SUMS.txt" \
+            "dist/release-manifest.json" \
+            "dist/release-manifest.json.sig"
+
+          if [ "$CHANNEL" = "beta" ]; then
+            MANIFEST_SHA="$(sha256sum dist/release-manifest.json | awk '{print $1}')"
+            SIG_SHA="$(sha256sum dist/release-manifest.json.sig | awk '{print $1}')"
+            {
+              echo "### Beta Channel External Feed Sync Required"
+              echo ""
+              echo "GitHub Release \`${TAG}\` was created with \`--prerelease --latest=false\`."
+              echo "Beta clients poll \`${MANIFEST_URL}\` (not \`releases/latest\`). Upload \`release-manifest.json\` and \`release-manifest.json.sig\` from this release to that rolling HTTPS endpoint, then verify with \`curl\` + \`scripts/release-manifest.py verify\`:"
+              echo ""
+              echo "- \`release-manifest.json\` SHA-256: \`${MANIFEST_SHA}\`"
+              echo "- \`release-manifest.json.sig\` SHA-256: \`${SIG_SHA}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

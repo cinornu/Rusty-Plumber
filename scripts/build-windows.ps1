@@ -197,8 +197,19 @@ function Test-PortableZip([string] $ZipPath, [string[]] $RequiredFiles) {
         if ($extraMd.Count -gt 0) {
             throw "Portable ZIP contains unexpected Markdown: $($extraMd -join ', ')"
         }
+        $forbiddenDlls = @(
+            'opengl32sw.dll', 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll',
+            'Qt6Network.dll', 'Qt6Svg.dll'
+        )
+        $presentForbidden = @($entries | Where-Object {
+            $leaf = Split-Path -Leaf $_.FullName
+            $forbiddenDlls -contains $leaf
+        } | ForEach-Object { $_.FullName })
+        if ($presentForbidden.Count -gt 0) {
+            throw "Portable ZIP contains excluded bloat DLL(s): $($presentForbidden -join ', ')"
+        }
         $dlls = @($entries | Where-Object { $_.FullName -like '*.dll' })
-        Write-Host "Portable ZIP validated ($($entries.Count) files, $expanded bytes expanded, $($dlls.Count) DLLs)"
+        Write-Host "Portable ZIP validated ($($entries.Count) files, $zipLen bytes compressed, $expanded bytes expanded, $($dlls.Count) DLLs)"
         Write-Host "DLL count $($dlls.Count)"
         $dlls | Sort-Object Length -Descending | Select-Object -First 10 | ForEach-Object {
             Write-Host ("  DLL {0}: {1} bytes (compressed {2} bytes)" -f $_.FullName, $_.Length, $_.CompressedLength)
@@ -364,8 +375,25 @@ try {
     $stage = (New-Item -ItemType Directory -Path (Join-Path $out ([guid]::NewGuid().ToString()))).FullName
     $app = Join-Path $stage 'rusty-plumber.exe'
     Copy-Item -LiteralPath "$out/$target/$config/rusty-plumber.exe" -Destination $app
-    Invoke-Checked $deploy @('--release','--no-compiler-runtime','--no-translations',$app)
-    foreach ($dll in 'Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','platforms/qwindows.dll') {
+    Invoke-Checked $deploy @(
+        '--release',
+        '--no-compiler-runtime',
+        '--no-translations',
+        '--no-opengl-sw',
+        '--no-system-d3d-compiler',
+        '--no-system-dxc-compiler',
+        '--skip-plugin-types', 'generic,iconengines,networkinformation,tls',
+        '--exclude-plugins', 'qgif,qico,qsvg',
+        $app
+    )
+    if (!(Test-Path -LiteralPath "$stage/Qt6Concurrent.dll")) {
+        $concurrentDll = Join-Path $bin 'Qt6Concurrent.dll'
+        if (Test-Path -LiteralPath $concurrentDll -PathType Leaf) {
+            Copy-Item -LiteralPath $concurrentDll -Destination $stage -Force
+        }
+    }
+    foreach ($dll in 'Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Concurrent.dll',
+                     'Qt6OpenGL.dll','Qt6OpenGLWidgets.dll','platforms/qwindows.dll') {
         if (!(Test-Path -LiteralPath "$stage/$dll")) { throw "Missing deployed file $dll" }
     }
     Copy-Item -LiteralPath "$plugins/platforms/qoffscreen.dll" -Destination "$stage/platforms" -Force
@@ -398,6 +426,7 @@ try {
     $zip = Join-Path $out "$name.zip"
     $requiredZipFiles = @(
         'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
+        'Qt6Concurrent.dll', 'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
         'platforms/qwindows.dll', 'platforms/qoffscreen.dll', 'qt.conf',
         'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
         'assets/D2Coding/OFL.txt', 'assets/licenses/rust-notices.txt'
