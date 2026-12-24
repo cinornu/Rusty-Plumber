@@ -670,7 +670,9 @@ fn write_json<W: Write>(writer: &mut W, value: &Value) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::ffi::Token;
+    #[cfg(unix)]
     use std::time::{Duration, Instant};
 
     #[cfg(unix)]

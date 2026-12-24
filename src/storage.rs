@@ -62,10 +62,29 @@ pub fn publish(temp: NamedTempFile, path: &Path, create: bool) -> io::Result<()>
 
 #[cfg(windows)]
 pub fn remove(path: &Path) -> io::Result<()> {
-    let retired =
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+    };
+
+    let meta = fs::symlink_metadata(path)?;
+    let attrs = meta.file_attributes();
+    if meta.is_dir() || (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0 {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory));
+    }
+    if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let mut retired =
         NamedTempFile::new_in(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?.into_temp_path();
     move_file(path, &retired, true)?;
-    retired.close()
+    // Keep the moved file if both deletion and restoration fail.
+    retired.disable_cleanup(true);
+    if let Err(err) = fs::remove_file(&retired) {
+        let _ = move_file(&retired, path, false);
+        return Err(err);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -93,5 +112,14 @@ mod tests {
         remove(&path).unwrap();
         assert_eq!(remove(&path).unwrap_err().kind(), io::ErrorKind::NotFound);
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn remove_leaves_directories_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("directory");
+        fs::create_dir(&path).unwrap();
+        assert!(remove(&path).is_err());
+        assert!(path.is_dir());
     }
 }

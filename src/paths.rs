@@ -247,12 +247,12 @@ mod tests {
 
     #[test]
     fn traversal_and_symlink_roots_are_rejected() {
-        let dir = tempfile::tempdir().unwrap();
         assert!(normalize_root(Path::new("../escape")).is_err());
         assert!(normalize_root(Path::new("")).is_err());
         #[cfg(unix)]
         {
             use std::os::unix::fs::symlink;
+            let dir = tempfile::tempdir().unwrap();
             let real = dir.path().join("real");
             fs::create_dir_all(&real).unwrap();
             let link = dir.path().join("link");

@@ -2072,12 +2072,15 @@ fn start_ipc_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+    #[cfg(unix)]
     fn tok(session: u64, attempt: u64) -> Token {
         Token { session, attempt }
     }
 
+    #[cfg(unix)]
     async fn send_rpc<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
         reader: &mut BufReader<tokio::io::ReadHalf<S>>,
         writer: &mut tokio::io::WriteHalf<S>,

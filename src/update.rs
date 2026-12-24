@@ -6,7 +6,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
-    path::{Path, PathBuf},
+    path::{Path, PathBuf, Prefix},
     process::{Command, Stdio},
     sync::{
         Arc, Mutex,
@@ -1199,6 +1199,19 @@ fn validate_zip(file: &mut File, size: u64, os: &str) -> io::Result<Vec<String>>
     Ok(files)
 }
 
+fn windows_prefix_eq(a: Prefix<'_>, b: Prefix<'_>) -> bool {
+    use Prefix::*;
+    match (a, b) {
+        (Disk(a) | VerbatimDisk(a), Disk(b) | VerbatimDisk(b)) => a.eq_ignore_ascii_case(&b),
+        (
+            UNC(a_server, a_share) | VerbatimUNC(a_server, a_share),
+            UNC(b_server, b_share) | VerbatimUNC(b_server, b_share),
+        ) => a_server.eq_ignore_ascii_case(b_server) && a_share.eq_ignore_ascii_case(b_share),
+        (Verbatim(a), Verbatim(b)) | (DeviceNS(a), DeviceNS(b)) => a.eq_ignore_ascii_case(b),
+        _ => false,
+    }
+}
+
 fn component_eq(
     a: std::path::Component<'_>,
     b: std::path::Component<'_>,
@@ -1209,16 +1222,14 @@ fn component_eq(
     }
     use std::path::Component;
     match (a, b) {
-        (Component::Prefix(pa), Component::Prefix(pb)) => pa
-            .as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&pb.as_os_str().to_string_lossy()),
+        (Component::Prefix(pa), Component::Prefix(pb)) => windows_prefix_eq(pa.kind(), pb.kind()),
         (Component::RootDir, Component::RootDir)
         | (Component::CurDir, Component::CurDir)
         | (Component::ParentDir, Component::ParentDir) => true,
         (Component::Normal(na), Component::Normal(nb)) => na
             .to_string_lossy()
-            .eq_ignore_ascii_case(&nb.to_string_lossy()),
+            .trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case(nb.to_string_lossy().trim_end_matches(['.', ' '])),
         _ => false,
     }
 }
@@ -1262,15 +1273,51 @@ fn is_standard_portable_userdata(app_canon: &Path, root: &Path) -> io::Result<bo
     Ok(path_components_eq(&parent_canon, app_canon))
 }
 
+fn canonicalize_with_tail(path: &Path) -> io::Result<PathBuf> {
+    use std::path::Component;
+
+    if path.as_os_str().as_encoded_bytes().contains(&0) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+
+    let mut ancestor = path;
+    let mut tail = Vec::new();
+    loop {
+        let candidate = if ancestor.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            ancestor
+        };
+        match fs::canonicalize(candidate) {
+            Ok(mut resolved) => {
+                for part in tail.into_iter().rev() {
+                    match part {
+                        Component::Normal(name) => resolved.push(name),
+                        Component::ParentDir => {
+                            resolved.pop();
+                        }
+                        _ => {}
+                    }
+                }
+                return Ok(resolved);
+            }
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => return Err(e),
+            Err(_) => {}
+        }
+        let Some(parent) = ancestor.parent() else {
+            return std::path::absolute(path);
+        };
+        tail.extend(ancestor.components().next_back());
+        ancestor = parent;
+    }
+}
+
 fn check_no_log_dir_collision(app_dir: &Path, log_dir: &str, files: &[String]) -> io::Result<()> {
     let trimmed = log_dir.trim();
     if trimmed.is_empty() {
         return Ok(());
     }
-    let log_path = match fs::canonicalize(Path::new(trimmed)) {
-        Ok(p) => p,
-        Err(_) => std::path::absolute(Path::new(trimmed))?,
-    };
+    let log_path = canonicalize_with_tail(Path::new(trimmed))?;
     let app_canon = fs::canonicalize(app_dir)?;
     // Component-based prefix check (UTF-8 safe and case-insensitive on Windows — M1).
     let Some(rel_log) = strip_prefix_components(&log_path, &app_canon, cfg!(windows)) else {
@@ -4450,6 +4497,47 @@ mod tests {
     }
 
     #[test]
+    fn windows_verbatim_prefixes_match_disk_and_unc_prefixes() {
+        use Prefix::*;
+        use std::ffi::OsStr;
+
+        assert!(windows_prefix_eq(VerbatimDisk(b'C'), Disk(b'c')));
+        assert!(!windows_prefix_eq(VerbatimDisk(b'C'), Disk(b'D')));
+        let unc = VerbatimUNC(OsStr::new("Server"), OsStr::new("Share"));
+        assert!(windows_prefix_eq(
+            unc,
+            UNC(OsStr::new("server"), OsStr::new("SHARE"))
+        ));
+        assert!(!windows_prefix_eq(
+            unc,
+            UNC(OsStr::new("server"), OsStr::new("other"))
+        ));
+    }
+
+    #[test]
+    fn canonicalize_with_tail_rejects_nul() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing\0name");
+        assert_eq!(
+            canonicalize_with_tail(&path).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn windows_path_components_ignore_trailing_dots_and_spaces() {
+        let base = Path::new("assets");
+        for name in ["assets.", "assets "] {
+            let path = Path::new(name).join("theme.qss");
+            assert_eq!(
+                strip_prefix_components(&path, base, true),
+                Some(PathBuf::from("theme.qss"))
+            );
+            assert!(strip_prefix_components(&path, base, false).is_none());
+        }
+    }
+
+    #[test]
     fn h1_to_h5_m1_m2_journal_validation_phases_paths_and_recovery_block() {
         let dir = tempfile::tempdir().unwrap();
         let app = dir.path().join("앱폴더");
@@ -4477,14 +4565,17 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(
-            check_no_log_dir_collision(
-                &app,
-                &app.join("assets").to_string_lossy(),
-                &["assets/theme.qss".into()]
-            )
-            .is_err()
-        );
+        assert!(!app.join("assets").exists());
+        for log_rel in ["assets", "missing/../assets"] {
+            assert!(
+                check_no_log_dir_collision(
+                    &app,
+                    &app.join(log_rel).to_string_lossy(),
+                    &["assets/theme.qss".into()]
+                )
+                .is_err()
+            );
+        }
 
         // H1: Missing work/backup/marker or invalid paths in journal are rejected without deleting journal.
         let bad_hash_journal = UpdateJournal {
@@ -4671,8 +4762,11 @@ mod tests {
                     return Ok(Some((bin.to_owned(), prefix.to_vec())));
                 }
                 Ok(out) => {
-                    // On Windows, `python3` may resolve to the Microsoft Store execution alias (exit 9009).
-                    if cfg!(windows) && bin == "python3" {
+                    // On Windows, either Python name may resolve to a Microsoft Store alias.
+                    if cfg!(windows)
+                        && (bin == "python3" || bin == "python")
+                        && out.status.code() == Some(9009)
+                    {
                         continue;
                     }
                     last_err = Some(format!(
@@ -4743,11 +4837,21 @@ mod tests {
         let v_next = next_version(1);
         let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/release-manifest.py");
         assert!(script.is_file(), "Missing scripts/release-manifest.py");
-        let python = find_python3().unwrap_or_else(|e| panic!("python3 probe failed: {e}"));
-        let openssl = find_openssl().unwrap_or_else(|e| panic!("openssl probe failed: {e}"));
         let require_interop = !cfg!(windows)
             || std::env::var_os("CI").is_some()
             || std::env::var_os("RP_REQUIRE_MANIFEST_INTEROP").is_some();
+        let python = find_python3().unwrap_or_else(|e| {
+            if require_interop {
+                panic!("python3 probe failed: {e}");
+            }
+            None
+        });
+        let openssl = find_openssl().unwrap_or_else(|e| {
+            if require_interop {
+                panic!("openssl probe failed: {e}");
+            }
+            None
+        });
         if require_interop {
             assert!(
                 python.is_some(),
