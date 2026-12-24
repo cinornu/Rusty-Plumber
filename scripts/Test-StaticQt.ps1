@@ -1,6 +1,11 @@
 ﻿#requires -Version 7.0
 [CmdletBinding()]
-param([string] $Qmake = $env:QMAKE, [switch] $CheckParser)
+param(
+    [string] $Qmake = $env:QMAKE,
+    [switch] $CheckParser,
+    [switch] $BuildQt,
+    [switch] $AcceptQtLicense
+)
 
 $ErrorActionPreference = 'Stop'
 
@@ -28,6 +33,140 @@ function Test-Imports([string[]] $Dump) {
     $dlls
 }
 
+$qtFolderMark = '.rusty-plumber-qt-owner'
+$qtVersionLine = '(?m)^[ \t]*set[ \t]*\([ \t]*QT_REPO_MODULE_VERSION[ \t]+"6\.12\.1"[ \t]*\)'
+
+function Assert-QtCache([string] $Cache, [hashtable] $Expected) {
+    foreach ($key in $Expected.Keys) {
+        $entry = [regex]::Matches($Cache, '(?m)^{0}:[^=\r\n]+=([^\r\n]*)' -f $key)
+        if ($entry.Count -ne 1 -or $entry[0].Groups[1].Value.Replace('\','/') -ne $Expected[$key].Replace('\','/')) {
+            throw "Unsafe or incompatible Qt CMake cache: expected $key=$($Expected[$key]). Move the dedicated build directory aside and retry."
+        }
+    }
+}
+
+function Test-QtOwnedDirectory([string] $Directory, [string] $Role) {
+    $item = Get-Item -LiteralPath $Directory -Force -ErrorAction SilentlyContinue
+    if (!$item) { return $false }
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Not a regular Qt $Role directory: $Directory"
+    }
+    $owner = Join-Path $Directory $qtFolderMark
+    if (!(Test-Path -LiteralPath $owner -PathType Leaf) -or
+        ((Get-Item -LiteralPath $owner -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+        (Get-Content -LiteralPath $owner -Raw) -cne "Rusty Plumber Qt 6.12.1 x64 MSVC /MD $Role") {
+        throw "Not a script-owned Qt $Role directory: $Directory. Move it aside or use -Qmake."
+    }
+    if (Get-ChildItem -LiteralPath $Directory -Force -Recurse -Attributes ReparsePoint | Select-Object -First 1) {
+        throw "Refusing a link or junction inside the Qt $Role directory: $Directory"
+    }
+    return $true
+}
+
+function New-QtOwnedDirectory([string] $Directory, [string] $Role) {
+    New-Item -ItemType Directory -Path $Directory | Out-Null
+    Set-Content -LiteralPath (Join-Path $Directory $qtFolderMark) -NoNewline -Value "Rusty Plumber Qt 6.12.1 x64 MSVC /MD $Role"
+}
+
+function Invoke-QtStep([string] $Step, [string] $Tool, [string[]] $Arguments) {
+    $PSNativeCommandUseErrorActionPreference = $false
+    & $Tool @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "$Step failed (exit $LASTEXITCODE)." }
+}
+
+function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix) {
+    foreach ($directory in 'C:\Qt', $Source, "$Source\src", "$Source\src\corelib") {
+        $item = Get-Item -LiteralPath $directory -Force
+        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Not a regular Qt source directory: $directory"
+        }
+    }
+    foreach ($file in 'configure.bat', 'CMakeLists.txt', '.cmake.conf') {
+        $item = Get-Item -LiteralPath "$Source\$file" -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Not a regular Qt source file: $item"
+        }
+    }
+    if ((Get-Content -LiteralPath "$Source\.cmake.conf" -Raw) -cnotmatch $qtVersionLine) {
+        throw "Expected official Qt 6.12.1 qtbase sources at $Source."
+    }
+    foreach ($inSource in 'CMakeCache.txt', 'CMakeFiles', 'build.ninja', 'config.opt') {
+        if (Test-Path -LiteralPath "$Source\$inSource") { throw "Qt source contains build output: $Source\$inSource" }
+    }
+    if ($env:VSCMD_VER -notmatch '^17\.') { throw 'Expected the VS 2022 x64 Native Tools Command Prompt.' }
+    foreach ($tool in 'cl.exe', 'link.exe', 'rc.exe', 'dumpbin.exe', 'cargo.exe') {
+        Get-Command $tool -CommandType Application | Out-Null
+    }
+    $ownsPrefix = Test-QtOwnedDirectory $Prefix 'install'
+    $qmakeExe = "$Prefix\bin\qmake.exe"
+    $ready = "$Prefix\.rp-qt-installed"
+    if (!$ownsPrefix -or !(Test-Path -LiteralPath $ready -PathType Leaf)) {
+        $ownsBuild = Test-QtOwnedDirectory $Build 'build'
+        if ($env:DESTDIR) { throw 'Unset DESTDIR before building and installing Qt.' }
+        $cmake = (Get-Command cmake.exe -CommandType Application).Source
+        $ninja = (Get-Command ninja.exe -CommandType Application).Source
+        $python = (Get-Command python.exe -CommandType Application).Source
+        $minimum = [version]'3.22'
+        if ((Get-Content -LiteralPath "$Source\CMakeLists.txt" -Raw) -match '(?i)cmake_minimum_required\(\s*VERSION\s+(\d+\.\d+(?:\.\d+)?)') {
+            if ([version]$Matches[1] -gt $minimum) { $minimum = [version]$Matches[1] }
+        }
+        $cmakeVersion = (Invoke-QtStep 'CMake version check' $cmake @('--version')) -join ' '
+        if ($cmakeVersion -notmatch '^cmake version (\d+\.\d+(?:\.\d+)?)' -or [version]$Matches[1] -lt $minimum) {
+            throw "Expected CMake $minimum or newer: $cmakeVersion"
+        }
+        $ninjaVersion = (Invoke-QtStep 'Ninja version check' $ninja @('--version')) -join ' '
+        if ($ninjaVersion -notmatch '^(\d+\.\d+(?:\.\d+)?)' -or [version]$Matches[1] -lt [version]'1.10') {
+            throw "Expected Ninja 1.10 or newer: $ninjaVersion"
+        }
+        Invoke-QtStep 'Python 3 check' $python @('-c', 'import sys; sys.exit(sys.version_info.major != 3)')
+        $expected = @{
+            CMAKE_HOME_DIRECTORY = $Source
+            CMAKE_CACHEFILE_DIR = $Build
+            CMAKE_INSTALL_PREFIX = $Prefix
+            CMAKE_GENERATOR = 'Ninja'
+            CMAKE_BUILD_TYPE = 'Release'
+            BUILD_SHARED_LIBS = 'OFF'
+            CMAKE_MSVC_RUNTIME_LIBRARY = 'MultiThreadedDLL'
+        }
+        if (!$ownsBuild) { New-QtOwnedDirectory $Build 'build' }
+        # A marked build may be resumed, but never trust a cache relocated from another tree.
+        $cache = "$Build\CMakeCache.txt"
+        if (Test-Path -LiteralPath $cache) { Assert-QtCache (Get-Content -LiteralPath $cache -Raw) $expected }
+        if (!(Test-Path -LiteralPath "$Build\.rp-qt-configured" -PathType Leaf)) {
+            $configure = @('-prefix', $Prefix, '-opensource', '-static', '-release', '-platform', 'win32-msvc',
+                '-cmake-generator', 'Ninja', '-nomake', 'tests', '-nomake', 'examples',
+                '-no-feature-sql', '-no-feature-printsupport', '-no-feature-dbus')
+            if ($AcceptQtLicense) { $configure += '-confirm-license' }
+            $configure += @('--', '-DCMAKE_C_COMPILER=cl.exe', '-DCMAKE_CXX_COMPILER=cl.exe',
+                '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL')
+            Push-Location $Build
+            try { Invoke-QtStep 'Qt configure' "$Source\configure.bat" $configure } finally { Pop-Location }
+            Assert-QtCache (Get-Content -LiteralPath $cache -Raw) $expected
+            New-Item -ItemType File -Path "$Build\.rp-qt-configured" | Out-Null
+        } elseif (!(Test-Path -LiteralPath $cache -PathType Leaf)) {
+            throw "Missing CMake cache in configured Qt build: $Build. Move it aside and retry."
+        }
+        Invoke-QtStep 'Qt build' $cmake @('--build', $Build, '--config', 'Release', '--parallel')
+        if (!(Test-QtOwnedDirectory $Build 'build')) { throw "Qt build directory disappeared: $Build" }
+        Assert-QtCache (Get-Content -LiteralPath $cache -Raw) $expected
+        if (!$ownsPrefix) { New-QtOwnedDirectory $Prefix 'install' }
+        if (!(Test-QtOwnedDirectory $Prefix 'install')) { throw "Qt install directory disappeared: $Prefix" }
+        Invoke-QtStep 'Qt install' $cmake @('--install', $Build, '--config', 'Release', '--prefix', $Prefix)
+    } else {
+        Write-Host "Reusing installed Qt kit: $Prefix"
+    }
+
+    if (!(Test-QtOwnedDirectory $Prefix 'install') -or !(Test-Path -LiteralPath $qmakeExe -PathType Leaf)) {
+        throw "Qt install did not provide $qmakeExe."
+    }
+    $version = Invoke-QtStep 'Installed qmake version check' $qmakeExe @('-query', 'QT_VERSION')
+    $location = Invoke-QtStep 'Installed qmake prefix check' $qmakeExe @('-query', 'QT_INSTALL_PREFIX')
+    if ($version -ne '6.12.1' -or !$location -or $location.Replace('\','/') -ne $Prefix.Replace('\','/')) {
+        throw "Unexpected installed qmake version or prefix: $version at $location."
+    }
+    if (!(Test-Path -LiteralPath $ready -PathType Leaf)) { New-Item -ItemType File -Path $ready | Out-Null }
+}
+
 if ($CheckParser) {
     $sample = 'LIBS = /LIBPATH:"C:\Qt SDK\lib" "C:\Qt SDK\qwindows.lib" qoffscreen.lib Qt6Core.lib Qt6Gui.lib Qt6Widgets.lib Qt6OpenGL.lib Qt6OpenGLWidgets.lib user32.lib'
     $inputs = @(Get-LinkInputs $sample)
@@ -43,13 +182,41 @@ if ($CheckParser) {
         throw 'Invalid imports accepted.'
     }
     Write-Host 'PASS qmake link inputs and dumpbin import checks'
+
+    if ('set(QT_REPO_MODULE_VERSION "6.12.1")' -cnotmatch $qtVersionLine -or
+        'set(QT_REPO_MODULE_VERSION "6.12.10")' -cmatch $qtVersionLine) { throw 'Qt source version check failed.' }
+    $expected = @{
+        CMAKE_INSTALL_PREFIX = 'C:\Qt\kit'
+        CMAKE_HOME_DIRECTORY = 'C:\Qt\source'
+        BUILD_SHARED_LIBS = 'OFF'
+        CMAKE_MSVC_RUNTIME_LIBRARY = 'MultiThreadedDLL'
+    }
+    $cache = @('CMAKE_INSTALL_PREFIX:PATH=C:/Qt/kit', 'CMAKE_HOME_DIRECTORY:INTERNAL=C:/Qt/source',
+        'BUILD_SHARED_LIBS:BOOL=OFF', 'CMAKE_MSVC_RUNTIME_LIBRARY:UNINITIALIZED=MultiThreadedDLL') -join [Environment]::NewLine
+    Assert-QtCache $cache $expected
+    foreach ($bad in $cache.Replace('/kit','/other'), $cache.Replace('/source','/build'),
+        $cache.Replace('OFF','ON'), $cache.Replace('MultiThreadedDLL','MultiThreaded'),
+        ($cache + [Environment]::NewLine + $cache), '') {
+        try { Assert-QtCache $bad $expected } catch { continue }
+        throw 'Unsafe Qt CMake cache accepted.'
+    }
+    if (Test-QtOwnedDirectory (Join-Path $PSScriptRoot ([guid]::NewGuid().ToString())) 'build') {
+        throw 'Absent Qt directory reported as owned.'
+    }
+    foreach ($bad in $PSScriptRoot, $PSCommandPath) {
+        try { Test-QtOwnedDirectory $bad 'build' } catch { continue }
+        throw 'Unowned Qt directory accepted.'
+    }
+    Write-Host 'PASS Qt source version, build cache and directory ownership checks'
     return
 }
 
 if (!$IsWindows -or $env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
     throw 'Use the VS 2022 x64 Native Tools Command Prompt on Windows.'
 }
-if (!$Qmake) { throw 'Specify -Qmake from a static Qt 6.12.1 MSVC x64 installation.' }
+if ($BuildQt -and $PSBoundParameters.ContainsKey('Qmake')) { throw 'Use either -BuildQt or -Qmake, not both.' }
+if ($AcceptQtLicense -and !$BuildQt) { throw '-AcceptQtLicense requires -BuildQt.' }
+if (!$BuildQt -and !$Qmake) { throw 'Specify -Qmake from a static Qt 6.12.1 MSVC x64 installation, or use -BuildQt.' }
 $oldQmake = $env:QMAKE
 $oldPath = $env:PATH
 $oldPlatform = $env:QT_QPA_PLATFORM
@@ -57,6 +224,18 @@ $oldPlugins = $env:QT_PLUGIN_PATH
 $oldQpa = $env:QT_QPA_PLATFORM_PLUGIN_PATH
 Push-Location "$PSScriptRoot/.."
 try {
+    if ($BuildQt) {
+        $env:QMAKE = $null
+        $prefix = 'C:\Qt\rp-static-msvc2022_64'
+        $mutex = [Threading.Mutex]::new($false, 'Global\RustyPlumber.StaticQt.6.12.1')
+        try {
+            try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
+            if (!$locked) { throw 'Another -BuildQt run is using the dedicated Qt directories.' }
+            try { Build-StaticQt 'C:\Qt\rp-static-6.12.1' 'C:\Qt\rp-static-build' $prefix }
+            finally { $mutex.ReleaseMutex() }
+        } finally { $mutex.Dispose() }
+        $Qmake = "$prefix\bin\qmake.exe"
+    }
     $env:QMAKE = (Get-Command $Qmake -CommandType Application).Source
     $env:PATH = "$(Split-Path $env:QMAKE);$oldPath"
     $target = 'x86_64-pc-windows-msvc'

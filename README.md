@@ -66,25 +66,33 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release -SingleExe
 
 ### Windows 정적 Qt 링크 시험 (배포용 아님)
 
-기본 빌드나 SingleExe를 바꾸지 않고 실제 앱과 CXX-Qt 0.10의 링크를 시험한다. 기존 동적 Qt 설치 경로를 덮어쓰지 않는다. VS 2022 x64 개발자 명령 프롬프트에서 [Qt 6.12.1 qtbase 소스](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/)와 [Qt Windows 빌드 도구](https://doc.qt.io/qt-6/windows-building.html)(CMake, Ninja, Python 3)를 준비한다. 예시는 빈 빌드 폴더와 별도 설치 경로를 쓴다. 첫 비교는 Rust MSVC 기본값과 같은 동적 CRT(/MD)를 유지한다. 정적 CRT 옵션은 넣지 않는다.
+기본 빌드와 SingleExe를 변경하지 않고 실제 앱과 CXX-Qt 0.10의 링크를 시험한다. **x64 Native Tools Command Prompt for VS 2022**에서 프로젝트 루트를 열고 위의 Rust MSVC·PowerShell 7 및 [Qt Windows 빌드 도구](https://doc.qt.io/qt-6/windows-building.html)(스크립트 기준 CMake 3.22 이상, Ninja 1.10 이상, Python 3)를 준비한다. Qt는 정적으로 링크하되 MSVC 런타임은 Rust 기본값인 동적 CRT(/MD)를 유지한다.
+
+[Qt 6.12.1 qtbase 소스 ZIP](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.zip)은 먼저 압축을 풀어 둔다. 기존 Qt 설치 관리자의 동적 키트와 다음 세 폴더를 구분한다.
+
+| 경로 | 용도 |
+|---|---|
+| C:\Qt\rp-static-6.12.1 | 소스 루트. 바로 아래에 configure.bat, .cmake.conf, src\corelib가 있어야 한다. |
+| C:\Qt\rp-static-build | CMake 설정과 Ninja 중간 산출물 전용 |
+| C:\Qt\rp-static-msvc2022_64 | 설치된 정적 Qt 전용. 소스 폴더가 아니다. |
+
+최초 실행 시 아래 명령으로 소스와 도구를 확인하고 Qt 구성·빌드·설치 후 앱 링크와 자체 검사까지 진행한다. 기존 환경 변수 `QMAKE`가 동적 Qt를 가리켜도 이 모드는 위의 전용 설치본을 쓴다. 빌드·설치 폴더는 스크립트가 만들도록 두고 소스 폴더에 직접 빌드하지 않는다.
 
 ```bat
-mkdir C:\build\rp-qt
-cd /d C:\build\rp-qt
-C:\src\qtbase-everywhere-src-6.12.1\configure.bat -prefix C:\Qt\rp-static-6.12.1 -opensource -confirm-license -static -release -platform win32-msvc -nomake tests -nomake examples -no-feature-sql -no-feature-printsupport -no-feature-dbus
-cmake --build . --parallel
-cmake --install .
+pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -BuildQt
 ```
 
-위 구성은 검증 후보이며 Qt 오픈소스 조건에 동의한 경우에만 사용한다. 설치 후 프로젝트 루트로 돌아와 실행한다.
+- Qt 오픈소스 사용 조건을 읽고 동의한 경우에만 진행한다. 무인 구성 시 이미 약관에 동의했다면 `-AcceptQtLicense`를 추가해 Qt에 `-confirm-license`를 전달할 수 있다.
+- 같은 명령을 다시 실행하면 완료된 설치본은 재사용하고, 구성이 끝난 빌드는 중단 지점부터 다시 시도한다. 출처가 다른 폴더, 링크, 호환되지 않는 CMake 캐시는 거부한다. 충돌 시 해당 전용 폴더의 내용을 먼저 확인하고 필요하면 별도 위치에 보관한다. 소스와 기존 동적 키트는 건드리지 않는다.
+- 직접 설치한 정적 키트가 있으면 `-BuildQt` 대신 다음 명령으로 앱만 시험한다. `-Qmake`와 `-BuildQt`를 함께 지정하지 않는다.
 
 ```bat
-pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -Qmake C:\Qt\rp-static-6.12.1\bin\qmake.exe
+pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -Qmake C:\Qt\rp-static-msvc2022_64\bin\qmake.exe
 ```
 
 - qmake의 MSVC 릴리스 링크 목록으로 Windows·offscreen 플랫폼 플러그인과 시스템 라이브러리를 연결한다. `target/static-qt/` 아래에서 별도 빌드하며 windeployqt·ZIP·압축 해제 런처를 사용하지 않는다. 링크 입력, dumpbin 직접 의존 DLL, 검사한 EXE 경로와 바이트 수를 확인한다.
 - Qt DLL 직접 의존이 없고 `--verify-install` 및 offscreen `--self-test`가 성공해야 통과한다. MSVC 런타임·시스템 DLL은 별도다. 깨끗한 Windows에서의 실제 창·입력·GPU, 실행 전후 AppData 변화, 업데이트 및 [대응 소스·고지](THIRD_PARTY.md#qt)는 별도 검증한다. 시험 EXE를 기존 앱에 덮어쓰거나 배포하지 않는다.
-- PowerShell 7에서 `pwsh -NoProfile -File scripts/Test-StaticQt.ps1 -CheckParser`로 링크 목록과 DLL 판정만 합성 시험할 수 있다. Windows 빌드를 대신하지 않는다.
+- PowerShell 7에서 `pwsh -NoProfile -File scripts/Test-StaticQt.ps1 -CheckParser`로 링크 목록, DLL 판정, 소스 버전과 빌드 폴더 보호 조건을 합성 시험한다. Windows 빌드를 대신하지 않는다.
 
 ### GitHub Actions에서 빌드 및 정식 릴리스 게시
 
