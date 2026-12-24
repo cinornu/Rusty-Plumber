@@ -355,6 +355,12 @@ inline bool gpuRequested(const QJsonObject &cfg) {
     return cfg["gpu"].toBool() && !qApp->property("forceCpu").toBool();
 }
 
+inline void selectMonoFont(QComboBox &box, const QString &requested, const QString &systemMono) {
+    if (box.findText(systemMono) < 0)
+        box.addItem(systemMono);
+    box.setCurrentText(box.findText(requested) >= 0 ? requested : systemMono);
+}
+
 inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, const QString &actual,
                       const QString &device = {}, std::function<bool(QWidget *)> prepareOutput = {},
                       UpdateHub *updater = nullptr) {
@@ -576,9 +582,8 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     auto family = cfg["font"].toString();
     if (first && family.isEmpty())
         family = Theme::initialMonoFamily();
-    if (font.findText(family) < 0)
-        family = Theme::systemMonoFamily();
-    font.setCurrentText(family);
+    selectMonoFont(font, family, Theme::systemMonoFamily());
+    const auto defaultFamily = font.currentText();
     appearance->addRow(UiText::tr("Monospace font"), &font);
     QComboBox fallback;
     fallback.setObjectName("fallbackFont");
@@ -962,8 +967,8 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["right"] = right.currentIndex();
             next["copy"] = c.toString(QKeySequence::PortableText);
             next["paste"] = v.toString(QKeySequence::PortableText);
-        } else if (first && next["font"].toString().isEmpty()) {
-            next["font"] = Theme::initialMonoFamily();
+        } else if (first) {
+            next["font"] = defaultFamily;
         }
         if (next["log_enabled"].toBool(false) && !cfg["log_enabled"].toBool(false)) {
             if (QMessageBox::question(

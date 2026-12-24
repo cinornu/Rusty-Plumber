@@ -9,6 +9,18 @@ inline bool uiCheckFailed(int line) {
     std::fprintf(stderr, "UI check failed at %d\n", line);
     return false;
 }
+inline bool checkFirstFont(const QJsonObject &saved, const QString &expected, int line) {
+    const bool complete = saved["complete"].toBool();
+    const auto actual = saved["font"].toString();
+    if (complete && actual == expected)
+        return true;
+    auto label = [](QString name) {
+        return name.left(80).replace(QRegularExpression("[^\\p{L}\\p{N} ._-]"), "_").toUtf8();
+    };
+    std::fprintf(stderr, "First font: complete=%d expected=[%s] actual=[%s]\n",
+                 int(complete), label(expected).constData(), label(actual).constData());
+    return uiCheckFailed(line);
+}
 inline void settleActivation(QWidget &window) {
     if (!QGuiApplication::platformName().startsWith("wayland") || window.isActiveWindow())
         return;
@@ -848,6 +860,17 @@ inline bool Window::check() {
     // Verify first-run setup persists initialMonoFamily on both defaults and explicit OK,
     // and missing saved font afterwards falls back to OS monospace (never re-auto-select D2Coding).
     {
+        QComboBox filtered;
+        filtered.addItem("Other Mono");
+        selectMonoFont(filtered, "System Mono", "System Mono");
+        if (filtered.currentText() != "System Mono")
+            return uiCheckFailed(__LINE__);
+        selectMonoFont(filtered, "Other Mono", "System Mono");
+        if (filtered.currentText() != "Other Mono" || filtered.count() != 2)
+            return uiCheckFailed(__LINE__);
+        selectMonoFont(filtered, "Missing Mono", "System Mono");
+        if (filtered.currentText() != "System Mono")
+            return uiCheckFailed(__LINE__);
         QTemporaryDir firstDefaultsDir, firstOkDir;
         if (!firstDefaultsDir.isValid() || !firstOkDir.isValid())
             return uiCheckFailed(__LINE__);
@@ -858,9 +881,8 @@ inline bool Window::check() {
             return uiCheckFailed(__LINE__);
         auto reloadedDef =
             QJsonDocument::fromJson(qs(load_settings(rs(firstDefaultsDir.path()))).toUtf8()).object();
-        if (!reloadedDef["complete"].toBool() ||
-            reloadedDef["font"].toString() != Theme::initialMonoFamily())
-            return uiCheckFailed(__LINE__);
+        if (!checkFirstFont(reloadedDef, Theme::initialMonoFamily(), __LINE__))
+            return false;
 
         auto okCfg =
             QJsonDocument::fromJson(qs(load_settings(rs(firstOkDir.path()))).toUtf8()).object();
@@ -869,10 +891,24 @@ inline bool Window::check() {
             return uiCheckFailed(__LINE__);
         auto reloadedOk =
             QJsonDocument::fromJson(qs(load_settings(rs(firstOkDir.path()))).toUtf8()).object();
-        if (!reloadedOk["complete"].toBool() ||
-            reloadedOk["font"].toString() != Theme::initialMonoFamily())
-            return uiCheckFailed(__LINE__);
+        if (!checkFirstFont(reloadedOk, Theme::initialMonoFamily(), __LINE__))
+            return false;
 
+        for (int result : {2, 1}) {
+            QTemporaryDir missingDir;
+            if (!missingDir.isValid())
+                return uiCheckFailed(__LINE__);
+            auto missing = reloadedOk;
+            missing["complete"] = false;
+            missing["font"] = "Missing Font Sample XYZ";
+            dialogs.inspect = [result](QDialog *d) { d->done(result); };
+            if (!configure(this, missingDir.path(), missing, {}))
+                return uiCheckFailed(__LINE__);
+            const auto saved =
+                QJsonDocument::fromJson(qs(load_settings(rs(missingDir.path()))).toUtf8()).object();
+            if (!checkFirstFont(saved, Theme::systemMonoFamily(), __LINE__))
+                return false;
+        }
         auto missingFontCfg = reloadedOk;
         missingFontCfg["font"] = "Missing Font Sample XYZ";
         missingFontCfg["fallback_font"] = "";

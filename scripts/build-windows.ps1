@@ -109,6 +109,10 @@ function Invoke-PackagedSelfTest([string] $ExePath, [string] $WorkDir) {
             $hit = Select-String -LiteralPath $stderr -Pattern '^UI check failed at [0-9]+$' `
                 -CaseSensitive -ErrorAction SilentlyContinue | Select-Object -First 1
             $detail = if ($hit) { $hit.Line } else { 'no UI check location reported' }
+            $font = Select-String -LiteralPath $stderr -CaseSensitive -ErrorAction SilentlyContinue `
+                -Pattern '^First font: complete=[01] expected=\[[\p{L}\p{N} ._-]{0,80}\] actual=\[[\p{L}\p{N} ._-]{0,80}\]$' |
+                Select-Object -First 1
+            if ($hit -and $font) { $detail += "; $($font.Line)" }
             throw "Packaged Qt self-test failed ($($check.ExitCode)): $detail"
         }
     } finally {
