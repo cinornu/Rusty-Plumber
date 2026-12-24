@@ -12,7 +12,9 @@ SSH 개인 키 해석과 인증은 [russh 0.66.1](https://github.com/warp-tech/r
 
 ## Qt
 
-개발판은 Qt 6의 Core, Gui, Widgets, OpenGL, OpenGLWidgets를 동적으로 연결한다. [Qt 라이선스 안내](https://doc.qt.io/qt-6/licensing.html), [Qt 소스](https://download.qt.io/archive/qt/)와 [LGPL 3.0 원문](assets/licenses/LGPL-3.0-only.txt)을 참고한다. 실제 배포할 Qt 라이브러리와 플러그인에 맞춰 고지와 소스 제공 범위를 검토한다.
+기본 개발판은 Qt 6의 Core, Gui, Widgets, OpenGL, OpenGLWidgets를 동적으로 연결한다. [Qt 라이선스 안내](https://doc.qt.io/qt-6/licensing.html), [Qt 소스](https://download.qt.io/archive/qt/)와 [LGPL 3.0 원문](assets/licenses/LGPL-3.0-only.txt)을 참고한다.
+
+Windows 정적 링크 시험판은 같은 모듈과 Windows·offscreen 플랫폼 플러그인을 [GPLv3](LICENSE)로 연결한다([Qt 정적 링크 고지](assets/licenses/Qt-static.txt)). 내부 검증용이며 배포하지 않는다. 배포 전 실제 포함된 Qt 제3자 구성 요소와 라이선스 원문을 대조하고, 사용한 Qt 소스·수정분·빌드 스크립트를 포함한 전체 대응 소스 제공을 준비해야 한다. 상류 소스 링크나 앱의 Cargo 소스 묶음만으로 대신하지 않는다.
 
 ## 터미널 고정폭 글꼴
 

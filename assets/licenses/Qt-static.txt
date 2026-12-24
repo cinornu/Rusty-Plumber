@@ -1,0 +1,9 @@
+Qt 6.12.1 (qtbase) — static Windows test build
+Copyright The Qt Company Ltd. and contributors.
+
+Qt Core, Gui, Widgets, OpenGL, OpenGLWidgets and the Windows and
+offscreen platform plugins are statically linked under the GNU
+General Public License version 3 (GPLv3). The license follows.
+
+Upstream sources: https://download.qt.io/archive/qt/6.12/6.12.1/submodules/
+Third-party components included in Qt retain their respective licenses.

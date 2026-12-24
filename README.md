@@ -64,6 +64,28 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release -SingleExe
 - `pwsh -NoProfile -File scripts\test-windows-launcher.ps1`로 합성 패키지의 캐시 복구, 경로 이탈 차단, 이전 캐시 정리와 최신·잠금·변경·링크 폴더 보존을 검사한다. Windows 실기에서는 Qt가 없는 일반 사용자 계정에서 새 EXE를 두 번 실행하고 `--cpu`, 한글 경로, 동시 실행, 설정 유지와 손상 복구를 확인한다. [저장 위치와 정리 방법](USAGE.md#직접-빌드한-앱-실행)을 참고한다.
 - [Clear-WindowsCache.ps1](scripts/Clear-WindowsCache.ps1)은 재빌드 없이 기존 SingleExe 캐시를 검사한다. Windows 빌드와 같은 순서·줄바꿈(CRLF)으로 파일별 SHA-256 목록을 재구성한다. 폴더명과 목록 해시가 다르면 정리하지 않는다. 자동 실행하지 않으며 기본값은 미리보기다.
 
+### Windows 정적 Qt 링크 시험 (배포용 아님)
+
+기본 빌드나 SingleExe를 바꾸지 않고 실제 앱과 CXX-Qt 0.10의 링크를 시험한다. 기존 동적 Qt 설치 경로를 덮어쓰지 않는다. VS 2022 x64 개발자 명령 프롬프트에서 [Qt 6.12.1 qtbase 소스](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/)와 [Qt Windows 빌드 도구](https://doc.qt.io/qt-6/windows-building.html)(CMake, Ninja, Python 3)를 준비한다. 예시는 빈 빌드 폴더와 별도 설치 경로를 쓴다. 첫 비교는 Rust MSVC 기본값과 같은 동적 CRT(/MD)를 유지한다. 정적 CRT 옵션은 넣지 않는다.
+
+```bat
+mkdir C:\build\rp-qt
+cd /d C:\build\rp-qt
+C:\src\qtbase-everywhere-src-6.12.1\configure.bat -prefix C:\Qt\rp-static-6.12.1 -opensource -confirm-license -static -release -platform win32-msvc -nomake tests -nomake examples -no-feature-sql -no-feature-printsupport -no-feature-dbus
+cmake --build . --parallel
+cmake --install .
+```
+
+위 구성은 검증 후보이며 Qt 오픈소스 조건에 동의한 경우에만 사용한다. 설치 후 프로젝트 루트로 돌아와 실행한다.
+
+```bat
+pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -Qmake C:\Qt\rp-static-6.12.1\bin\qmake.exe
+```
+
+- qmake의 MSVC 릴리스 링크 목록으로 Windows·offscreen 플랫폼 플러그인과 시스템 라이브러리를 연결한다. `target/static-qt/` 아래에서 별도 빌드하며 windeployqt·ZIP·압축 해제 런처를 사용하지 않는다. 링크 입력, dumpbin 직접 의존 DLL, 검사한 EXE 경로와 바이트 수를 확인한다.
+- Qt DLL 직접 의존이 없고 `--verify-install` 및 offscreen `--self-test`가 성공해야 통과한다. MSVC 런타임·시스템 DLL은 별도다. 깨끗한 Windows에서의 실제 창·입력·GPU, 실행 전후 AppData 변화, 업데이트 및 [대응 소스·고지](THIRD_PARTY.md#qt)는 별도 검증한다. 시험 EXE를 기존 앱에 덮어쓰거나 배포하지 않는다.
+- PowerShell 7에서 `pwsh -NoProfile -File scripts/Test-StaticQt.ps1 -CheckParser`로 링크 목록과 DLL 판정만 합성 시험할 수 있다. Windows 빌드를 대신하지 않는다.
+
 ### GitHub Actions에서 빌드 및 정식 릴리스 게시
 
 - **수동 검증 빌드 ([.github/workflows/windows.yml](.github/workflows/windows.yml))**: **Actions → Windows x64 → Run workflow**에서 `test` 또는 `release`와 단일 EXE 여부를 선택해 실행한다. Windows 2022와 [Qt 설치 액션](https://github.com/jurplel/install-qt-action)(Qt 6.12.1)을 사용하며 `test` 모드에서는 `RP_REQUIRE_MANIFEST_INTEROP=1`로 매니페스트 상호운용 검사를 강제한다. 실행 요약(Step Summary)에 ZIP/EXE 용량·SHA-256·상위 10개 DLL 크기가 기록되며 **Artifacts**에서 결과물을 내려받을 수 있다.

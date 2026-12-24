@@ -9,6 +9,12 @@
 #include <mutex>
 #include <cstdio>
 
+#if defined(Q_OS_WIN) && defined(QT_STATIC)
+#include <QtPlugin>
+Q_IMPORT_PLUGIN(QWindowsIntegrationPlugin)
+Q_IMPORT_PLUGIN(QOffscreenIntegrationPlugin)
+#endif
+
 namespace {
 std::mutex wakeLock;
 QSet<QObject *> windows, queued;
@@ -1282,7 +1288,11 @@ class Window final : public QMainWindow {
             addText("Qt 6", "Qt Core, Gui, Widgets, OpenGL, OpenGLWidgets\n"
                             "The Qt Company Ltd. and contributors\n"
                             "https://doc.qt.io/qt-6/licensing.html\n\n" +
+#ifdef QT_STATIC
+                                read("Qt-static.txt") + "\n\n" + read("GPL-3.0-only.txt"));
+#else
                                 read("LGPL-3.0-only.txt"));
+#endif
             addText("Pretendard 1.3.9 · OFL 1.1", read("Pretendard-OFL.txt"));
             auto find = new QLineEdit;
             find->setPlaceholderText(UiText::tr("Find in this tab · Enter for next match"));

@@ -6,6 +6,7 @@
     <file>licenses/Pretendard-OFL.txt</file>
     <file alias="licenses/GPL-3.0-only.txt">../LICENSE</file>
     <file>licenses/LGPL-3.0-only.txt</file>
+    <file>licenses/Qt-static.txt</file>
     <file>licenses/rust-notices.txt</file>
     <file alias="i18n/ko.qm">../i18n/ko.qm</file>
   </qresource>
