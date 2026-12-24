@@ -14,8 +14,9 @@ Windows x64에서는 테스트 또는 릴리스 ZIP 전체를 하나의 폴더�
   - 다른 위치에 저장하려면 `--data-dir <경로>` 옵션으로 실행한다.
 - Windows에서 `Program Files` 같은 읽기 전용 폴더에 두면 쓰기가 실패하며, `%APPDATA%` 등으로 자동 우회하지 않는다. 쓰기 가능한 일반 폴더로 옮겨 실행한다.
 - 다른 PC로 옮길 때 실행 파일과 함께 `userdata/` 폴더를 복사하면 마스터 비밀번호로 계정을 복호화해 그대로 사용할 수 있다.
-- **Windows 단일 EXE** 실행 시에도 `%LOCALAPPDATA%\RustyPlumber\packages\` 아래에 패키지별로 실행 파일과 DLL을 푼 뒤, 설정과 데이터는 **단일 EXE 파일 옆 `userdata/`**를 사용한다.
-- 손상된 캐시는 별도 폴더로 옮기고 새 사본을 만든다. 공간 부족이나 파일 잠금 문제가 생기면 모든 창을 닫은 뒤 위의 `packages` 폴더만 정리하고 다시 실행한다. `userdata/` 폴더는 유지한다.
+- **AppData에 실행 사본을 만들지 않으려면** ZIP을 직접 풀고 그 안의 EXE를 실행한다. 단일 EXE는 원본 외에 압축을 푼 실행 공간이 필요하다. 두 방식 모두 기본 설정과 데이터는 실행 파일 옆 `userdata/`에 있으므로, 전환할 때는 기존 데이터 위치를 먼저 확인한다.
+- **이전 단일 EXE 캐시 정리**: 앱과 MCP를 모두 종료하고, Windows에서 소스 폴더를 열어 PowerShell 7로 `pwsh -NoProfile -File .\scripts\Clear-WindowsCache.ps1`을 실행한다. 기본은 미리보기다. 목록과 용량을 확인한 뒤 같은 명령 끝에 `-Apply`를 붙이면 정리 후보를 영구 삭제한다. 정리 중 앱을 실행하지 않는다.
+- 검증된 캐시 중 **폴더 생성 시각이 가장 최근인 것**은 보존한다(동률 포함). 버전 번호나 마지막 실행 순서와 다를 수 있다. 잠금 중이거나 원본과 다른 폴더, 링크, `userdata`, `.tmp`·`.invalid` 폴더는 정리하지 않는다. 이전 EXE를 다시 실행하면 필요한 캐시는 다시 생긴다. 손상된 캐시는 런처가 별도로 옮긴 뒤 새 사본을 만든다.
 - 화면 문제로 GPU 없이 시작하려면 명령 프롬프트에서 `rusty-plumber-windows-x64-release.exe --cpu`를 실행한다. 테스트판은 파일 이름의 `release`를 `test`로 바꾼다.
 
 Linux에서 테스트용 앱은 `./target/debug/rusty-plumber`, 최적화된 릴리스 앱은 `./target/release/rusty-plumber`로 실행한다. 실행 파일이 없으면 프로젝트 루트에서 각각 `sh scripts/build.sh test` 또는 `sh scripts/build.sh release`를 실행한다. [빌드 환경과 검사 방법](README.md)을 참고한다.

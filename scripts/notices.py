@@ -94,7 +94,7 @@ if options.archive:
 
             for name in ("Cargo.lock", "Cargo.toml", "build.rs", "LICENSE", "README.md", "USAGE.md",
                          "THIRD_PARTY.md", "AI_API.md", "assets/ICON.md", "scripts/build-windows.ps1",
-                         "scripts/Invoke-WindowsBuild.ps1",
+                         "scripts/Invoke-WindowsBuild.ps1", "scripts/Clear-WindowsCache.ps1",
                          "scripts/windows-launcher.cs", "scripts/test-windows-launcher.ps1",
                          ".github/workflows/windows.yml", ".github/workflows/release.yml",
                          "assets/Pretendard/PretendardVariable.ttf"):

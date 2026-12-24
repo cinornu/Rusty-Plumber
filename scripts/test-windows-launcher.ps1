@@ -1,6 +1,7 @@
 ﻿#requires -Version 7.0
 $ErrorActionPreference = 'Stop'
 Add-Type -Path "$PSScriptRoot/windows-launcher.cs"
+. "$PSScriptRoot/Clear-WindowsCache.ps1"
 $root = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 $cache = Join-Path $root '캐시 cache'
 $zip = Join-Path $root 'package.zip'
@@ -11,6 +12,17 @@ function Prepare-Package {
     $payload = [IO.File]::OpenRead($zip)
     try { [WindowsLauncher]::Prepare($cache, $hashes, $payload) }
     finally { $hashes.Dispose(); $payload.Dispose() }
+}
+
+function New-CacheFixture([string] $version) {
+    Set-Content -LiteralPath "$source/rusty-plumber.exe" -Value $version
+    $lines = Get-ChildItem -LiteralPath $source -File -Recurse | Sort-Object FullName | ForEach-Object {
+        $name = [IO.Path]::GetRelativePath($source, $_.FullName).Replace('\','/')
+        "$((Get-FileHash -LiteralPath $_.FullName).Hash) $name"
+    }
+    [IO.File]::WriteAllText($manifest, ($lines -join "`r`n") + "`r`n")
+    Compress-Archive -Path "$source/*" -DestinationPath $zip -Force
+    Prepare-Package
 }
 
 try {
@@ -64,6 +76,47 @@ try {
     }
     if (!$badOption) { throw 'Unknown option was accepted.' }
     Write-Host 'PASS extraction, reuse, damaged/extra/missing DLL, path traversal, CLI options and recovery'
+
+    $cache = Join-Path $root 'cleanup'
+    $old = New-CacheFixture 'old'
+    $modified = New-CacheFixture 'modified'
+    Set-Content -LiteralPath "$modified/extra.txt" -Value 'keep'
+    $custom = New-CacheFixture 'custom'
+    [void][IO.Directory]::CreateDirectory("$custom/userdata")
+    $linked = New-CacheFixture 'linked'
+    $kind = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+    New-Item -ItemType $kind -Path "$linked/redirect" -Target $source | Out-Null
+    Start-Sleep -Milliseconds 100
+    $latest = New-CacheFixture 'latest'
+    $preview = @(Clear-PackageCache $cache)
+    if ($preview.Count -ne 2 -or $preview[0].Package -ne (Split-Path $latest -Leaf) -or
+        $preview[1].Package -ne (Split-Path $old -Leaf) -or !(Test-Path -LiteralPath $old)) {
+        throw 'Cache preview or retention failed.'
+    }
+    $null = Clear-PackageCache $cache -Apply -WhatIf
+    if (!(Test-Path -LiteralPath $old)) { throw 'WhatIf removed a cache.' }
+    $busy = [IO.File]::Open("$old.lock", 'Open', 'ReadWrite', 'None')
+    try { $null = Clear-PackageCache $cache -Apply -WarningAction SilentlyContinue }
+    finally { $busy.Dispose() }
+    if (!(Test-Path -LiteralPath $old)) { throw 'Busy cache removed.' }
+    $plugin = [IO.FileInfo]::new("$old/platforms/qwindows.dll")
+    $busy = $plugin.Open('Open', 'Read', 'None')
+    try { $null = Clear-PackageCache $cache -Apply -WarningAction SilentlyContinue }
+    finally { $busy.Dispose() }
+    if (!(Test-Path -LiteralPath "$old/rusty-plumber.exe")) { throw 'Locked DLL caused a partial cleanup.' }
+    $plugin.IsReadOnly = $true
+    try { $null = Clear-PackageCache $cache -Apply }
+    finally { $plugin.IsReadOnly = $false }
+    if (!(Test-Path -LiteralPath "$old/rusty-plumber.exe")) { throw 'Read-only DLL caused a partial cleanup.' }
+    $null = Clear-PackageCache $cache -Apply
+    if ((Test-Path -LiteralPath $old) -or @(Clear-PackageCache $cache -Apply).Count -ne 1) {
+        throw 'Stale cache cleanup or repeat failed.'
+    }
+    foreach ($keep in "$latest/rusty-plumber.exe","$modified/extra.txt","$custom/userdata",
+                       "$linked/redirect","$source/rusty-plumber.exe") {
+        if (!(Test-Path -LiteralPath $keep)) { throw 'Protected file or folder removed.' }
+    }
+    Write-Host 'PASS cache preview, WhatIf, locked, modified, userdata, link, cleanup and repeat'
 } finally {
     if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
 }

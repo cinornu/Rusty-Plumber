@@ -61,7 +61,8 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release -SingleExe
 - 결과는 `target/rusty-plumber-windows-x64-test.exe` 또는 `target/rusty-plumber-windows-x64-release.exe`다. ZIP과 EXE를 각각 독립적으로 전달할 수 있다.
 - EXE 빌드에는 [.NET Framework 4.8 이상](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server)과 `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\csc.exe`가 필요하다. [실행기](scripts/windows-launcher.cs)에 패키지 ZIP과 파일별 SHA-256 목록을 리소스로 포함한다. 실행할 PC에는 .NET Framework와 기존 MSVC x64 런타임이 필요하다.
 - 빌드 시 사용자 캐시와 분리된 임시 폴더에서 EXE를 두 번 실행해 첫 압축 해제(`extract`)와 다음 실행의 캐시 재사용(`reuse`) 및 `--verify-install`(필수 Qt DLL 로드·버전 일치·`userdata/` 미생성)을 확인한다. 패키지 Qt UI 자체 검사(`--self-test`)는 ZIP 생성 직전 `stage` 사본에서 임시 `qoffscreen.dll`로 별도 통과시킨 뒤 `qoffscreen.dll`을 제거한다. 이전 EXE가 남아 있어도 이번 실행의 성공 여부와 `Created` 경로를 확인한다.
-- `pwsh -NoProfile -File scripts\test-windows-launcher.ps1`로 합성 패키지의 캐시 복구와 경로 이탈 차단을 별도 확인한다. Windows 실기에서는 Qt가 없는 일반 사용자 계정에서 새 EXE를 두 번 실행하고 `--cpu`, 한글 경로, 동시 실행, 설정 유지와 손상 복구를 확인한다. [저장 위치와 정리 방법](USAGE.md#직접-빌드한-앱-실행)을 참고한다.
+- `pwsh -NoProfile -File scripts\test-windows-launcher.ps1`로 합성 패키지의 캐시 복구, 경로 이탈 차단, 이전 캐시 정리와 최신·잠금·변경·링크 폴더 보존을 검사한다. Windows 실기에서는 Qt가 없는 일반 사용자 계정에서 새 EXE를 두 번 실행하고 `--cpu`, 한글 경로, 동시 실행, 설정 유지와 손상 복구를 확인한다. [저장 위치와 정리 방법](USAGE.md#직접-빌드한-앱-실행)을 참고한다.
+- [Clear-WindowsCache.ps1](scripts/Clear-WindowsCache.ps1)은 재빌드 없이 기존 SingleExe 캐시를 검사한다. Windows 빌드와 같은 순서·줄바꿈(CRLF)으로 파일별 SHA-256 목록을 재구성한다. 폴더명과 목록 해시가 다르면 정리하지 않는다. 자동 실행하지 않으며 기본값은 미리보기다.
 
 ### GitHub Actions에서 빌드 및 정식 릴리스 게시
 
