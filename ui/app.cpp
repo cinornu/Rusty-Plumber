@@ -259,7 +259,7 @@ class Window final : public QMainWindow {
         pages.removeAt(index);
         p->core->set_active(false);
         p->term->prepareMove();
-        p->term->inputTarget = false;
+        p->term->setInputTarget(false);
         p->term->scheduleFrame = {};
         p->term->activated = {};
         p->command = {};
@@ -603,11 +603,8 @@ class Window final : public QMainWindow {
         desk.changed();
         auto p = current();
         QScopedValueRollback<bool> guardFocus(switching, true);
-        for (auto other : pages) {
-            other->term->inputTarget = other == p;
-            if (other != p && other->term->previewDialog)
-                other->term->previewDialog->reject();
-        }
+        for (auto other : pages)
+            other->term->setInputTarget(other == p);
         QWidget *view = p ? static_cast<QWidget *>(p) : ui.pages->widget(0);
         if (onLockedGroup())
             view = lockedView;

@@ -80,6 +80,54 @@ inline bool Terminal::checkClipboard() {
         !accepts(Qt::Key_Insert, Qt::ShiftModifier, ClipboardAction::Paste) ||
         !accepts(Qt::Key_Insert, Qt::ShiftModifier | Qt::KeypadModifier, ClipboardAction::Paste))
         return false;
+    if (QGuiApplication::platformName().startsWith("wayland")) {
+        setInputTarget(true);
+        show();
+        setFocus();
+        settleActivation(*this);
+        enum class Resume { Original, Switch, Reconnect, Move };
+        int deferred = 0;
+        for (auto scenario : {Resume::Original, Resume::Switch, Resume::Reconnect, Resume::Move}) {
+            if (!inputFocused())
+                return false;
+            QDialog modal(this);
+            QPushButton ok("OK", &modal);
+            connect(&ok, &QPushButton::clicked, &modal, &QDialog::accept);
+            QTimer::singleShot(0, &modal, [&] {
+                settleActivation(modal);
+                ok.click();
+            });
+            if (modal.exec() != QDialog::Accepted)
+                return false;
+            if (inputFocused())
+                continue; // The compositor already restored focus synchronously.
+            ++deferred;
+            int calls = 0;
+            awaitPasteFocus([&] { ++calls; });
+            if (!pasteReturn)
+                return false;
+            if (scenario == Resume::Switch) {
+                setInputTarget(false);
+                setInputTarget(true);
+            } else if (scenario == Resume::Reconnect) {
+                auto changed = core.state();
+                ++changed.id.attempt;
+                transition(changed);
+                transition(core.state());
+            } else if (scenario == Resume::Move) {
+                prepareMove();
+                finishMove();
+            }
+            settleActivation(*this);
+            if (pasteReturn || !inputFocused() || calls != (scenario == Resume::Original ? 1 : 0)) {
+                cancelPasteReturn();
+                return false;
+            }
+        }
+        std::fprintf(stderr, "Wayland paste focus: %d deferred, %d synchronous\n", deferred, 4 - deferred);
+        setInputTarget(false);
+        hide();
+    }
     if (QGuiApplication::platformName() != "offscreen")
         return true;
     auto output = [&](const QString &text, int bytes) {
@@ -1085,7 +1133,7 @@ inline bool Window::check() {
         return uiCheckFailed(__LINE__);
     if (QGuiApplication::platformName() == "offscreen") {
         bool confirmed = false;
-        keyTest.inputTarget = true;
+        keyTest.setInputTarget(true);
         keyTest.phase = Phase::Online;
         keyTest.show();
         keyTest.activateWindow();

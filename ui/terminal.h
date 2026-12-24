@@ -62,6 +62,7 @@ class Surface final : public QOpenGLWidget {
 class Terminal final : public QWidget {
     Core &core;
     bool pending = false;
+    QTimer *pasteReturn = nullptr;
     bool inputFocused() const { return inputTarget && hasFocus() && isActiveWindow(); }
     Frame frame{};
     std::vector<Row> lines;
@@ -515,8 +516,47 @@ class Terminal final : public QWidget {
         if (!text.isEmpty() && !setClipboardText(this, text))
             notice(UiText::tr("Clipboard is busy in another application. Try again."));
     }
+    void cancelPasteReturn() {
+        if (auto wait = std::exchange(pasteReturn, nullptr)) {
+            disconnect(qApp, nullptr, wait, nullptr);
+            wait->stop();
+            wait->deleteLater();
+        }
+    }
+    void awaitPasteFocus(std::function<void()> submit) {
+        // Wayland can close the modal before the compositor restores keyboard focus.
+        // Only the first focus transfer can complete this paste; timeout only cancels.
+        if (pasteReturn || !inputTarget || !isVisible() || !isEnabled() ||
+            qApp->applicationState() != Qt::ApplicationActive || qApp->focusWindow() ||
+            qApp->focusWidget() || qApp->activePopupWidget() || qApp->activeModalWidget())
+            return;
+        auto wait = pasteReturn = new QTimer(this);
+        wait->setSingleShot(true);
+        constexpr int expiryMs = 500;
+        const QDeadlineTimer deadline(expiryMs, Qt::PreciseTimer);
+        const QPointer<QWindow> origin(window()->windowHandle());
+        connect(wait, &QTimer::timeout, this, &Terminal::cancelPasteReturn);
+        connect(qApp, &QGuiApplication::applicationStateChanged, wait,
+                [this] { cancelPasteReturn(); });
+        // If the window returns without its terminal, a later click is not a restoration.
+        connect(qApp, &QGuiApplication::focusWindowChanged, wait, [this] { cancelPasteReturn(); });
+        connect(qApp, &QApplication::focusChanged, wait,
+                [this, origin, deadline, submit = std::move(submit)](QWidget *, QWidget *to) {
+                    cancelPasteReturn();
+                    if (to == this && origin && qApp->focusWindow() == origin &&
+                        window()->windowHandle() == origin && inputFocused() && isVisible() &&
+                        isEnabled() && !deadline.hasExpired() && !qApp->activeModalWidget() &&
+                        !qApp->activePopupWidget() && qApp->applicationState() == Qt::ApplicationActive)
+                        submit();
+                });
+        wait->start(expiryMs);
+    }
+    void submitPaste(Token target, const QString &text) {
+        if (sameTarget(id, target) && pasteAllowed(core.state(), target, inputFocused(), true))
+            send(pasted(text, core.modes().paste));
+    }
     void paste() {
-        if (pasting || previewDialog || !inputFocused() || phase != Phase::Online)
+        if (pasting || previewDialog || pasteReturn || !inputFocused() || phase != Phase::Online)
             return;
         QScopedValueRollback<bool> pastingGuard(pasting, true);
         const auto target = id;
@@ -598,9 +638,12 @@ class Terminal final : public QWidget {
             previewDialog = nullptr;
             if (!ok || !sameTarget(id, target))
                 return;
+            if (!inputFocused() && QGuiApplication::platformName().startsWith("wayland")) {
+                awaitPasteFocus([this, target, text] { submitPaste(target, text); });
+                return;
+            }
         }
-        if (pasteAllowed(core.state(), target, inputFocused(), true))
-            send(pasted(text, core.modes().paste));
+        submitPaste(target, text);
     }
     void menu(QPoint point) {
         QMenu m;
@@ -637,6 +680,14 @@ class Terminal final : public QWidget {
   public:
     std::function<void()> scheduleFrame, activated;
     bool inputTarget = false;
+    void setInputTarget(bool active) {
+        inputTarget = active;
+        if (!active) {
+            cancelPasteReturn();
+            if (previewDialog)
+                previewDialog->reject();
+        }
+    }
     QString selectedText() const {
         if (!hasSelection)
             return {};
@@ -729,7 +780,10 @@ class Terminal final : public QWidget {
         setMinimumSize(280, 160);
         setCursor(Qt::IBeamCursor);
     }
-    ~Terminal() override { dropSurface(); }
+    ~Terminal() override {
+        cancelPasteReturn();
+        dropSurface();
+    }
     void dirty(bool local = true) {
         localChange |= local;
         pending = true;
@@ -788,6 +842,7 @@ class Terminal final : public QWidget {
     }
     void transition(const State &s) {
         if (!sameTarget(id, s.id) || s.phase != Phase::Online) {
+            cancelPasteReturn();
             if (previewDialog)
                 previewDialog->reject();
             if (hasFocus())
@@ -808,6 +863,7 @@ class Terminal final : public QWidget {
         dirty();
     }
     void prepareMove() {
+        cancelPasteReturn();
         movingGpu = gl != nullptr;
         if (movingGpu)
             dropSurface(true);
@@ -821,6 +877,10 @@ class Terminal final : public QWidget {
   protected:
     void resizeEvent(QResizeEvent *) override { metricsChanged(); }
     void showEvent(QShowEvent *) override { dirty(); }
+    void hideEvent(QHideEvent *e) override {
+        cancelPasteReturn();
+        QWidget::hideEvent(e);
+    }
     void paintEvent(QPaintEvent *e) override {
         if (!gl) {
             QPainter p(this);
