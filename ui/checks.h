@@ -2595,16 +2595,28 @@ inline bool Window::check() {
                 auto dest = d->findChild<QComboBox *>("aiMcpDestination");
                 auto input = d->findChild<QPlainTextEdit *>("aiMcpInput");
                 auto mergeBtn = d->findChild<QPushButton *>("aiMcpMerge");
-                if (gen && inc && dest && input && mergeBtn) {
-                    const bool hasActiveCode = gen->toPlainText().contains(code) &&
-                                               gen->toPlainText().contains(qs(onStatus.endpoint));
+				if (gen && inc && dest && input && mergeBtn) {
+                    auto parseEnv = [](const QPlainTextEdit *edit) {
+                        return QJsonDocument::fromJson(edit->toPlainText().toUtf8())
+                            .object()["mcpServers"]
+                            .toObject()["rusty-plumber"]
+                            .toObject()["env"]
+                            .toObject();
+                    };
+                    const auto activeEnv = parseEnv(gen);
+                    const bool hasActiveCode =
+                        activeEnv["RP_AI_PAIRING_CODE"].toString() == code &&
+                        activeEnv["RP_AI_ENDPOINT"].toString() == qs(onStatus.endpoint);
                     inc->setChecked(false);
                     const bool hasPlaceholder =
-                        gen->toPlainText().contains(QStringLiteral("<PASTE_PAIRING_CODE>"));
+                        parseEnv(gen)["RP_AI_PAIRING_CODE"].toString() ==
+                        QStringLiteral("<PASTE_PAIRING_CODE>");
                     inc->setChecked(true);
                     dest->setCurrentIndex(1);
-                    const bool hasLocalCode = gen->toPlainText().contains(localCode) &&
-                                              gen->toPlainText().contains(QStringLiteral("\"local\""));
+                    const auto localEnv = parseEnv(gen);
+                    const bool hasLocalCode =
+                        localEnv["RP_AI_PAIRING_CODE"].toString() == localCode &&
+                        localEnv["RP_AI_DESTINATION"].toString() == QStringLiteral("local");
                     input->setPlainText(existingJson);
                     mergeBtn->click();
                     const auto mergedObj =
