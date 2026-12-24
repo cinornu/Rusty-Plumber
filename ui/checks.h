@@ -709,7 +709,12 @@ inline bool Window::check() {
             noticesChecked = wheelKeepsTab(tabs->tabBar()) && tabs->tabText(0) == "GPL-3.0-only" &&
                              text(0).contains("Version 3, 29 June 2007") &&
                              text(1).contains("russh-sftp ") && text(1).contains("LICENSE-BoringSSL") &&
+#ifdef QT_STATIC
+                             text(2).contains("statically linked under the GNU") &&
+                             text(2).contains("Version 3, 29 June 2007") &&
+#else
                              text(2).contains("LESSER GENERAL PUBLIC LICENSE") &&
+#endif
                              !text(2).contains("Concurrent") &&
                              text(3).contains("Kil Hyung-jin") &&
                              text(3).contains("SIL OPEN FONT LICENSE");

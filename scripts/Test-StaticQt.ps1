@@ -9,12 +9,23 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+function Add-ToolPathIfPresent {
+    param([string[]] $Dirs)
+    $current = ($env:PATH -split ';') | Where-Object { $_ }
+    foreach ($dir in $Dirs) {
+        if ($dir -and (Test-Path -LiteralPath $dir -PathType Container) -and ($current -notcontains $dir)) {
+            $env:PATH = "$dir;$env:PATH"
+            $current += $dir
+        }
+    }
+}
+
 function Get-LinkInputs([string] $Makefile) {
     $lines = [regex]::Matches($Makefile, '(?m)^LIBS\s*=\s*([^\r\n]+)')
     if ($lines.Count -ne 1) { throw 'Expected one qmake LIBS line.' }
     $libs = foreach ($token in [regex]::Matches($lines[0].Groups[1].Value, '(?:"[^"]*"|\S[^"\s]*)+')) {
         $arg = $token.Value.Replace('"','')
-        if ($arg -notmatch '^(?:[-/]LIBPATH:.+|.+\.lib)$' -or $arg.Contains('$')) {
+        if ($arg -notmatch '^(?:[-/]LIBPATH:.+|.+\.(?:lib|obj))$' -or $arg.Contains('$')) {
             throw "Unexpected qmake link input: $arg"
         }
         $arg
@@ -168,10 +179,11 @@ function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix) {
 }
 
 if ($CheckParser) {
-    $sample = 'LIBS = /LIBPATH:"C:\Qt SDK\lib" "C:\Qt SDK\qwindows.lib" qoffscreen.lib Qt6Core.lib Qt6Gui.lib Qt6Widgets.lib Qt6OpenGL.lib Qt6OpenGLWidgets.lib user32.lib'
+    $sample = 'LIBS = /LIBPATH:"C:\Qt SDK\lib" "C:\Qt SDK\qwindows.lib" "C:\Qt SDK\lib\objects-Release\qrc_init.cpp.obj" qoffscreen.lib Qt6Core.lib Qt6Gui.lib Qt6Widgets.lib Qt6OpenGL.lib Qt6OpenGLWidgets.lib user32.lib'
     $inputs = @(Get-LinkInputs $sample)
-    if ($inputs.Count -ne 9 -or $inputs[0] -ne '/LIBPATH:C:\Qt SDK\lib' -or
-        $inputs[1] -ne 'C:\Qt SDK\qwindows.lib') { throw 'Link input parsing failed.' }
+    if ($inputs.Count -ne 10 -or $inputs[0] -ne '/LIBPATH:C:\Qt SDK\lib' -or
+        $inputs[1] -ne 'C:\Qt SDK\qwindows.lib' -or
+        $inputs[2] -ne 'C:\Qt SDK\lib\objects-Release\qrc_init.cpp.obj') { throw 'Link input parsing failed.' }
     foreach ($bad in $sample.Replace('qwindows.lib','other.lib'), ($sample + ' $(MORE)')) {
         try { Get-LinkInputs $bad } catch { continue }
         throw 'Invalid link inputs accepted.'
@@ -211,7 +223,7 @@ if ($CheckParser) {
     return
 }
 
-if (!$IsWindows -or $env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
+if (!$IsWindows) {
     throw 'Use the VS 2022 x64 Native Tools Command Prompt on Windows.'
 }
 if ($BuildQt -and $PSBoundParameters.ContainsKey('Qmake')) { throw 'Use either -BuildQt or -Qmake, not both.' }
@@ -224,6 +236,33 @@ $oldPlugins = $env:QT_PLUGIN_PATH
 $oldQpa = $env:QT_QPA_PLATFORM_PLUGIN_PATH
 Push-Location "$PSScriptRoot/.."
 try {
+    if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
+        $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+        $vs = if (Test-Path -LiteralPath $vswhere) {
+            & $vswhere -latest -products '*' -version '[17.0,18.0)' `
+                -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        }
+        if (!$vs) { throw 'Use the VS 2022 x64 Native Tools Command Prompt on Windows.' }
+        & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+    }
+    $vsRoot = if ($env:VSINSTALLDIR) { $env:VSINSTALLDIR.TrimEnd('\') } else { $null }
+    $cargoBin = if ($env:CARGO_HOME) { Join-Path $env:CARGO_HOME 'bin' } else { Join-Path $env:USERPROFILE '.cargo\bin' }
+    $toolDirs = @(
+        $cargoBin,
+        'C:\Qt\Tools\CMake_64\bin',
+        'C:\Qt\Tools\Ninja',
+        'C:\Program Files\CMake\bin',
+        (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links')
+    )
+    if ($vsRoot) {
+        $toolDirs += @(
+            (Join-Path $vsRoot 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'),
+            (Join-Path $vsRoot 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja')
+        )
+    }
+    Add-ToolPathIfPresent $toolDirs
+    $toolPath = $env:PATH
+
     if ($BuildQt) {
         $env:QMAKE = $null
         $prefix = 'C:\Qt\rp-static-msvc2022_64'
@@ -237,7 +276,7 @@ try {
         $Qmake = "$prefix\bin\qmake.exe"
     }
     $env:QMAKE = (Get-Command $Qmake -CommandType Application).Source
-    $env:PATH = "$(Split-Path $env:QMAKE);$oldPath"
+    $env:PATH = "$(Split-Path $env:QMAKE);$toolPath"
     $target = 'x86_64-pc-windows-msvc'
     $out = (New-Item -Force -ItemType Directory -Path target/static-qt).FullName
     $probe = Join-Path $out ([guid]::NewGuid().ToString())
@@ -276,8 +315,23 @@ QTPLUGIN = qwindows qoffscreen
     $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
     $env:QT_QPA_PLATFORM = 'offscreen'
     foreach ($option in '--verify-install','--self-test') {
-        $run = Start-Process -FilePath $exe -ArgumentList $option -WorkingDirectory $probe -Wait -PassThru
-        if ($run.ExitCode -ne 0) { throw "$option failed ($($run.ExitCode))" }
+        $psi = [Diagnostics.ProcessStartInfo]::new($exe, $option)
+        $psi.WorkingDirectory = $probe
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $run = [Diagnostics.Process]::Start($psi)
+        $outTask = $run.StandardOutput.ReadToEndAsync()
+        $errTask = $run.StandardError.ReadToEndAsync()
+        $run.WaitForExit()
+        $stdout = $outTask.Result.Trim()
+        $stderr = $errTask.Result.Trim()
+        if ($run.ExitCode -ne 0) {
+            if ($stdout) { Write-Host "[$option stdout]`n$stdout" }
+            if ($stderr) { Write-Host "[$option stderr]`n$stderr" }
+            throw "$option failed ($($run.ExitCode))"
+        }
     }
     if (Test-Path -LiteralPath "$probe/userdata") { throw 'Unexpected userdata in probe.' }
     Write-Host "PASS static Qt probe: $exe ($((Get-Item $exe).Length) bytes)"
