@@ -13,6 +13,10 @@ inline bool sameTarget(Token a, Token b) { return a.session == b.session && a.at
 inline bool pasteAllowed(const State &s, Token id, bool focused, bool accepted) {
     return accepted && focused && s.phase == Phase::Online && sameTarget(s.id, id);
 }
+inline void normalizePasteNewlines(QString &text) {
+    text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
+    text.replace(u'\r', u'\n');
+}
 inline QByteArray pasted(QString text, bool bracketed) {
     auto data = text.toUtf8();
     if (bracketed)
@@ -525,6 +529,7 @@ class Terminal final : public QWidget {
                 notice(UiText::tr("Clipboard is busy in another application. Try again."));
             return;
         }
+        normalizePasteNewlines(text);
         if (text.size() > 65536 || text.toUtf8().size() + (core.modes().paste ? 12 : 0) > 65536) {
             notice(UiText::tr("The pasted text exceeds the input limit."));
             return;
@@ -537,7 +542,7 @@ class Terminal final : public QWidget {
         }
         if (!commitComposition() || !sameTarget(id, target))
             return;
-        if (text.contains('\n') || text.contains('\r')) {
+        if (text.contains('\n')) {
             QDialog d(this);
             d.setWindowTitle(UiText::tr("Confirm multiline paste"));
             QVBoxLayout layout(&d);

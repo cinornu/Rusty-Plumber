@@ -1570,6 +1570,18 @@ inline bool Window::check() {
     if (pasted("x\r\n", true) != "\x1b[200~x\r\n\x1b[201~") {
         return uiCheckFailed(__LINE__);
     }
+    for (auto text : {QStringLiteral("한\r\n둘\r\n\r\n셋\r\n"), QStringLiteral("한\n둘\n\n셋\n"),
+                      QStringLiteral("한\r둘\r\r셋\r"), QStringLiteral("한\r\n둘\r\r\n셋\n")}) {
+        normalizePasteNewlines(text);
+        const auto expected = QStringLiteral("한\n둘\n\n셋\n").toUtf8();
+        if (pasted(text, false) != expected ||
+            pasted(text, true) != "\x1b[200~" + expected + "\x1b[201~")
+            return uiCheckFailed(__LINE__);
+    }
+    auto twoLines = QStringLiteral("  first  \r\n\tsecond");
+    normalizePasteNewlines(twoLines);
+    if (pasted(twoLines, false) != "  first  \n\tsecond")
+        return uiCheckFailed(__LINE__);
     const auto homeIcon = toolIcon(Tool::Home).pixmap(QSize(16, 16), 1.0).toImage();
     if (homeIcon.pixelColor(8, 2).red() < 230 || homeIcon.pixelColor(3, 11).green() < 230 ||
         homeIcon.pixelColor(6, 9).blue() <= homeIcon.pixelColor(6, 9).red())
