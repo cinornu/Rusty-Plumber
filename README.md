@@ -43,6 +43,8 @@ pwsh -NoProfile -File scripts\build-windows.ps1 release
 
 Windows에서 자동화된 개발자 셸 초기화·빌드·결과 보고서 기록까지 한 번에 실행하려면 [scripts/Invoke-WindowsBuild.ps1](scripts/Invoke-WindowsBuild.ps1)을 사용할 수 있다(`pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 release -SingleExe`). `RP_UPDATE_MANIFEST_URL`과 `RP_UPDATE_PUBKEY_HEX`를 둘 중 하나만 설정한 상태에서는 오구성을 막기 위해 빌드가 즉시 중단된다.
 
+패키지 Qt 자체 검사에서 실패하면 콘솔이나 빌드 보고서의 `Packaged Qt self-test failed` 메시지를 확인한다. `UI check failed at N`은 빌드한 커밋의 [ui/checks.h](ui/checks.h) N행을 가리킨다. `no UI check location reported`는 해당 줄 번호를 얻지 못했다는 뜻이다. 이 경우 종료 코드만으로 실패한 검사 항목을 단정할 수 없다.
+
 실행용 ZIP과 EXE에 포함하는 Markdown은 사용자 안내서 `USAGE.md`, 제3자 고지 `THIRD_PARTY.md`, 타 AI 연동 매뉴얼 `AI_API.md` 세 개다. 라이선스 원문도 함께 배포한다. 빌드 설명과 아이콘 출처는 공개 소스 묶음에서 확인할 수 있다.
 
 ### 단일 EXE 추가 생성

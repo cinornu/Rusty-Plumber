@@ -99,6 +99,23 @@ function Test-UpdateChannelEnv() {
     Write-Host "Update channel configured ($ch): $url"
 }
 
+function Invoke-PackagedSelfTest([string] $ExePath, [string] $WorkDir) {
+    $stderr = [IO.Path]::GetTempFileName()
+    try {
+        $check = Start-Process -FilePath $ExePath -ArgumentList '--self-test' -WorkingDirectory $WorkDir `
+            -RedirectStandardError $stderr -PassThru -Wait
+        if ($check.ExitCode -ne 0) {
+            # Report only the check location, never the rest of the GUI process's stderr.
+            $hit = Select-String -LiteralPath $stderr -Pattern '^UI check failed at [0-9]+$' `
+                -CaseSensitive -ErrorAction SilentlyContinue | Select-Object -First 1
+            $detail = if ($hit) { $hit.Line } else { 'no UI check location reported' }
+            throw "Packaged Qt self-test failed ($($check.ExitCode)): $detail"
+        }
+    } finally {
+        Remove-Item -LiteralPath $stderr -Force -ErrorAction Continue
+    }
+}
+
 function Invoke-VerifyInstall([string] $ExePath, [string] $WorkDir, [string] $ExpectedVersion) {
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $ExePath
@@ -400,8 +417,7 @@ try {
     $env:QT_PLUGIN_PATH = $stage
     $env:QT_QPA_PLATFORM = 'offscreen'
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-    $check = Start-Process -FilePath $app -ArgumentList '--self-test' -WorkingDirectory $stage -PassThru -Wait
-    if ($check.ExitCode -ne 0) { throw "Packaged Qt self-test failed ($($check.ExitCode))" }
+    Invoke-PackagedSelfTest $app $stage
     Remove-Item -LiteralPath "$stage/platforms/qoffscreen.dll" -Force
     $env:QT_QPA_PLATFORM = $oldPlatform
     Invoke-VerifyInstall $app $stage $appVersion

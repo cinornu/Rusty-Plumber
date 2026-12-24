@@ -124,7 +124,7 @@ try {
     $details += "$stage 실패 — $($_.Exception.Message)"
     $details += "필요 조치 — $action"
     # 첫 오류 주변과 마지막 예외를 함께 남겨 실제 실패 원인을 추적한다.
-    $first = $messages | Select-String 'error(\[|:)|FAILED|오류' | Select-Object -First 1
+    $first = $messages | Select-String '\berror(?:\[|:| [A-Z]+\d+:)|\.\.\. FAILED\s*$|^test result: FAILED\b|오류' | Select-Object -First 1
     if ($first) { $details += $messages | Select-Object -Skip ($first.LineNumber - 1) -First 8 }
     $details += $messages | Select-Object -Last 10
 } finally {
