@@ -102,7 +102,8 @@ class Window final : public QMainWindow {
     QPointer<Window> origin;
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
-    QLabel *stats, *status, *recoveryStatus, *logStatus;
+    QLabel *stats, *status, *recoveryStatus, *logStatus, *rainbowStatus;
+    QFrame *vaultSeparator;
     QToolButton *vaultStatus, *aiStatus, *updateStatus;
     QTimer logFlushTimer;
     QPushButton *prompt;
@@ -145,6 +146,7 @@ class Window final : public QMainWindow {
             for (auto side : {QTabBar::LeftSide, QTabBar::RightSide})
                 ui.tabs->setTabButton(0, side, nullptr);
             ui.tabs->setTabData(0, QStringLiteral("home"));
+            ui.tabs->setTabToolTip(0, UiText::tr("Double-click Home to toggle RAINBOW MODE"));
             ui.tabs->setCurrentIndex(prev >= 0 ? prev + 1 : 0);
         } else if (floating && hasHomeTab()) {
             ui.tabs->removeTab(0);
@@ -224,6 +226,7 @@ class Window final : public QMainWindow {
                 ui.tabs->setCurrentIndex(tabIndexForPage(p));
         };
         pages.append(p);
+        p->term->setRainbowMode(desk.rainbow);
         ui.pages->addWidget(p);
         ui.files->addWidget(p->files);
         p->term->finishMove();
@@ -690,22 +693,20 @@ class Window final : public QMainWindow {
             logStatus->setToolTip(QString());
             logStatus->hide();
         }
-        if (!desk.accounts.vault->initialized()) {
-            vaultStatus->hide();
-            vaultStatus->setText(QString());
-            vaultStatus->setToolTip(QString());
-        } else if (desk.accounts.vault->unlocked()) {
-            vaultStatus->setText(UiText::tr("Unlocked · Lock"));
-            vaultStatus->setToolTip(UiText::tr(
-                "Master password is unlocked. Click to lock saved accounts, restored output, "
-                "and AI sharing immediately."));
-            vaultStatus->show();
-        } else {
-            vaultStatus->setText(UiText::tr("Locked · Unlock"));
-            vaultStatus->setToolTip(UiText::tr(
-                "Master password is locked. Click to unlock saved accounts, restored output, "
-                "and AI sharing."));
-            vaultStatus->show();
+        const bool hasVault = desk.accounts.vault->initialized();
+        const bool vaultLocked = hasVault && !desk.accounts.vault->unlocked();
+        vaultSeparator->setVisible(vaultLocked);
+        vaultStatus->setVisible(hasVault);
+        if (hasVault) {
+            const auto label = vaultLocked ? UiText::tr("Locked · Unlock") : UiText::tr("Unlocked · Lock");
+            vaultStatus->setToolButtonStyle(vaultLocked ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextOnly);
+            vaultStatus->setText(label);
+            vaultStatus->setAccessibleName(label);
+            vaultStatus->setToolTip(vaultLocked
+                ? UiText::tr("Master password is locked. Click to unlock saved accounts, restored output, "
+                             "and AI sharing.")
+                : UiText::tr("Master password is unlocked. Click to lock saved accounts, restored output, "
+                             "and AI sharing immediately."));
         }
         const auto ai = desk.ai->status();
         const bool aiWanted = desk.config["ai_api_enabled"].toBool(false);
@@ -917,8 +918,10 @@ class Window final : public QMainWindow {
             if (language != selected) {
                 language = selected;
                 captions.refresh();
-                if (hasHomeTab())
+                if (hasHomeTab()) {
                     ui.tabs->setTabText(0, UiText::tr("Home"));
+                    ui.tabs->setTabToolTip(0, UiText::tr("Double-click Home to toggle RAINBOW MODE"));
+                }
                 ui.book->setTabText(0, UiText::tr("History"));
                 ui.book->setTabText(1, UiText::tr("Favorites"));
                 statusBar()->clearMessage();
@@ -1169,6 +1172,16 @@ class Window final : public QMainWindow {
         ui.files->addWidget(home);
         syncHomeTab();
         connect(ui.tabs, &QTabBar::currentChanged, this, [this] { selectPage(); });
+        connect(ui.tabs, &QTabBar::tabBarDoubleClicked, this, [this](int index) {
+            if (index != 0 || !hasHomeTab())
+                return;
+            desk.rainbow = !desk.rainbow;
+            for (auto window : desk.opened) {
+                window->rainbowStatus->setVisible(desk.rainbow);
+                for (auto page : window->pages)
+                    page->term->setRainbowMode(desk.rainbow);
+            }
+        });
         connect(ui.tabs, &QTabBar::tabCloseRequested, this, [this](int i) {
             if (const int page = pageIndexForTab(i); page >= 0)
                 closeTab(page);
@@ -1220,10 +1233,15 @@ class Window final : public QMainWindow {
             renderStatus();
         });
         updateLogTimer();
+        vaultSeparator = new QFrame;
+        vaultSeparator->setFrameShape(QFrame::VLine);
+        vaultSeparator->setFrameShadow(QFrame::Sunken);
+        vaultSeparator->hide();
         vaultStatus = new QToolButton;
         vaultStatus->setObjectName("vaultStatus");
         vaultStatus->setAutoRaise(true);
-        vaultStatus->setToolButtonStyle(Qt::ToolButtonTextOnly);
+        vaultStatus->setIcon(toolIcon(Tool::Lock));
+        vaultStatus->setIconSize(QSize(16, 16));
         vaultStatus->hide();
         connect(vaultStatus, &QToolButton::clicked, this, [this] {
             if (!desk.accounts.vault->initialized())
@@ -1252,13 +1270,17 @@ class Window final : public QMainWindow {
         connect(updateStatus, &QToolButton::clicked, this, [this, prefs] { prefs->trigger(); });
         statusBar()->addPermanentWidget(recoveryStatus);
         statusBar()->addPermanentWidget(logStatus);
-        statusBar()->addPermanentWidget(vaultStatus);
         statusBar()->addPermanentWidget(aiStatus);
         statusBar()->addPermanentWidget(updateStatus);
         statusBar()->addPermanentWidget(stats);
         for (auto split : {ui.outer, ui.left})
             connect(split, &QSplitter::splitterMoved, this, [this] { desk.changed(); });
         connect(ui.book, &QTabWidget::currentChanged, this, [this] { desk.changed(); });
+        rainbowStatus = new QLabel(QStringLiteral("RAINBOW MODE"));
+        statusBar()->addPermanentWidget(rainbowStatus);
+        rainbowStatus->setVisible(desk.rainbow);
+        statusBar()->addPermanentWidget(vaultSeparator);
+        statusBar()->addPermanentWidget(vaultStatus);
         statusBar()->addPermanentWidget(status);
         auto help =
             captions.bind(menuBar()->addMenu(QString()), QT_TRANSLATE_NOOP("UiText", "Help"), "title");

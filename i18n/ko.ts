@@ -970,6 +970,10 @@
         <translation>홈</translation>
     </message>
     <message>
+        <source>Double-click Home to toggle RAINBOW MODE</source>
+        <translation>홈 탭을 더블클릭해 RAINBOW MODE를 켜거나 끕니다</translation>
+    </message>
+    <message>
         <source>Up</source>
         <translation>상위</translation>
     </message>
@@ -2008,16 +2012,20 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
         <translation>일반</translation>
     </message>
     <message>
-        <source>Device</source>
-        <translation>장치</translation>
+        <source>Performance</source>
+        <translation>성능</translation>
     </message>
     <message>
         <source>Appearance</source>
         <translation>모양</translation>
     </message>
     <message>
-        <source>Keyboard shortcuts</source>
-        <translation>단축키</translation>
+        <source>Controls</source>
+        <translation>조작</translation>
+    </message>
+    <message>
+        <source>Extended controls</source>
+        <translation>확장 조작 모드</translation>
     </message>
     <message>
         <source>Other</source>

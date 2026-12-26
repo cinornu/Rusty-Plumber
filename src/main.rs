@@ -140,6 +140,7 @@ mod ffi {
         wide: bool,
         bold: bool,
         underline: bool,
+        inverse: bool,
         highlight: u8,
     }
     struct Row {
@@ -157,6 +158,7 @@ mod ffi {
         bytes: u64,
         offset: u32,
         full: bool,
+        alt_screen: bool,
     }
     struct Modes {
         paste: bool,

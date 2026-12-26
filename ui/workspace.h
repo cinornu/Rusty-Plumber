@@ -27,7 +27,7 @@ struct Workspace {
         if (pending)
             pending->waitForFinished();
     }
-    bool outputDue = false, outputFailed = false;
+    bool outputDue = false, outputFailed = false, rainbow = false;
     bool outputEnabled() const { return enabled() && config["recover_output"].toBool(); }
     void refreshAccess();
     void scheduleOutputs();

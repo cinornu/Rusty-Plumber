@@ -26,6 +26,7 @@ struct Settings {
     size: i32,
     light: bool,
     right: i32,
+    extended_controls: bool,
     copy: String,
     paste: String,
     recover_output: bool,
@@ -68,6 +69,7 @@ impl Default for Settings {
             size: 10,
             light: false,
             right: 0,
+            extended_controls: false,
             copy: "Ctrl+Shift+C".into(),
             paste: "Ctrl+Shift+V".into(),
             recover_output: false,
@@ -237,7 +239,7 @@ fn defaults_and_roundtrip() {
     assert_eq!(s.size, 10);
     assert!(s.font.is_empty());
     assert_eq!(s.language, "ko");
-    assert!(!s.recover_output);
+    assert!(!s.recover_output && !s.extended_controls);
     s.recover_output = true;
     assert!(s.validate().is_err());
     s.recover_output = false;
@@ -250,7 +252,7 @@ fn defaults_and_roundtrip() {
     assert!(old.welcome_image.is_empty());
     assert!(!old.show_image);
     assert_eq!(old.workspace_mode, 0);
-    assert!(!old.recover_output);
+    assert!(!old.recover_output && !old.extended_controls);
     s.workspace_mode = 4;
     assert!(s.validate().is_err());
     s.workspace_mode = 3;
@@ -282,6 +284,7 @@ fn defaults_and_roundtrip() {
     s.language = "en".into();
     s.size = 11;
     s.fps = 120;
+    s.extended_controls = true;
     s.complete = true;
     let data = serde_json::to_string(&s).unwrap();
     store_settings(path.clone(), data.clone()).unwrap();

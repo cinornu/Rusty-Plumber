@@ -296,6 +296,7 @@ impl Screen {
                 bytes: self.bytes,
                 offset: view.display_offset as u32,
                 full: self.term.history_size() >= self.history,
+                alt_screen: alt,
             };
             drop(view);
             return frame;
@@ -372,7 +373,8 @@ impl Screen {
                 }
                 let m_end = logical.as_ref().map_or(0, |s| s.len());
                 let (mut fg, mut bg) = (color(c.fg), color(c.bg));
-                if c.flags.contains(Flags::INVERSE) {
+                let inverse = c.flags.contains(Flags::INVERSE);
+                if inverse {
                     std::mem::swap(&mut fg, &mut bg)
                 }
                 cells.push(Glyph {
@@ -385,6 +387,7 @@ impl Screen {
                     wide: c.flags.contains(Flags::WIDE_CHAR),
                     bold: c.flags.contains(Flags::BOLD),
                     underline: c.flags.contains(Flags::UNDERLINE),
+                    inverse,
                     highlight: highlight::NONE,
                 });
                 if track_ranges {
@@ -470,6 +473,7 @@ impl Screen {
             bytes: self.bytes,
             offset: view.display_offset as u32,
             full: self.term.history_size() >= self.history,
+            alt_screen: alt,
         };
         drop(view);
         self.last_wrapped = cur_wrapped;
@@ -725,6 +729,7 @@ mod tests {
         // Alternate screen (vim/top) disables keyword highlighting automatically.
         screen.feed(b"\x1b[?1049hCRITICAL ERROR warning");
         let alt_frame = screen.snapshot();
+        assert!(alt_frame.alt_screen && screen.snapshot().alt_screen);
         assert!(alt_frame.changes.iter().all(|r| r.tag == highlight::NONE));
         assert!(
             alt_frame
@@ -735,6 +740,7 @@ mod tests {
         );
         screen.feed(b"\x1b[?1049l");
         let restored = screen.snapshot();
+        assert!(!restored.alt_screen);
         assert_eq!(
             restored.changes.iter().find(|r| r.y == 0).unwrap().tag,
             highlight::ERROR

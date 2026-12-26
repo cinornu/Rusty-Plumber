@@ -69,6 +69,7 @@ class Terminal final : public QWidget {
     Surface *gl = nullptr;
     bool localChange = true, movingGpu = false;
     bool blocked = false, light = false, dragging = false;
+    bool rainbow = false, extendedControls = false;
     bool highlightEnabled = true, highlightPreserveColors = false;
     QColor highlightColors[3]{QColor("#f0c674"), QColor("#ff8182"), QColor("#ff5572")};
     qreal cw = 9, ch = 18, baseline = 14;
@@ -117,6 +118,26 @@ class Terminal final : public QWidget {
         return !(cellEnd < lo) && !(hi < cellStart);
     }
     QColor color(uint n) const { return Theme::color(n, light); }
+    QColor tagColor(uint level) const {
+        const auto &base = highlightColors[level - 1];
+        return light ? base.darker(145) : base;
+    }
+    QColor glyphForeground(const Glyph &g, bool marked, bool highlighted) const {
+        if (marked)
+            return Qt::white;
+        if (highlighted)
+            return tagColor(g.highlight);
+        if (!rainbow || frame.alt_screen || g.inverse || g.fg != 256 || g.bg != 257)
+            return color(g.fg);
+        // Bound the extra foreground variants in the shared glyph atlas.
+        static constexpr QRgb palette[2][12] = {
+            {0xff7988, 0xff9768, 0xffc66a, 0xf6e86b, 0xc3eb6a, 0x83e990,
+             0x68e5ca, 0x69d7ee, 0x7eb7ff, 0xa5a1ff, 0xd38ef4, 0xfa85d1},
+            {0xa52d45, 0xa34120, 0x8d520c, 0x746000, 0x536a11, 0x2c6f35,
+             0x146e58, 0x12677e, 0x285a97, 0x564ca5, 0x774795, 0x933d78},
+        };
+        return QColor::fromRgb(palette[light][((g.x + 2 * g.y) / 3) % 12]);
+    }
     void draw(QPainter &p, const QRegion &region = {}) {
         ++paints;
         p.setRenderHint(QPainter::TextAntialiasing);
@@ -128,10 +149,6 @@ class Terminal final : public QWidget {
         }
         QFont regular = font(), bold = regular;
         bold.setBold(true);
-        auto tagColor = [this](uint level) -> QColor {
-            const auto &base = highlightColors[level - 1];
-            return light ? base.darker(145) : base;
-        };
         const bool hasClip = !region.isEmpty();
         const QRect clipRect = hasClip ? region.boundingRect().adjusted(-2, -2, 2, 2) : QRect();
         const qreal margin = leftMargin();
@@ -295,8 +312,7 @@ class Terminal final : public QWidget {
                 const bool hasServerColor = g.fg != 256 || g.bg != 257;
                 const bool applyHighlight = highlightEnabled && g.highlight >= 1 && g.highlight <= 3 &&
                                             (!highlightPreserveColors || !hasServerColor);
-                const QColor fg =
-                    marked ? QColor(Qt::white) : applyHighlight ? tagColor(g.highlight) : color(g.fg);
+                const auto fg = glyphForeground(g, marked, applyHighlight);
                 if (g.underline) {
                     if (ulOpen && ulEndX == g.x && ulColor == fg)
                         ulEndX = g.x + spanCols;
@@ -680,6 +696,13 @@ class Terminal final : public QWidget {
   public:
     std::function<void()> scheduleFrame, activated;
     bool inputTarget = false;
+    bool rainbowMode() const { return rainbow; }
+    void setRainbowMode(bool enabled) {
+        if (rainbow != enabled) {
+            rainbow = enabled;
+            dirty();
+        }
+    }
     void setInputTarget(bool active) {
         inputTarget = active;
         if (!active) {
@@ -725,7 +748,7 @@ class Terminal final : public QWidget {
         const bool cursorMoved =
             frame.cursor != next.cursor || frame.x != next.x || frame.y != next.y;
         bool all = localChange || next.offset != frame.offset || hasSelection ||
-                   !preedit.isEmpty() || hadPreedit;
+                   next.alt_screen != frame.alt_screen || !preedit.isEmpty() || hadPreedit;
         hadPreedit = !preedit.isEmpty();
         localChange = false;
         QRegion damage = updateRows(next);
@@ -824,6 +847,7 @@ class Terminal final : public QWidget {
             rs(cfg["highlight_critical"].toString("CRITICAL, FATAL, 심각, 치명적")));
         light = cfg["light"].toBool();
         right = cfg["right"].toInt();
+        extendedControls = cfg["extended_controls"].toBool();
         copyKey = shortcut(cfg, "copy");
         pasteKey = shortcut(cfg, "paste");
         setFont(terminalFont(cfg));
@@ -961,6 +985,12 @@ class Terminal final : public QWidget {
             return;
         if (phase != Phase::Online || !preedit.isEmpty())
             return;
+        if (extendedControls)
+            if (const auto mapped = extendedKeypadKey(k, e->modifiers())) {
+                e->accept();
+                send(QByteArray(1, mapped));
+                return;
+            }
         if ((k == Qt::Key_PageUp || k == Qt::Key_PageDown) && e->modifiers() == Qt::ShiftModifier) {
             core.scroll(k == Qt::Key_PageUp ? rows : -rows);
             dirty();

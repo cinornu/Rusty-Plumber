@@ -80,6 +80,23 @@ inline bool Terminal::checkClipboard() {
         !accepts(Qt::Key_Insert, Qt::ShiftModifier, ClipboardAction::Paste) ||
         !accepts(Qt::Key_Insert, Qt::ShiftModifier | Qt::KeypadModifier, ClipboardAction::Paste))
         return false;
+    static constexpr int aliases[] = {Qt::Key_End, Qt::Key_Down, Qt::Key_PageDown, Qt::Key_Left,
+                                      Qt::Key_Clear, Qt::Key_Right, Qt::Key_Home, Qt::Key_Up,
+                                      Qt::Key_PageUp};
+    for (int i = 0; i < 9; ++i) {
+        const auto expected = "bjnh.lyku"[i];
+        if (extendedKeypadKey(Qt::Key_1 + i, Qt::KeypadModifier) != expected ||
+            extendedKeypadKey(aliases[i], Qt::KeypadModifier) != expected ||
+            extendedKeypadKey(Qt::Key_1 + i, Qt::NoModifier) ||
+            extendedKeypadKey(aliases[i], Qt::NoModifier) ||
+            extendedKeypadKey(Qt::Key_1 + i, Qt::KeypadModifier | Qt::ControlModifier))
+            return false;
+    }
+    if (extendedKeypadKey(Qt::Key_0, Qt::KeypadModifier) ||
+        extendedKeypadKey(Qt::Key_Insert, Qt::KeypadModifier) ||
+        extendedKeypadKey(Qt::Key_Period, Qt::KeypadModifier) ||
+        extendedKeypadKey(Qt::Key_Enter, Qt::KeypadModifier))
+        return false;
     if (QGuiApplication::platformName().startsWith("wayland")) {
         setInputTarget(true);
         show();
@@ -250,11 +267,50 @@ inline bool Terminal::checkClipboard() {
                    qFuzzyCompare(leftMargin(), marginBefore) && hasSelection &&
                    selAnchor == CellPos{0, 0} && selTip == CellPos{0, 1};
     hcfg["highlight_preserve_colors"] = false;
+    hcfg["extended_controls"] = true;
     apply(hcfg);
     highlightOk &= highlightEnabled && !highlightPreserveColors && columns == colsBefore &&
                    qFuzzyCompare(leftMargin(), marginBefore) && hasSelection &&
                    selAnchor == CellPos{0, 0} && selTip == CellPos{0, 1};
     clearSelection();
+    {
+        Glyph g{};
+        g.fg = 256;
+        g.bg = 257;
+        if (!extendedControls || rainbowMode() || glyphForeground(g, false, false) != color(256))
+            return false;
+        setRainbowMode(true);
+        QSet<QRgb> palette;
+        for (int offset = 0; offset < 72; ++offset) {
+            g.x = offset;
+            palette.insert(glyphForeground(g, false, false).rgba());
+        }
+        g.x = 2;
+        const auto first = glyphForeground(g, false, false);
+        g.y = 1;
+        g.highlight = 2;
+        if (palette.size() != 12 || first == glyphForeground(g, false, false) ||
+            glyphForeground(g, false, true) != tagColor(2) ||
+            glyphForeground(g, true, true) != QColor(Qt::white))
+            return false;
+        g.highlight = 0;
+        g.fg = 1;
+        if (glyphForeground(g, false, false) != color(1))
+            return false;
+        g.fg = 256;
+        g.bg = 4;
+        if (glyphForeground(g, false, false) != color(256))
+            return false;
+        g.bg = 257;
+        g.inverse = true;
+        if (glyphForeground(g, false, false) != color(256))
+            return false;
+        g.inverse = false;
+        QScopedValueRollback<bool> alt(frame.alt_screen, true);
+        if (glyphForeground(g, false, false) != color(256))
+            return false;
+        setRainbowMode(false);
+    }
     // Phase 1-2: glyph atlas UTF-8 decoding, pixel output, cache reuse, and batched render timing.
     {
         uint32_t cp = 0;
@@ -534,6 +590,8 @@ inline bool Window::check() {
     }
     if (qEnvironmentVariable("QT_SCALE_FACTOR", "1") == "1") {
         auto &access = desk.accounts;
+        if (!vaultStatus->isHidden() || !vaultSeparator->isHidden())
+            return uiCheckFailed(__LINE__);
         access.startupLogin();
         bool checked = false;
         dialogs.inspect = [&](QDialog *d) {
@@ -575,6 +633,35 @@ inline bool Window::check() {
             };
             access.startupLogin();
             if (!checked || access.vault->unlocked() != signIn || !access.vault->initialized())
+                return uiCheckFailed(__LINE__);
+        }
+        renderStatus();
+        if (vaultStatus->isHidden() || !vaultSeparator->isHidden() ||
+            vaultStatus->toolButtonStyle() != Qt::ToolButtonTextOnly ||
+            vaultStatus->text() != UiText::tr("Unlocked · Lock"))
+            return uiCheckFailed(__LINE__);
+        vaultStatus->click();
+        const auto lockedLabel = UiText::tr("Locked · Unlock");
+        if (access.vault->unlocked() || vaultStatus->isHidden() || vaultSeparator->isHidden() ||
+            vaultSeparator->frameShape() != QFrame::VLine ||
+            vaultStatus->toolButtonStyle() != Qt::ToolButtonIconOnly || vaultStatus->icon().isNull() ||
+            vaultStatus->text() != lockedLabel || vaultStatus->accessibleName() != lockedLabel)
+            return uiCheckFailed(__LINE__);
+        for (bool unlock : {false, true}) {
+            checked = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto input = d->findChild<QLineEdit *>("currentMaster");
+                auto box = d->findChild<QDialogButtonBox *>();
+                checked = input && box && input->echoMode() == QLineEdit::NoEcho;
+                if (!checked || !unlock) {
+                    d->reject();
+                    return;
+                }
+                input->setText("synthetic master");
+                box->button(QDialogButtonBox::Ok)->click();
+            };
+            vaultStatus->click();
+            if (!checked || access.vault->unlocked() != unlock || vaultSeparator->isHidden() != unlock)
                 return uiCheckFailed(__LINE__);
         }
         access.setMinutes(1);
@@ -788,6 +875,37 @@ inline bool Window::check() {
     ui.tabs->setCurrentIndex(tabIndexForPage(second));
     if (onHomeTab() || current() != second)
         return uiCheckFailed(__LINE__);
+    {
+        auto doubleClickTab = [&](int index) {
+            const auto pos = ui.tabs->tabRect(index).center();
+            QMouseEvent event(QEvent::MouseButtonDblClick, pos, ui.tabs->mapToGlobal(pos),
+                              Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(ui.tabs, &event);
+        };
+        doubleClickTab(tabIndexForPage(second));
+        if (desk.rainbow || !rainbowStatus->isHidden() || first->term->rainbowMode() ||
+            second->term->rainbowMode() || ui.tabs->tabToolTip(0).isEmpty())
+            return uiCheckFailed(__LINE__);
+        Window detached(desk);
+        detached.setFloating(true);
+        auto existing = new Page(desk.root, "test-detached", 22, config);
+        detached.adopt(existing);
+        doubleClickTab(0);
+        if (!desk.rainbow || rainbowStatus->isHidden() || rainbowStatus->text() != "RAINBOW MODE" ||
+            !first->term->rainbowMode() || !second->term->rainbowMode() ||
+            !existing->term->rainbowMode())
+            return uiCheckFailed(__LINE__);
+        auto added = new Page(desk.root, "test-added", 22, config);
+        detached.adopt(added);
+        if (!added->term->rainbowMode())
+            return uiCheckFailed(__LINE__);
+        doubleClickTab(0);
+        if (desk.rainbow || !rainbowStatus->isHidden() || first->term->rainbowMode() ||
+            second->term->rainbowMode() || existing->term->rainbowMode() ||
+            added->term->rainbowMode())
+            return uiCheckFailed(__LINE__);
+        ui.tabs->setCurrentIndex(tabIndexForPage(second));
+    }
     State rejected{{1, 1}, Phase::Closed, rs("TCP connection refused"), false, true};
     second->showFailure(rejected);
     if (second->failure->isHidden() || !second->failure->text().contains("접속 실패") ||
@@ -1014,6 +1132,7 @@ inline bool Window::check() {
         for (auto label : d->findChildren<QLabel *>())
             fields.append(label->text());
         auto editor = d->findChild<QKeySequenceEdit *>("copyShortcut");
+        auto extended = tabs->widget(3)->findChild<QCheckBox *>("extendedControls");
         auto record = d->findChild<QCheckBox *>("recordHistory");
         auto lockMinutes = d->findChild<QSpinBox *>("lockMinutes");
         auto lines = d->findChild<QSpinBox *>("historyLines");
@@ -1075,7 +1194,8 @@ inline bool Window::check() {
             fields.contains("GPU") && fields.contains("Test GPU") && fields.contains("프레임 제한") &&
             fields.contains("설정 파일 경로") && fields.contains("유휴 시 계정 잠금 (분)") &&
             fields.contains("렌더러") && record->text() == "접속에 성공한 서버만 기록" &&
-            titles == QStringList{"일반", "장치", "모양", "단축키", "기타"} &&
+            titles == QStringList{"일반", "성능", "모양", "조작", "기타"} &&
+            extended && !extended->isChecked() && extended->text() == "확장 조작 모드" &&
             fps->itemText(0) == "30 (절전)" && fps->currentText() == "60 (균형)" &&
             fps->currentData().toInt() == 60 && fps->itemText(2) == "120";
         d->reject();

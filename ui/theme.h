@@ -163,6 +163,7 @@ enum class Tool {
     Session,
     Star,
     Home,
+    Lock,
     Up,
     Refresh,
     Upload,
@@ -262,6 +263,13 @@ inline QIcon toolIcon(Tool tool) {
                     {0, 8}, {0, 6.5}, {8, 0.5}, {16, 6.5}, {16, 8}, {13, 8}, {8, 4.3}, {3, 8}});
                 break;
             }
+            case Tool::Lock:
+                p.drawRoundedRect(QRectF(3, 7, 10, 7), 1, 1);
+                p.drawArc(QRectF(5, 2, 6, 8), 0, 180 * 16);
+                p.drawLine(5, 6, 5, 7);
+                p.drawLine(11, 6, 11, 7);
+                p.drawPoint(8, 10);
+                break;
             case Tool::Up:
                 p.setBrush(color);
                 p.drawPolygon(QPolygonF{{8, 1.5}, {14, 8}, {10, 8}, {10, 14}, {6, 14}, {6, 8}, {2, 8}});

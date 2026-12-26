@@ -1,6 +1,18 @@
 #pragma once
 #include <QKeyEvent>
 
+inline char extendedKeypadKey(int key, Qt::KeyboardModifiers mods) {
+    if (mods != Qt::KeypadModifier)
+        return 0;
+    static constexpr int aliases[] = {Qt::Key_End,      Qt::Key_Down, Qt::Key_PageDown,
+                                      Qt::Key_Left,     Qt::Key_Clear, Qt::Key_Right,
+                                      Qt::Key_Home,     Qt::Key_Up, Qt::Key_PageUp};
+    for (int i = 0; i < 9; ++i)
+        if (key == Qt::Key_1 + i || key == aliases[i])
+            return "bjnh.lyku"[i];
+    return 0;
+}
+
 inline QByteArray terminalKey(int key, Qt::KeyboardModifiers mods, bool appCursor) {
     const int modifier = 1 + (mods.testFlag(Qt::ShiftModifier) ? 1 : 0) +
                          (mods.testFlag(Qt::AltModifier) ? 2 : 0) +

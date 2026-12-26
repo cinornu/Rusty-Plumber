@@ -14,7 +14,7 @@ Rusty Plumber의 AI API는 **엄격한 읽기 전용(Read-Only) 로컬 스냅샷
 - **로컬 전용 전송 계층**:
   - **Windows**: Named Pipe `\\.\pipe\rusty-plumber-ai-<16자리_hex>` (현재 사용자 SID 전용 DACL, 원격 클라이언트 차단).
   - **Linux**: Unix 도메인 소켓 `<userdata>/data/ai/api.sock` (`0600`, 디렉터리 `0700`; 경로가 96바이트를 넘으면 `<temp>/rp-ai-<16자리_hex>/api.sock`).
-  - 정확한 경로와 MCP 설정 JSON은 Rusty Plumber 상단 **보안 → AI 공유** / **보안 → MCP JSON 설정…** 또는 하단 상태 표시줄 **`AI API` 버튼**에서 확인·복사·병합할 수 있다. 마스터 비밀번호가 잠겨 있으면 하단 상태 표시줄의 **잠김 · 해제** 버튼이나 **AI 공유** 창의 **잠금 해제** 버튼으로 바로 해제한다.
+  - 정확한 경로와 MCP 설정 JSON은 Rusty Plumber 상단 **보안 → AI 공유** / **보안 → MCP JSON 설정…** 또는 하단 상태 표시줄 **`AI API` 버튼**에서 확인·복사·병합할 수 있다. 마스터 비밀번호가 잠겨 있으면 하단 상태 표시줄의 **자물쇠** 버튼이나 **AI 공유** 창의 **잠금 해제** 버튼으로 바로 해제한다.
 - **사용자 승인 및 1회 읽기**:
   - 모든 읽기 요청(`v1.request_snapshot` / MCP `read_approved_terminal_output`)은 Rusty Plumber 화면에 승인 대화상자를 띄운다.
   - 사용자가 대상 탭·범위·목적·미리보기(편집 가능)를 확인하고 승인하면 **60초 동안 1회만** 읽을 수 있는 토큰이 발급된다.

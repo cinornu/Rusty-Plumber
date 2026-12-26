@@ -376,9 +376,9 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         return new QFormLayout(page);
     };
     auto general = addTab(UiText::tr("General"));
-    auto hardware = addTab(UiText::tr("Device"));
+    auto hardware = addTab(UiText::tr("Performance"));
     auto appearance = addTab(UiText::tr("Appearance"));
-    auto shortcuts = addTab(UiText::tr("Keyboard shortcuts"));
+    auto shortcuts = addTab(UiText::tr("Controls"));
     auto other = addTab(UiText::tr("Other"));
     QLabel mode;
     mode.setObjectName("storageMode");
@@ -856,6 +856,10 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         paste.setKeySequence(QKeySequence("Ctrl+Shift+V"));
     });
     shortcuts->addRow(&reset);
+    QCheckBox extended(UiText::tr("Extended controls"));
+    extended.setObjectName("extendedControls");
+    extended.setChecked(cfg["extended_controls"].toBool());
+    shortcuts->addRow(&extended);
     auto box = buttons(d, form);
     d.setMinimumWidth(490);
     if (first) {
@@ -965,6 +969,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             next["highlight_critical_color"] = highlightColors[2];
             next["size"] = size.value();
             next["right"] = right.currentIndex();
+            next["extended_controls"] = extended.isChecked();
             next["copy"] = c.toString(QKeySequence::PortableText);
             next["paste"] = v.toString(QKeySequence::PortableText);
         } else if (first) {
