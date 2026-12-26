@@ -819,6 +819,23 @@ inline bool Window::check() {
     about->trigger();
     if (!noticesChecked)
         return uiCheckFailed(__LINE__);
+    {
+        QImage src(16, 16, QImage::Format_RGB32);
+        src.fill(QColor(0x30, 0x70, 0xb0));
+        QByteArray jpegBytes;
+        QBuffer buf(&jpegBytes);
+        if (!buf.open(QIODevice::WriteOnly) || !src.save(&buf, "JPEG", 90) ||
+            !jpegBytes.startsWith("\xFF\xD8"))
+            return uiCheckFailed(__LINE__);
+        const QImage decoded = QImage::fromData(jpegBytes, "JPEG");
+        if (decoded.isNull() || decoded.size() != src.size())
+            return uiCheckFailed(__LINE__);
+    }
+#ifdef QT_STATIC
+    if (QFile::exists(":/qt-i18n/qtbase_ko.qm") &&
+        QCoreApplication::translate("QPlatformTheme", "OK") != QStringLiteral("확인"))
+        return uiCheckFailed(__LINE__);
+#endif
     ExitSummary summaryCheck;
     summaryCheck.count(Phase::Idle, false);
     summaryCheck.count(Phase::Closed, true);

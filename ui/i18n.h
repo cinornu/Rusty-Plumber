@@ -27,8 +27,14 @@ class Languages {
             active = "en";
             return false;
         }
+#ifdef QT_STATIC
+        if (qtStrings.load("qtbase_" + code, ":/qt-i18n")
+            || qtStrings.load("qtbase_" + code, QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
+            qApp->installTranslator(&qtStrings);
+#else
         if (qtStrings.load("qtbase_" + code, QLibraryInfo::path(QLibraryInfo::TranslationsPath)))
             qApp->installTranslator(&qtStrings);
+#endif
         if (code != "en")
             qApp->installTranslator(&appStrings);
         active = code;
