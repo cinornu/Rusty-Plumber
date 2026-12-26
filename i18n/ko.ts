@@ -1426,6 +1426,14 @@
         <translation>단축키 기본값 복원</translation>
     </message>
     <message>
+        <source>Rogue mode</source>
+        <translation>Rogue 모드</translation>
+    </message>
+    <message>
+        <source>Converts numpad input into classic Rogue directional controls.</source>
+        <translation>넘패드의 입력을 전통적인 Rogue의 방향키 조작으로 전환합니다.</translation>
+    </message>
+    <message>
         <source>Start with defaults</source>
         <translation>기본값으로 시작</translation>
     </message>
@@ -2078,10 +2086,6 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>Controls</source>
         <translation>조작</translation>
-    </message>
-    <message>
-        <source>Extended controls</source>
-        <translation>확장 조작 모드</translation>
     </message>
     <message>
         <source>Other</source>

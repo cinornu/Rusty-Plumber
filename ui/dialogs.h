@@ -852,10 +852,15 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         paste.setKeySequence(QKeySequence("Ctrl+Shift+V"));
     });
     shortcuts->addRow(&reset);
-    QCheckBox extended(UiText::tr("Extended controls"));
+    QCheckBox extended(UiText::tr("Rogue mode"));
     extended.setObjectName("extendedControls");
     extended.setChecked(cfg["extended_controls"].toBool());
     shortcuts->addRow(&extended);
+    auto rogueNote = new QLabel(
+        UiText::tr("Converts numpad input into classic Rogue directional controls."));
+    rogueNote->setObjectName("rogueModeNote");
+    rogueNote->setWordWrap(true);
+    shortcuts->addRow(rogueNote);
     auto box = buttons(d, form);
     d.setMinimumWidth(490);
     if (first) {

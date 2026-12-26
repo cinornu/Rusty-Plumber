@@ -1247,7 +1247,10 @@ inline bool Window::check() {
             fields.contains("설정 파일 경로") && fields.contains("유휴 시 계정 잠금 (분)") &&
             fields.contains("렌더러") && record->text() == "접속에 성공한 서버만 기록" &&
             titles == QStringList{"일반", "성능", "모양", "조작", "기타"} &&
-            extended && !extended->isChecked() && extended->text() == "확장 조작 모드" &&
+            extended && !extended->isChecked() && extended->text() == "Rogue 모드" &&
+            d->findChild<QLabel *>("rogueModeNote") &&
+            d->findChild<QLabel *>("rogueModeNote")->text() ==
+                QStringLiteral("넘패드의 입력을 전통적인 Rogue의 방향키 조작으로 전환합니다.") &&
             fps->itemText(0) == "30 (절전)" && fps->currentText() == "60 (균형)" &&
             fps->currentData().toInt() == 60 && fps->itemText(2) == "120";
         d->reject();
