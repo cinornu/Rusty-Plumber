@@ -1,0 +1,160 @@
+name: Qt Static Cache (Windows x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      crt_mode:
+        description: "MSVC CRT mode (mt: static CRT 0-DLL, md: dynamic VC++ CRT fallback)"
+        type: choice
+        options: [mt, md]
+        default: mt
+        required: true
+  schedule:
+    # Weekly keepalive (Monday 03:17 UTC / 12:17 KST) to refresh GitHub Actions 7-day cache LRU.
+    - cron: '17 3 * * 1'
+
+concurrency:
+  group: qt-static-cache-${{ inputs.crt_mode || 'mt' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  QT_VERSION: '6.12.1'
+  QTBASE_URL: 'https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz'
+  QTBASE_SHA256: 'cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53'
+  QTTRANS_SHA256: '5d537a0b849df9a0586fb20435ce232bc3e21e95025134f6ea8f5cc19622158a'
+
+jobs:
+  build-cache:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/Test-StaticQt.ps1
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Resolve kit parameters
+        id: kit
+        shell: pwsh
+        env:
+          INPUT_CRT: ${{ inputs.crt_mode || 'mt' }}
+        run: |
+          $crt = $env:INPUT_CRT
+          if ($crt -notin @('mt', 'md')) { throw "Invalid crt_mode: $crt" }
+          $prefix = if ($crt -eq 'mt') { 'C:\Qt\rp-static-min-mt-msvc2022_64' } else { 'C:\Qt\rp-static-min-msvc2022_64' }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "crt_mode=$crt"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "prefix=$prefix"
+
+      - name: Restore or save static Qt 6.12.1 cache
+        id: qt-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.kit.outputs.prefix }}
+          key: qt-6.12.1-msvc2022-x64-static-min-${{ steps.kit.outputs.crt_mode }}-v1-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
+
+      - name: Install Qt 6.12.1 translations reference (cache miss only)
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
+        with:
+          version: '6.12.1'
+          arch: win64_msvc2022_64
+
+      - name: Download and verify official Qt 6.12.1 qtbase source (cache miss only)
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path 'C:\Qt' -Force | Out-Null
+          $archive = 'C:\Qt\qtbase-everywhere-src-6.12.1.tar.xz'
+          & curl.exe -fsSL --retry 3 --retry-delay 5 -o $archive $env:QTBASE_URL
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download $env:QTBASE_URL" }
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -cne $env:QTBASE_SHA256) {
+            throw "qtbase SHA-256 mismatch: expected $env:QTBASE_SHA256, got $actual"
+          }
+          & tar.exe -xf $archive -C 'C:\Qt'
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to extract qtbase source archive.' }
+          $extracted = 'C:\Qt\qtbase-everywhere-src-6.12.1'
+          $target = 'C:\Qt\rp-static-6.12.1'
+          if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+          Move-Item -LiteralPath $extracted -Destination $target
+          Remove-Item -LiteralPath $archive -Force
+
+      - name: Build minimal static Qt 6.12.1 kit (cache miss only)
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          CRT_MODE: ${{ steps.kit.outputs.crt_mode }}
+          PREFIX: ${{ steps.kit.outputs.prefix }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' `
+              -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 x64 C++ tools missing' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $staticCrt = ($env:CRT_MODE -eq 'mt')
+          & pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -BuildQt -MinimalQt -StaticCrt:$staticCrt -AcceptQtLicense -BuildOnly
+          if ($LASTEXITCODE -ne 0) { throw "Static Qt build failed ($LASTEXITCODE)" }
+
+          $srcQm = Join-Path $env:QT_ROOT_DIR 'translations\qtbase_ko.qm'
+          if (!(Test-Path -LiteralPath $srcQm -PathType Leaf)) {
+            throw "Missing official qtbase_ko.qm at $srcQm"
+          }
+          $dstTransDir = Join-Path $env:PREFIX 'translations'
+          New-Item -ItemType Directory -Path $dstTransDir -Force | Out-Null
+          $dstQm = Join-Path $dstTransDir 'qtbase_ko.qm'
+          Copy-Item -LiteralPath $srcQm -Destination $dstQm -Force
+          $qmSha = (Get-FileHash -LiteralPath $dstQm -Algorithm SHA256).Hash.ToLowerInvariant()
+          $clVer = ((& cl.exe 2>&1 | Select-Object -First 1) -join '').Trim()
+          $cmakeVer = ((& cmake.exe --version | Select-Object -First 1) -join '').Trim()
+          $ninjaVer = ((& ninja.exe --version | Select-Object -First 1) -join '').Trim()
+          $crtLabel = if ($staticCrt) { 'MultiThreaded (/MT, -static-runtime)' } else { 'MultiThreadedDLL (/MD)' }
+          $info = @(
+            "Rusty Plumber Static Qt Build Metadata",
+            "qt_version: $env:QT_VERSION",
+            "profile: minimal (-no-feature-sql -no-feature-printsupport -no-feature-dbus -no-feature-timezone)",
+            "crt: $crtLabel",
+            "qtbase_archive: qtbase-everywhere-src-6.12.1.tar.xz",
+            "qtbase_sha256: $env:QTBASE_SHA256",
+            "qttranslations_reference_archive: qttranslations-everywhere-src-6.12.1.tar.xz",
+            "qttranslations_reference_sha256: $env:QTTRANS_SHA256",
+            "qtbase_ko_qm_source: install-qt-action (Qt 6.12.1 win64_msvc2022_64)",
+            "qtbase_ko_qm_sha256: $qmSha",
+            "msvc: $clVer",
+            "cmake: $cmakeVer",
+            "ninja: $ninjaVer",
+            "built_at_utc: $([DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ'))"
+          )
+          Set-Content -LiteralPath (Join-Path $env:PREFIX 'qt-static-build-info.txt') -Value $info -Encoding utf8
+
+      - name: Verify cached static Qt kit integrity
+        shell: pwsh
+        env:
+          PREFIX: ${{ steps.kit.outputs.prefix }}
+          CRT_MODE: ${{ steps.kit.outputs.crt_mode }}
+          CACHE_HIT: ${{ steps.qt-cache.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($rel in 'bin\qmake.exe', '.rp-qt-installed', 'translations\qtbase_ko.qm', 'qt-static-build-info.txt') {
+            $p = Join-Path $env:PREFIX $rel
+            if (!(Test-Path -LiteralPath $p -PathType Leaf)) {
+              throw "Missing expected static Qt kit file: $p"
+            }
+          }
+          $ver = (& (Join-Path $env:PREFIX 'bin\qmake.exe') -query QT_VERSION).Trim()
+          if ($ver -ne '6.12.1') { throw "Unexpected cached Qt version: $ver" }
+          $marker = (Get-Content -LiteralPath (Join-Path $env:PREFIX '.rp-qt-installed') -Raw).Trim()
+          $status = if ($env:CACHE_HIT -eq 'true') { 'Cache HIT (7-day LRU refreshed)' } else { 'Cache MISS (built and queued for save)' }
+          @(
+            "### Static Qt 6.12.1 Cache Summary ($env:CRT_MODE)",
+            "",
+            "- **Status**: $status",
+            "- **Prefix**: ``$env:PREFIX``",
+            "- **Fingerprint**: ``$marker``",
+            "- **Qt Version**: ``$ver``"
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

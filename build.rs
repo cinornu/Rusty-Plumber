@@ -175,11 +175,17 @@ fn main() {
     if let Some(qrc) = static_qt_i18n_qrc() {
         builder = builder.qrc(qrc);
     }
+    let static_crt = std::env::var("CARGO_CFG_TARGET_FEATURE")
+        .map(|f| f.split(',').any(|t| t.trim() == "crt-static"))
+        .unwrap_or(false);
     let builder = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         unsafe {
-            builder.cc_builder(|cc| {
+            builder.cc_builder(move |cc| {
                 cc.flag("/utf-8");
                 cc.flag("/EHsc");
+                if static_crt {
+                    cc.static_crt(true);
+                }
             })
         }
     } else {

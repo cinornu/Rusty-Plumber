@@ -3,6 +3,7 @@
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release -SingleExe
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release -StaticQt
+    pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release -StaticQt -StaticCrt
     같은 폴더의 build-windows.ps1이 실제 빌드를 담당한다.
 #>
 [CmdletBinding()]
@@ -13,6 +14,7 @@ param(
     [string] $Qmake = 'C:\Qt\6.12.1\msvc2022_64\bin\qmake.exe',
     [switch] $SingleExe,
     [switch] $StaticQt,
+    [switch] $StaticCrt,
     [switch] $AllowMissingQtTranslations
 )
 
@@ -24,8 +26,15 @@ if ($StaticQt -and $SingleExe) {
 if ($AllowMissingQtTranslations -and !$StaticQt) {
     throw '-AllowMissingQtTranslations는 -StaticQt와 함께 사용해야 합니다.'
 }
+if ($StaticCrt -and !$StaticQt) {
+    throw '-StaticCrt는 -StaticQt와 함께 사용해야 합니다.'
+}
 if ($StaticQt -and !$PSBoundParameters.ContainsKey('Qmake')) {
-    $Qmake = 'C:\Qt\rp-static-min-msvc2022_64\bin\qmake.exe'
+    $Qmake = if ($StaticCrt) {
+        'C:\Qt\rp-static-min-mt-msvc2022_64\bin\qmake.exe'
+    } else {
+        'C:\Qt\rp-static-min-msvc2022_64\bin\qmake.exe'
+    }
 }
 $Mode = $Mode.ToLowerInvariant()
 $root = Split-Path -Parent $PSScriptRoot
@@ -86,7 +95,7 @@ try {
     # 같은 PowerShell에서 원본을 한 번만 호출한다. 원본의 throw는 아래 catch로 전달된다.
     # Cargo 진행 출력과 Write-Host의 생성 기록을 한 줄씩 보관해 실패해도 로그를 남긴다.
     $PSNativeCommandUseErrorActionPreference = $false
-    & $builder -Mode $Mode -Qmake $Qmake -SingleExe:$SingleExe -StaticQt:$StaticQt -AllowMissingQtTranslations:$AllowMissingQtTranslations *>&1 |
+    & $builder -Mode $Mode -Qmake $Qmake -SingleExe:$SingleExe -StaticQt:$StaticQt -StaticCrt:$StaticCrt -AllowMissingQtTranslations:$AllowMissingQtTranslations *>&1 |
         ForEach-Object {
             $line = [string]$_ -replace '\x1b\[[0-9;]*m', ''
             if ($_ -is [Management.Automation.WarningRecord]) { $line = "WARNING: $line" }
@@ -176,7 +185,7 @@ $details += $messages -match 'test result:|\.\.\. ignored|warning|경고|Skippin
 $result = if ($status) { '실패' } else { '성공' }
 $heading = "## $started Windows x64 $Mode $result"
 if ($SingleExe) { $heading += ' (SingleExe)' }
-if ($StaticQt) { $heading += ' (StaticQt)' }
+if ($StaticQt) { $heading += if ($StaticCrt) { ' (StaticQt/MT)' } else { ' (StaticQt/MD)' } }
 $entry = @('', $heading, '', '```text') + $details + @('```')
 $entry | Write-Host
 if (!(Test-Path -LiteralPath $report)) {

@@ -5,6 +5,8 @@ param(
     [switch] $CheckParser,
     [switch] $BuildQt,
     [switch] $MinimalQt,
+    [switch] $StaticCrt,
+    [switch] $BuildOnly,
     [switch] $AcceptQtLicense,
     [switch] $MeasureSize
 )
@@ -38,10 +40,13 @@ function Get-LinkInputs([string] $Makefile) {
     $libs
 }
 
-function Test-Imports([string[]] $Dump) {
+function Test-Imports([string[]] $Dump, [bool] $RequireStaticCrt = $false) {
     $dlls = @(@($Dump.Trim()) -match '^[^\s]+\.dll$')
-    if (!$dlls.Count -or ($dlls -match '^(Qt\d|qwindows\.|qoffscreen\.)')) {
+    if (!$dlls.Count -or ($dlls -match '^(Qt\d|qwindows\.|qoffscreen\.|qjpeg\.)')) {
         throw "Invalid or dynamic Qt import list: $dlls"
+    }
+    if ($RequireStaticCrt -and ($dlls -match '^(?:MSVCP|VCRUNTIME|CONCRT)140(?:_\d+)?\.dll$')) {
+        throw "Static CRT (/MT) build unexpectedly imports VC++ runtime DLL(s): $dlls"
     }
     $dlls
 }
@@ -59,12 +64,23 @@ function Get-QtDisabledFeatures([string] $Profile) {
     return @()
 }
 
-function Get-QtKitFingerprint([string] $Profile) {
-    $features = (Get-QtDisabledFeatures $Profile | ForEach-Object { "$_=off" }) -join ','
-    return "Rusty Plumber Qt 6.12.1 x64 MSVC /MD profile=$Profile features=$features"
+function Get-QtCrtTag([bool] $UseStaticCrt = $false) {
+    if ($UseStaticCrt) { return 'MT' }
+    return 'MD'
 }
 
-function Test-QtKitReady([string] $ReadyPath, [string] $Profile) {
+function Get-QtCrtName([bool] $UseStaticCrt = $false) {
+    if ($UseStaticCrt) { return 'MultiThreaded' }
+    return 'MultiThreadedDLL'
+}
+
+function Get-QtKitFingerprint([string] $Profile, [bool] $UseStaticCrt = $false) {
+    $features = (Get-QtDisabledFeatures $Profile | ForEach-Object { "$_=off" }) -join ','
+    $crtTag = Get-QtCrtTag $UseStaticCrt
+    return "Rusty Plumber Qt 6.12.1 x64 MSVC /$crtTag profile=$Profile features=$features"
+}
+
+function Test-QtKitReady([string] $ReadyPath, [string] $Profile, [bool] $UseStaticCrt = $false) {
     $item = Get-Item -LiteralPath $ReadyPath -Force -ErrorAction SilentlyContinue
     if (!$item) { return $false }
     if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -72,9 +88,9 @@ function Test-QtKitReady([string] $ReadyPath, [string] $Profile) {
     }
     $raw = Get-Content -LiteralPath $ReadyPath -Raw
     $content = if ($null -eq $raw) { '' } else { $raw }
-    $expected = Get-QtKitFingerprint $Profile
+    $expected = Get-QtKitFingerprint $Profile $UseStaticCrt
     if ($content.Trim() -ceq $expected) { return $true }
-    if ($content -eq '' -and $Profile -eq 'standard') { return $true }
+    if ($content -eq '' -and $Profile -eq 'standard' -and !$UseStaticCrt) { return $true }
     throw "Incompatible Qt kit marker at ${ReadyPath}: expected '$expected', found '$($content.Trim())'. Move the kit directory aside and retry."
 }
 
@@ -87,16 +103,17 @@ function Assert-QtCache([string] $Cache, [hashtable] $Expected) {
     }
 }
 
-function Test-QtOwnedDirectory([string] $Directory, [string] $Role) {
+function Test-QtOwnedDirectory([string] $Directory, [string] $Role, [bool] $UseStaticCrt = $false) {
     $item = Get-Item -LiteralPath $Directory -Force -ErrorAction SilentlyContinue
     if (!$item) { return $false }
     if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
         throw "Not a regular Qt $Role directory: $Directory"
     }
     $owner = Join-Path $Directory $qtFolderMark
+    $crtTag = Get-QtCrtTag $UseStaticCrt
     if (!(Test-Path -LiteralPath $owner -PathType Leaf) -or
         ((Get-Item -LiteralPath $owner -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-        (Get-Content -LiteralPath $owner -Raw) -cne "Rusty Plumber Qt 6.12.1 x64 MSVC /MD $Role") {
+        (Get-Content -LiteralPath $owner -Raw) -cne "Rusty Plumber Qt 6.12.1 x64 MSVC /$crtTag $Role") {
         throw "Not a script-owned Qt $Role directory: $Directory. Move it aside or use -Qmake."
     }
     if (Get-ChildItem -LiteralPath $Directory -Force -Recurse -Attributes ReparsePoint | Select-Object -First 1) {
@@ -105,9 +122,10 @@ function Test-QtOwnedDirectory([string] $Directory, [string] $Role) {
     return $true
 }
 
-function New-QtOwnedDirectory([string] $Directory, [string] $Role) {
+function New-QtOwnedDirectory([string] $Directory, [string] $Role, [bool] $UseStaticCrt = $false) {
     New-Item -ItemType Directory -Path $Directory | Out-Null
-    Set-Content -LiteralPath (Join-Path $Directory $qtFolderMark) -NoNewline -Value "Rusty Plumber Qt 6.12.1 x64 MSVC /MD $Role"
+    $crtTag = Get-QtCrtTag $UseStaticCrt
+    Set-Content -LiteralPath (Join-Path $Directory $qtFolderMark) -NoNewline -Value "Rusty Plumber Qt 6.12.1 x64 MSVC /$crtTag $Role"
 }
 
 function Invoke-QtStep([string] $Step, [string] $Tool, [string[]] $Arguments) {
@@ -116,7 +134,7 @@ function Invoke-QtStep([string] $Step, [string] $Tool, [string[]] $Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Step failed (exit $LASTEXITCODE)." }
 }
 
-function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix, [string] $Profile = 'standard') {
+function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix, [string] $Profile = 'standard', [bool] $UseStaticCrt = $false) {
     foreach ($directory in 'C:\Qt', $Source, "$Source\src", "$Source\src\corelib") {
         $item = Get-Item -LiteralPath $directory -Force
         if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
@@ -139,12 +157,12 @@ function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix, [st
     foreach ($tool in 'cl.exe', 'link.exe', 'rc.exe', 'dumpbin.exe', 'cargo.exe') {
         Get-Command $tool -CommandType Application | Out-Null
     }
-    $ownsPrefix = Test-QtOwnedDirectory $Prefix 'install'
+    $ownsPrefix = Test-QtOwnedDirectory $Prefix 'install' $UseStaticCrt
     $qmakeExe = "$Prefix\bin\qmake.exe"
     $ready = "$Prefix\.rp-qt-installed"
-    $isReady = $ownsPrefix -and (Test-QtKitReady $ready $Profile)
+    $isReady = $ownsPrefix -and (Test-QtKitReady $ready $Profile $UseStaticCrt)
     if (!$isReady) {
-        $ownsBuild = Test-QtOwnedDirectory $Build 'build'
+        $ownsBuild = Test-QtOwnedDirectory $Build 'build' $UseStaticCrt
         if ($env:DESTDIR) { throw 'Unset DESTDIR before building and installing Qt.' }
         $cmake = (Get-Command cmake.exe -CommandType Application | Select-Object -First 1).Source
         $ninja = (Get-Command ninja.exe -CommandType Application | Select-Object -First 1).Source
@@ -164,6 +182,7 @@ function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix, [st
             throw "Expected Ninja 1.10 or newer: $ninjaVersion"
         }
         Invoke-QtStep 'Python 3 check' $python @('-c', 'import sys; sys.exit(sys.version_info.major != 3)')
+        $crtName = Get-QtCrtName $UseStaticCrt
         $expected = @{
             CMAKE_HOME_DIRECTORY = $Source
             CMAKE_CACHEFILE_DIR = $Build
@@ -171,24 +190,30 @@ function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix, [st
             CMAKE_GENERATOR = 'Ninja'
             CMAKE_BUILD_TYPE = 'Release'
             BUILD_SHARED_LIBS = 'OFF'
-            CMAKE_MSVC_RUNTIME_LIBRARY = 'MultiThreadedDLL'
+            CMAKE_MSVC_RUNTIME_LIBRARY = $crtName
+        }
+        if ($UseStaticCrt) {
+            $expected['FEATURE_static_runtime'] = 'ON'
         }
         foreach ($feat in Get-QtDisabledFeatures $Profile) {
             $expected["FEATURE_$feat"] = 'OFF'
         }
-        if (!$ownsBuild) { New-QtOwnedDirectory $Build 'build' }
+        if (!$ownsBuild) { New-QtOwnedDirectory $Build 'build' $UseStaticCrt }
         # A marked build may be resumed, but never trust a cache relocated from another tree.
         $cache = "$Build\CMakeCache.txt"
         if (Test-Path -LiteralPath $cache) { Assert-QtCache (Get-Content -LiteralPath $cache -Raw) $expected }
         if (!(Test-Path -LiteralPath "$Build\.rp-qt-configured" -PathType Leaf)) {
             $configure = @('-prefix', $Prefix, '-opensource', '-static', '-release', '-platform', 'win32-msvc',
                 '-cmake-generator', 'Ninja', '-nomake', 'tests', '-nomake', 'examples')
+            if ($UseStaticCrt) {
+                $configure += '-static-runtime'
+            }
             foreach ($feat in Get-QtDisabledFeatures $Profile) {
                 $configure += "-no-feature-$feat"
             }
             if ($AcceptQtLicense) { $configure += '-confirm-license' }
             $configure += @('--', '-DCMAKE_C_COMPILER=cl.exe', '-DCMAKE_CXX_COMPILER=cl.exe',
-                '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreadedDLL')
+                "-DCMAKE_MSVC_RUNTIME_LIBRARY=$crtName")
             Push-Location $Build
             try { Invoke-QtStep 'Qt configure' "$Source\configure.bat" $configure } finally { Pop-Location }
             Assert-QtCache (Get-Content -LiteralPath $cache -Raw) $expected
@@ -197,16 +222,16 @@ function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix, [st
             throw "Missing CMake cache in configured Qt build: $Build. Move it aside and retry."
         }
         Invoke-QtStep 'Qt build' $cmake @('--build', $Build, '--config', 'Release', '--parallel')
-        if (!(Test-QtOwnedDirectory $Build 'build')) { throw "Qt build directory disappeared: $Build" }
+        if (!(Test-QtOwnedDirectory $Build 'build' $UseStaticCrt)) { throw "Qt build directory disappeared: $Build" }
         Assert-QtCache (Get-Content -LiteralPath $cache -Raw) $expected
-        if (!$ownsPrefix) { New-QtOwnedDirectory $Prefix 'install' }
-        if (!(Test-QtOwnedDirectory $Prefix 'install')) { throw "Qt install directory disappeared: $Prefix" }
+        if (!$ownsPrefix) { New-QtOwnedDirectory $Prefix 'install' $UseStaticCrt }
+        if (!(Test-QtOwnedDirectory $Prefix 'install' $UseStaticCrt)) { throw "Qt install directory disappeared: $Prefix" }
         Invoke-QtStep 'Qt install' $cmake @('--install', $Build, '--config', 'Release', '--prefix', $Prefix)
     } else {
         Write-Host "Reusing installed Qt kit: $Prefix"
     }
 
-    if (!(Test-QtOwnedDirectory $Prefix 'install') -or !(Test-Path -LiteralPath $qmakeExe -PathType Leaf)) {
+    if (!(Test-QtOwnedDirectory $Prefix 'install' $UseStaticCrt) -or !(Test-Path -LiteralPath $qmakeExe -PathType Leaf)) {
         throw "Qt install did not provide $qmakeExe."
     }
     $version = Invoke-QtStep 'Installed qmake version check' $qmakeExe @('-query', 'QT_VERSION')
@@ -214,7 +239,7 @@ function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix, [st
     if ($version -ne '6.12.1' -or !$location -or $location.Replace('\','/') -ne $Prefix.Replace('\','/')) {
         throw "Unexpected installed qmake version or prefix: $version at $location."
     }
-    $fingerprint = Get-QtKitFingerprint $Profile
+    $fingerprint = Get-QtKitFingerprint $Profile $UseStaticCrt
     Set-Content -LiteralPath $ready -NoNewline -Value $fingerprint
 }
 
@@ -229,9 +254,14 @@ if ($CheckParser) {
         throw 'Invalid link inputs accepted.'
     }
     if ((Test-Imports @('    KERNEL32.dll','  Summary')) -ne 'KERNEL32.dll') { throw 'Invalid imports.' }
+    if ((Test-Imports @('    KERNEL32.dll','    api-ms-win-crt-runtime-l1-1-0.dll','  Summary') $true).Count -ne 2) { throw 'Valid /MT imports rejected.' }
     foreach ($bad in ' Qt6Core.dll','qwindows.dll','Summary') {
         try { Test-Imports @($bad) } catch { continue }
         throw 'Invalid imports accepted.'
+    }
+    foreach ($badMt in '    VCRUNTIME140.dll','    VCRUNTIME140_1.dll','    MSVCP140.dll','    MSVCP140_1.dll') {
+        try { Test-Imports @('    KERNEL32.dll', $badMt) $true } catch { continue }
+        throw "Dynamic VC++ runtime accepted in /MT mode: $badMt"
     }
     Write-Host 'PASS qmake link inputs and dumpbin import checks'
 
@@ -274,6 +304,14 @@ if ($CheckParser) {
         if (!$minimalRejected) { throw 'Empty marker accepted for minimal kit.' }
         Set-Content -LiteralPath $marker -NoNewline -Value (Get-QtKitFingerprint 'minimal')
         if (!(Test-QtKitReady $marker 'minimal')) { throw 'Matching minimal marker rejected.' }
+        $mtMismatchRejected = $false
+        try { [void](Test-QtKitReady $marker 'minimal' $true) } catch { $mtMismatchRejected = $true }
+        if (!$mtMismatchRejected) { throw '/MD marker accepted for /MT kit.' }
+        Set-Content -LiteralPath $marker -NoNewline -Value (Get-QtKitFingerprint 'minimal' $true)
+        if (!(Test-QtKitReady $marker 'minimal' $true)) { throw 'Matching /MT minimal marker rejected.' }
+        $mdMismatchRejected = $false
+        try { [void](Test-QtKitReady $marker 'minimal' $false) } catch { $mdMismatchRejected = $true }
+        if (!$mdMismatchRejected) { throw '/MT marker accepted for /MD kit.' }
         $mismatchRejected = $false
         try { [void](Test-QtKitReady $marker 'standard') } catch { $mismatchRejected = $true }
         if (!$mismatchRejected) { throw 'Mismatched kit marker accepted.' }
@@ -301,6 +339,8 @@ if (!$IsWindows) {
 }
 if ($BuildQt -and $PSBoundParameters.ContainsKey('Qmake')) { throw 'Use either -BuildQt or -Qmake, not both.' }
 if ($MinimalQt -and !$BuildQt) { throw '-MinimalQt requires -BuildQt.' }
+if ($BuildOnly -and !$BuildQt) { throw '-BuildOnly requires -BuildQt.' }
+if ($BuildOnly -and $MeasureSize) { throw '-BuildOnly cannot be combined with -MeasureSize.' }
 if ($AcceptQtLicense -and !$BuildQt) { throw '-AcceptQtLicense requires -BuildQt.' }
 if (!$BuildQt -and !$Qmake) { throw 'Specify -Qmake from a static Qt 6.12.1 MSVC x64 installation, or use -BuildQt.' }
 $oldQmake = $env:QMAKE
@@ -310,6 +350,8 @@ $oldPlugins = $env:QT_PLUGIN_PATH
 $oldQpa = $env:QT_QPA_PLATFORM_PLUGIN_PATH
 $oldOpt = $env:CARGO_PROFILE_RELEASE_OPT_LEVEL
 $oldTranslations = $env:RP_QT_TRANSLATIONS_DIR
+$oldRustFlags = $env:RUSTFLAGS
+$oldEncFlags = $env:CARGO_ENCODED_RUSTFLAGS
 Push-Location "$PSScriptRoot/.."
 try {
     if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
@@ -342,17 +384,27 @@ try {
     $kitProfile = if ($BuildQt) { if ($MinimalQt) { 'minimal' } else { 'standard' } } else { 'external' }
     if ($BuildQt) {
         $env:QMAKE = $null
-        $buildDir = if ($MinimalQt) { 'C:\Qt\rp-static-min-build' } else { 'C:\Qt\rp-static-build' }
-        $prefix = if ($MinimalQt) { 'C:\Qt\rp-static-min-msvc2022_64' } else { 'C:\Qt\rp-static-msvc2022_64' }
-        $mutexName = if ($MinimalQt) { 'Global\RustyPlumber.StaticQt.Min.6.12.1' } else { 'Global\RustyPlumber.StaticQt.6.12.1' }
+        $suffix = if ($MinimalQt) { 'min' } else { '' }
+        $crtSuffix = if ($StaticCrt) { 'mt' } else { '' }
+        $tagParts = @('rp-static')
+        if ($suffix) { $tagParts += $suffix }
+        if ($crtSuffix) { $tagParts += $crtSuffix }
+        $tag = $tagParts -join '-'
+        $buildDir = "C:\Qt\$tag-build"
+        $prefix = "C:\Qt\$tag-msvc2022_64"
+        $mutexName = "Global\RustyPlumber.StaticQt.$tag.6.12.1"
         $mutex = [Threading.Mutex]::new($false, $mutexName)
         try {
             try { $locked = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $locked = $true }
             if (!$locked) { throw 'Another -BuildQt run is using the dedicated Qt directories.' }
-            try { Build-StaticQt 'C:\Qt\rp-static-6.12.1' $buildDir $prefix $kitProfile }
+            try { Build-StaticQt 'C:\Qt\rp-static-6.12.1' $buildDir $prefix $kitProfile $StaticCrt.IsPresent }
             finally { $mutex.ReleaseMutex() }
         } finally { $mutex.Dispose() }
         $Qmake = "$prefix\bin\qmake.exe"
+        if ($BuildOnly) {
+            Write-Host "Static Qt kit ready: $prefix ($kitProfile, $(Get-QtCrtName $StaticCrt.IsPresent))"
+            return
+        }
     }
     $env:QMAKE = (Get-Command $Qmake -CommandType Application | Select-Object -First 1).Source
     $env:PATH = "$(Split-Path $env:QMAKE);$toolPath"
@@ -373,13 +425,21 @@ try {
         }
     } catch {}
     $target = 'x86_64-pc-windows-msvc'
-    $outRel = if ($MinimalQt) { 'target/static-qt-min' } else { 'target/static-qt' }
+    $outRel = if ($MinimalQt -and $StaticCrt) { 'target/static-qt-min-mt' }
+              elseif ($StaticCrt) { 'target/static-qt-mt' }
+              elseif ($MinimalQt) { 'target/static-qt-min' }
+              else { 'target/static-qt' }
     $out = (New-Item -Force -ItemType Directory -Path $outRel).FullName
     $probe = Join-Path $out ([guid]::NewGuid().ToString())
     New-Item -ItemType Directory -Path $probe | Out-Null
     Push-Location $probe
     try {
-        @'
+        $crtCheck = if ($StaticCrt) {
+            '!qtConfig(static_runtime):error(Expected static_runtime Qt (/MT))'
+        } else {
+            'qtConfig(static_runtime):error(Expected dynamic-runtime Qt (/MD))'
+        }
+        @"
 TEMPLATE = app
 CONFIG -= debug debug_and_release import_plugins
 CONFIG += release console
@@ -387,16 +447,19 @@ CONFIG += release console
 !equals(QT_ARCH, x86_64):error(Expected x64)
 !equals(QT_VERSION, 6.12.1):error(Expected Qt 6.12.1)
 !qtConfig(static):error(Expected static Qt)
+$crtCheck
 QT = core gui widgets opengl openglwidgets
 QTPLUGIN = qwindows qoffscreen qjpeg
-'@ | Set-Content -Encoding ascii probe.pro
+"@ | Set-Content -Encoding ascii probe.pro
         & $env:QMAKE -nocache -o Makefile probe.pro
         if ($LASTEXITCODE) { throw 'Static Qt configuration rejected.' }
         $libs = @(Get-LinkInputs (Get-Content -LiteralPath Makefile -Raw))
     } finally { Pop-Location }
 
     Write-Host "Qt link inputs: $libs"
-    $flags = foreach ($lib in $libs) { '-C'; "link-arg=$lib" }
+    $flags = @()
+    if ($StaticCrt) { $flags += '-C', 'target-feature=+crt-static' }
+    $flags += foreach ($lib in $libs) { '-C'; "link-arg=$lib" }
     $variants = if ($MeasureSize) { '3', 's', 'z' } else { 'default' }
     $buildPluginPath = $env:QT_PLUGIN_PATH
     $buildQpaPath = $env:QT_QPA_PLATFORM_PLUGIN_PATH
@@ -418,14 +481,16 @@ QTPLUGIN = qwindows qoffscreen qjpeg
             $buildFlags += '-C', "link-arg=/MAP:$map"
             Write-Host "Measuring release opt-level $variant"
         }
-        & cargo rustc --locked --release --target $target --target-dir $buildOut --bin rusty-plumber -- @buildFlags
+        $env:RUSTFLAGS = $null
+        $env:CARGO_ENCODED_RUSTFLAGS = ($buildFlags -join [char]0x1f)
+        & cargo build --locked --release --target $target --target-dir $buildOut --bin rusty-plumber
         if ($LASTEXITCODE) { throw 'CXX-Qt static link failed.' }
 
         $exe = Join-Path $appProbe 'rusty-plumber.exe'
         Copy-Item -LiteralPath "$buildOut/$target/release/rusty-plumber.exe" -Destination $exe
         $dump = & dumpbin.exe /nologo /dependents $exe
         if ($LASTEXITCODE) { throw 'dumpbin failed.' }
-        $imports = Test-Imports $dump
+        $imports = Test-Imports $dump $StaticCrt.IsPresent
         Write-Host "DLL imports: $imports"
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
         $env:QT_PLUGIN_PATH = $null
@@ -461,7 +526,9 @@ QTPLUGIN = qwindows qoffscreen qjpeg
             $report = & (Join-Path $PSScriptRoot 'Measure-StaticQt.ps1') -Exe $exe -Map $map -AllowMapFallback
             $mapStatus = if ($report.PSObject.Properties['ModuleEstimatedBytes']) { 'ok' } else { 'unavailable' }
             $disabledFeatures = @(Get-QtDisabledFeatures $kitProfile | ForEach-Object { "-no-feature-$_" })
-            $crtLabel = if ($kitProfile -eq 'external') { 'unknown' } else { 'MultiThreadedDLL' }
+            $crtLabel = if ($kitProfile -eq 'external') {
+                if ($StaticCrt) { 'MultiThreaded' } else { 'MultiThreadedDLL' }
+            } else { Get-QtCrtName $StaticCrt.IsPresent }
             $report | Add-Member -NotePropertyMembers @{
                 OptLevel = $variant
                 Bench = $bench
@@ -485,5 +552,7 @@ QTPLUGIN = qwindows qoffscreen qjpeg
     $env:QT_PLUGIN_PATH = $oldPlugins
     $env:QT_QPA_PLATFORM_PLUGIN_PATH = $oldQpa
     $env:RP_QT_TRANSLATIONS_DIR = $oldTranslations
+    $env:RUSTFLAGS = $oldRustFlags
+    $env:CARGO_ENCODED_RUSTFLAGS = $oldEncFlags
     if ($MeasureSize) { $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = $oldOpt }
 }

@@ -23,7 +23,7 @@ Windows 정적 링크 빌드(`-StaticQt`)는 Qt 6.12.1(`qtbase`)의 Core, Gui, W
 - **libpng 1.6.59** — Libpng AND libpng-2.0
 - **zlib 1.4** — Zlib
 
-정적 빌드를 외부에 공개 배포할 때는 GPL-3.0-only 제6조(d)에 따라 앱의 오프라인 소스 묶음(`rusty-plumber-<태그>-source.tar.gz`)과 함께 실제 빌드에 사용한 Qt 대응 소스(`qtbase-everywhere-src-6.12.1.tar.xz`, `qtbase_ko.qm` 내장 시 `qttranslations-everywhere-src-6.12.1.tar.xz`), 정적 Qt 구성·빌드 메타데이터 및 `SHA256SUMS.txt`를 동일한 배포 위치에서 제공한다. 상류 링크만으로 대응 소스 제공을 대체하지 않는다.
+정적 빌드를 외부에 공개 배포할 때는 GPL-3.0-only 제6조(d)에 따라 앱의 오프라인 소스 묶음(`rusty-plumber-<태그>-source.tar.gz`)과 함께 실제 빌드에 사용한 Qt 대응 소스(`qtbase-everywhere-src-6.12.1.tar.xz`, `qtbase_ko.qm` 내장 시 `qttranslations-everywhere-src-6.12.1.tar.xz`), 정적 Qt 구성·빌드 메타데이터(`qt-static-build-info.txt`) 및 `SHA256SUMS.txt`를 동일한 배포 위치(GitHub Releases, `.github/workflows/release.yml` 자동 첨부)에서 제공한다. 상류 링크만으로 대응 소스 제공을 대체하지 않는다.
 
 ## 터미널 고정폭 글꼴
 

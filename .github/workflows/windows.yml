@@ -8,8 +8,20 @@ on:
         options: [test, release]
         default: test
         required: true
+      qt_mode:
+        description: "Qt linkage mode (static: 0-DLL minimal kit from cache, dynamic: legacy DLL build)"
+        type: choice
+        options: [static, dynamic]
+        default: static
+        required: true
+      crt_mode:
+        description: "MSVC CRT mode for static Qt (mt: static CRT 0-DLL, md: dynamic VC++ CRT fallback)"
+        type: choice
+        options: [mt, md]
+        default: mt
+        required: true
       single_exe:
-        description: Also build a self-extracting EXE
+        description: "Also build a self-extracting C# EXE (dynamic mode only)"
         type: boolean
         default: false
 
@@ -21,36 +33,96 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: jurplel/install-qt-action@v4
+
+      - name: Validate workflow inputs
+        id: cfg
+        shell: pwsh
+        env:
+          QT_MODE: ${{ inputs.qt_mode }}
+          CRT_MODE: ${{ inputs.crt_mode }}
+          SINGLE_EXE: ${{ inputs.single_exe }}
+        run: |
+          if ($env:QT_MODE -eq 'static' -and $env:SINGLE_EXE -eq 'true') {
+            throw 'single_exe is only supported when qt_mode=dynamic; static mode already produces a 0-DLL single-EXE Portable ZIP.'
+          }
+          $prefix = if ($env:CRT_MODE -eq 'mt') { 'C:\Qt\rp-static-min-mt-msvc2022_64' } else { 'C:\Qt\rp-static-min-msvc2022_64' }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "prefix=$prefix"
+
+      - name: Restore cached static Qt 6.12.1 kit
+        id: qt-cache
+        if: inputs.qt_mode == 'static'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.cfg.outputs.prefix }}
+          key: qt-6.12.1-msvc2022-x64-static-min-${{ inputs.crt_mode }}-v1-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
+
+      - name: Require static Qt cache hit
+        if: inputs.qt_mode == 'static' && steps.qt-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          CRT_MODE: ${{ inputs.crt_mode }}
+        run: |
+          throw "Static Qt cache miss (crt_mode=$env:CRT_MODE). Run the 'Qt Static Cache (Windows x64)' workflow (qt-static-cache.yml) first with crt_mode=$env:CRT_MODE."
+
+      - name: Install dynamic Qt 6.12.1
+        if: inputs.qt_mode == 'dynamic'
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
         with:
           version: '6.12.1'
           arch: win64_msvc2022_64
-      - name: Test launcher cache recovery
-        if: inputs.single_exe
+
+      - name: Test launcher cache recovery (dynamic SingleExe only)
+        if: inputs.qt_mode == 'dynamic' && inputs.single_exe
         shell: pwsh
         run: ./scripts/test-windows-launcher.ps1
+
       - name: Build and verify Windows package
-        shell: cmd
+        shell: pwsh
         env:
           BUILD_MODE: ${{ inputs.mode }}
-          EXE_OPTION: ${{ inputs.single_exe && '-SingleExe' || '' }}
+          QT_MODE: ${{ inputs.qt_mode }}
+          CRT_MODE: ${{ inputs.crt_mode }}
+          SINGLE_EXE: ${{ inputs.single_exe }}
+          STATIC_PREFIX: ${{ steps.cfg.outputs.prefix }}
           RP_REQUIRE_MANIFEST_INTEROP: ${{ inputs.mode == 'test' && '1' || '' }}
         run: |
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
-          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal || exit /b 1
-          set "RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-msvc"
-          pwsh -NoProfile -File scripts\build-windows.ps1 %BUILD_MODE% -Qmake "%QT_ROOT_DIR%\bin\qmake.exe" %EXE_OPTION%
+          $ErrorActionPreference = 'Stop'
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -version '[17.0,18.0)' `
+              -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio 2022 x64 C++ tools missing' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          & rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'rustup toolchain install failed' }
+          $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
+          if ($env:QT_MODE -eq 'static') {
+            $qmake = Join-Path $env:STATIC_PREFIX 'bin\qmake.exe'
+            $staticCrt = ($env:CRT_MODE -eq 'mt')
+            & pwsh -NoProfile -File scripts\build-windows.ps1 $env:BUILD_MODE -Qmake $qmake -StaticQt -StaticCrt:$staticCrt
+          } else {
+            $qmake = Join-Path $env:QT_ROOT_DIR 'bin\qmake.exe'
+            $single = ($env:SINGLE_EXE -eq 'true')
+            & pwsh -NoProfile -File scripts\build-windows.ps1 $env:BUILD_MODE -Qmake $qmake -SingleExe:$single
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Windows build failed ($LASTEXITCODE)" }
+
       - name: Summarize package metrics
         shell: pwsh
         env:
           BUILD_MODE: ${{ inputs.mode }}
+          QT_MODE: ${{ inputs.qt_mode }}
+          CRT_MODE: ${{ inputs.crt_mode }}
           SINGLE_EXE: ${{ inputs.single_exe }}
         run: |
           Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zipPath = "target/rusty-plumber-windows-x64-$env:BUILD_MODE.zip"
+          $zipPath = if ($env:QT_MODE -eq 'static') {
+            "target/rusty-plumber-windows-x64-static-$env:BUILD_MODE.zip"
+          } else {
+            "target/rusty-plumber-windows-x64-$env:BUILD_MODE.zip"
+          }
           $zipInfo = Get-Item -LiteralPath $zipPath
           $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
           $arc = [IO.Compression.ZipFile]::OpenRead($zipPath)
@@ -59,36 +131,50 @@ jobs:
             $expanded = ($entries | Measure-Object -Property Length -Sum).Sum
             $dlls = @($entries | Where-Object { $_.FullName -like '*.dll' } | Sort-Object Length -Descending)
           } finally { $arc.Dispose() }
+          $label = if ($env:QT_MODE -eq 'static') { "static/$env:CRT_MODE" } else { 'dynamic' }
           $lines = @(
-            "### Windows x64 ($env:BUILD_MODE) Package Summary",
+            "### Windows x64 ($env:BUILD_MODE · $label) Package Summary",
             "",
             "- **ZIP**: ``$($zipInfo.Name)`` — $($zipInfo.Length) bytes ($([Math]::Round($zipInfo.Length / 1MB, 2)) MiB), expanded $expanded bytes ($([Math]::Round($expanded / 1MB, 2)) MiB), $($entries.Count) files, $($dlls.Count) DLLs",
             "- **ZIP SHA-256**: ``$zipHash``"
           )
-          if ($env:SINGLE_EXE -eq 'true') {
+          if ($env:QT_MODE -eq 'dynamic' -and $env:SINGLE_EXE -eq 'true') {
             $exePath = "target/rusty-plumber-windows-x64-$env:BUILD_MODE.exe"
             $exeInfo = Get-Item -LiteralPath $exePath
             $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exePath).Hash.ToLowerInvariant()
             $lines += "- **Single EXE**: ``$($exeInfo.Name)`` — $($exeInfo.Length) bytes ($([Math]::Round($exeInfo.Length / 1MB, 2)) MiB)"
             $lines += "- **EXE SHA-256**: ``$exeHash``"
           }
-          $lines += ""
-          $lines += "| DLL | Uncompressed | Compressed |"
-          $lines += "|---|---:|---:|"
-          foreach ($d in ($dlls | Select-Object -First 10)) {
-            $lines += "| ``$($d.FullName)`` | $($d.Length) B | $($d.CompressedLength) B |"
+          if ($dlls.Count -gt 0) {
+            $lines += ""
+            $lines += "| DLL | Uncompressed | Compressed |"
+            $lines += "|---|---:|---:|"
+            foreach ($d in ($dlls | Select-Object -First 10)) {
+              $lines += "| ``$($d.FullName)`` | $($d.Length) B | $($d.CompressedLength) B |"
+            }
           }
           $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
-      - uses: actions/upload-artifact@v7
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.qt_mode == 'static'
+        with:
+          name: rusty-plumber-windows-x64-static-${{ inputs.crt_mode }}-${{ inputs.mode }}
+          path: target/rusty-plumber-windows-x64-static-${{ inputs.mode }}.zip
+          if-no-files-found: error
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.qt_mode == 'dynamic'
         with:
           name: rusty-plumber-windows-x64-${{ inputs.mode }}
           path: target/rusty-plumber-windows-x64-${{ inputs.mode }}.zip
           if-no-files-found: error
-          archive: false
-      - uses: actions/upload-artifact@v7
-        if: inputs.single_exe
+          compression-level: 0
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: inputs.qt_mode == 'dynamic' && inputs.single_exe
         with:
           name: rusty-plumber-windows-x64-${{ inputs.mode }}-exe
           path: target/rusty-plumber-windows-x64-${{ inputs.mode }}.exe
           if-no-files-found: error
-          archive: false
+          compression-level: 0

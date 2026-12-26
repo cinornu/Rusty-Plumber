@@ -2,11 +2,10 @@
 
 ## 직접 빌드한 앱 실행
 
-Windows x64에서는 테스트 또는 릴리스 ZIP 전체를 하나의 폴더에 풀고 **rusty-plumber.exe**를 실행한다. DLL과 platforms 폴더를 실행 파일과 함께 둔다. MSVC 런타임 누락 메시지가 나오면 [Microsoft Visual C++ x64 재배포 패키지](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)를 설치한다.
+Windows x64 정식 배포본(**정적 0-DLL Portable ZIP**, `rusty-plumber-<버전>-windows-x64-portable.zip`)은 압축 전체를 쓰기 가능한 하나의 폴더에 풀고 **`rusty-plumber.exe`**를 실행한다. 외부 Qt DLL이나 AppData 캐시 전개가 필요 없으며, `/MT` 정적 런타임 릴리스는 별도 Visual C++ 재배포 패키지나 .NET 없이 실행된다.
 
-**Windows 단일 EXE**를 받은 경우 `rusty-plumber-windows-x64-release.exe` 또는 `rusty-plumber-windows-x64-test.exe` 하나를 실행한다. 별도 압축 프로그램은 필요 없다. [.NET Framework 4.8 이상](https://learn.microsoft.com/dotnet/framework/install/on-windows-and-server)과 위의 MSVC 런타임을 사용한다.
-
-- 처음 실행하면 `%LOCALAPPDATA%\RustyPlumber\packages\` 아래에 패키지별로 실행 파일과 DLL을 푼다. 이후에는 파일 해시를 확인하고 같은 내용을 재사용한다. 캐시 확인은 배포자 서명 확인을 대체하지 않는다.
+- 동적 Qt 개발판 ZIP이나 `/MD` 폴백 빌드를 실행할 때는 동봉된 DLL·`platforms` 폴더를 실행 파일과 함께 두고, MSVC 런타임 누락 메시지가 나오면 [Microsoft Visual C++ x64 재배포 패키지](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)를 설치한다.
+- **이전 구 단일 EXE(레거시 C# 런처)에서 전환한 경우**: 구 단일 EXE(`rusty-plumber-windows-x64-*.exe`, .NET Framework 4.8 사용)는 처음 실행 시 `%LOCALAPPDATA%\RustyPlumber\packages\` 아래에 패키지 사본을 전개했다. 정적 0-DLL Portable ZIP으로 전환한 뒤에는 더 이상 이 캐시를 사용하지 않으므로, 앱과 MCP를 모두 종료한 뒤 Windows에서 `pwsh -NoProfile -File .\scripts\Clear-WindowsCache.ps1`(미리보기)로 확인 후 `-Apply`를 붙여 1회 정리하거나 `%LOCALAPPDATA%\RustyPlumber\packages\` 폴더를 직접 삭제할 수 있다(사용자 설정과 계정은 실행 파일 옆 `userdata/`에 별도 보관되므로 유지된다).
 - 설정, 계정, 접속 기록, 호스트 신뢰 정보는 모두 실행 파일 옆 **`userdata/`** 폴더에 저장하는 Portable 전용 구조다.
   - `userdata/settings.toml`: 앱 설정 파일
   - `userdata/data/`: `sessions.sqlite3`(접속 기록·프로필), `accounts.rpv`(암호화된 계정), `hosts/`(호스트 키 신뢰 정보), `recovery/`(작업 공간 복구), `ai/api.sock`(Linux AI API 소켓)
@@ -14,10 +13,8 @@ Windows x64에서는 테스트 또는 릴리스 ZIP 전체를 하나의 폴더�
   - 다른 위치에 저장하려면 `--data-dir <경로>` 옵션으로 실행한다.
 - Windows에서 `Program Files` 같은 읽기 전용 폴더에 두면 쓰기가 실패하며, `%APPDATA%` 등으로 자동 우회하지 않는다. 쓰기 가능한 일반 폴더로 옮겨 실행한다.
 - 다른 PC로 옮길 때 실행 파일과 함께 `userdata/` 폴더를 복사하면 마스터 비밀번호로 계정을 복호화해 그대로 사용할 수 있다.
-- **AppData에 실행 사본을 만들지 않으려면** ZIP을 직접 풀고 그 안의 EXE를 실행한다. 단일 EXE는 원본 외에 압축을 푼 실행 공간이 필요하다. 두 방식 모두 기본 설정과 데이터는 실행 파일 옆 `userdata/`에 있으므로, 전환할 때는 기존 데이터 위치를 먼저 확인한다.
-- **이전 단일 EXE 캐시 정리**: 앱과 MCP를 모두 종료하고, Windows에서 소스 폴더를 열어 PowerShell 7로 `pwsh -NoProfile -File .\scripts\Clear-WindowsCache.ps1`을 실행한다. 기본은 미리보기다. 목록과 용량을 확인한 뒤 같은 명령 끝에 `-Apply`를 붙이면 정리 후보를 영구 삭제한다. 정리 중 앱을 실행하지 않는다.
-- 검증된 캐시 중 **폴더 생성 시각이 가장 최근인 것**은 보존한다(동률 포함). 버전 번호나 마지막 실행 순서와 다를 수 있다. 잠금 중이거나 원본과 다른 폴더, 링크, `userdata`, `.tmp`·`.invalid` 폴더는 정리하지 않는다. 이전 EXE를 다시 실행하면 필요한 캐시는 다시 생긴다. 손상된 캐시는 런처가 별도로 옮긴 뒤 새 사본을 만든다.
-- 화면 문제로 GPU 없이 시작하려면 명령 프롬프트에서 `rusty-plumber-windows-x64-release.exe --cpu`를 실행한다. 테스트판은 파일 이름의 `release`를 `test`로 바꾼다.
+- 구 단일 EXE 캐시 정리 도구(`scripts/Clear-WindowsCache.ps1`)는 검증된 캐시 중 **폴더 생성 시각이 가장 최근인 것**을 보존하며(동률 포함), 잠금 중이거나 원본과 다른 폴더, 링크, `userdata`, `.tmp`·`.invalid` 폴더는 건드리지 않는다.
+- 화면 문제로 GPU 없이 시작하려면 명령 프롬프트에서 `rusty-plumber.exe --cpu`를 실행한다.
 
 Linux에서 테스트용 앱은 `./target/debug/rusty-plumber`, 최적화된 릴리스 앱은 `./target/release/rusty-plumber`로 실행한다. 실행 파일이 없으면 프로젝트 루트에서 각각 `sh scripts/build.sh test` 또는 `sh scripts/build.sh release`를 실행한다. [빌드 환경과 검사 방법](README.md)을 참고한다.
 

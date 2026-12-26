@@ -94,17 +94,23 @@ pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -Qmake C:\Qt\rp-static-msvc2022_
 - Qt DLL 직접 의존이 없고 `--verify-install` 및 offscreen `--self-test`가 성공해야 통과한다. MSVC 런타임·시스템 DLL은 별도다. 깨끗한 Windows에서의 실제 창·입력·GPU, 실행 전후 AppData 변화, 업데이트 및 [대응 소스·고지](THIRD_PARTY.md#qt)는 별도 검증한다. 시험 EXE를 기존 앱에 덮어쓰거나 배포하지 않는다.
 - PowerShell 7에서 `pwsh -NoProfile -File scripts/Test-StaticQt.ps1 -CheckParser`로 링크 목록, DLL 판정, 소스 버전과 빌드 폴더 보호 조건을 합성 시험한다. Windows 빌드를 대신하지 않는다.
 
-#### Windows 정적 Qt 로컬 패키징 (`-StaticQt`)
+#### Windows 정적 Qt 로컬 패키징 (`-StaticQt`, `-StaticCrt`)
 
-`-BuildQt -MinimalQt`로 설치한 최소 정적 Qt 키트(`C:\Qt\rp-static-min-msvc2022_64`, `-no-feature-timezone`, `/MD`)가 준비된 Windows 환경에서는 기존 동적 빌드·`-SingleExe`를 건드리지 않고 0-DLL 정적 Portable ZIP을 만들 수 있다(`-StaticQt`와 `-SingleExe`는 상호 배타).
+`-BuildQt -MinimalQt`로 설치한 최소 정적 Qt 키트(`/MT` 권장: `C:\Qt\rp-static-min-mt-msvc2022_64`, `/MD` 폴백: `C:\Qt\rp-static-min-msvc2022_64`, `-no-feature-timezone`)가 준비된 Windows 환경에서는 기존 동적 빌드·`-SingleExe`를 건드리지 않고 0-DLL 정적 Portable ZIP을 만들 수 있다(`-StaticQt`와 `-SingleExe`는 상호 배타).
 
 ```powershell
+pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -CheckParser
 pwsh -NoProfile -File scripts\build-windows.ps1 -CheckParser
+# /MT 정적 CRT 키트 준비(1회) 및 0-DLL 완전 무의존 빌드
+pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -BuildQt -MinimalQt -StaticCrt -AcceptQtLicense -BuildOnly
+pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 release -StaticQt -StaticCrt
+pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 test -StaticQt -StaticCrt
+# /MD 폴백 빌드 (기존 /MD 정적 키트 사용 시)
 pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 release -StaticQt
-pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 test -StaticQt
 ```
 
 - 출력물은 `target/rusty-plumber-windows-x64-static-release.zip` 또는 `target/rusty-plumber-windows-x64-static-test.zip`이며, `release` 모드는 별도 지정이 없으면 `CARGO_PROFILE_RELEASE_OPT_LEVEL=z`를 기본 적용한다.
+- `-StaticCrt`(`/MT`)를 지정하면 Qt `-static-runtime` + Rust `-C target-feature=+crt-static` + `build.rs` `cc.static_crt(true)`를 일관 적용하며, `qconfig.pri`/`probe.pro`의 `static_runtime` 일치 여부와 `dumpbin`에서 Qt DLL 및 `VCRUNTIME140*`·`MSVCP140*` 0건을 강제 검증한다.
 - 정적 ZIP은 Qt DLL 0개·`qt.conf` 미포함·`Qt-static.txt`와 번들 6종 고지(`Qt-static-thirdparty.txt`) 포함을 강제 검증한다. `qoffscreen` 플러그인(약 31.6 KiB)은 정적 바이너리에 유지되어 릴리스 EXE 그대로 `--self-test`를 통과한다.
 - `qtbase_ko.qm`은 `RP_QT_TRANSLATIONS_DIR`, 정적 Qt 번역 경로, 기본 설치 경로(`C:\Qt\6.12.1\msvc2022_64\translations`) 순으로 자동 탐색한다. `-Mode release -StaticQt`에서는 누락 시 빌드 전 스크립트에서 실패하며, 컴파일 단계에도 `RP_REQUIRE_QT_I18N=1`을 이중 방어선으로 전달한다(예외적으로 `-AllowMissingQtTranslations`로만 우회 가능, `test` 모드에서는 경고 후 진행).
 - 정적 빌드를 외부에 공개 배포할 때는 [THIRD_PARTY.md](THIRD_PARTY.md#qt)의 GPL-3.0-only 제6조(d) 대응 소스 체크리스트(`qtbase-everywhere-src-6.12.1.tar.xz` 등)를 함께 제공해야 한다.
@@ -132,9 +138,10 @@ pwsh -NoProfile -File scripts/Test-StaticQt.ps1 -BuildQt -MeasureSize
 
 ### GitHub Actions에서 빌드 및 정식 릴리스 게시
 
-- **수동 검증 빌드 ([.github/workflows/windows.yml](.github/workflows/windows.yml))**: **Actions → Windows x64 → Run workflow**에서 `test` 또는 `release`와 단일 EXE 여부를 선택해 실행한다. Windows 2022와 [Qt 설치 액션](https://github.com/jurplel/install-qt-action)(Qt 6.12.1)을 사용하며 `test` 모드에서는 `RP_REQUIRE_MANIFEST_INTEROP=1`로 매니페스트 상호운용 검사를 강제한다. 실행 요약(Step Summary)에 ZIP/EXE 용량·SHA-256·상위 10개 DLL 크기가 기록되며 **Artifacts**에서 결과물을 내려받을 수 있다.
+- **정적 Qt 6.12.1 캐시 준비 ([.github/workflows/qt-static-cache.yml](.github/workflows/qt-static-cache.yml))**: **Actions → Qt Static Cache (Windows x64) → Run workflow**에서 `crt_mode`(`mt` 기본 / `md` 폴백)를 선택해 최소 정적 Qt 6.12.1 키트(`qtbase_ko.qm`·`qt-static-build-info.txt` 포함)를 `actions/cache`에 빌드·보관한다. 공식 `qtbase-everywhere-src-6.12.1.tar.xz`는 고정 SHA-256 검증 후 추출하며, 주 1회 스케줄(`cron`)로 캐시 히트를 갱신해 7일 만료를 방지한다(히트 시 재빌드 없이 수 초 만에 종료).
+- **수동 검증 빌드 ([.github/workflows/windows.yml](.github/workflows/windows.yml))**: **Actions → Windows x64 → Run workflow**에서 `mode`(`test`/`release`), `qt_mode`(`static` 기본/`dynamic` 폴백), `crt_mode`(`mt` 기본/`md` 폴백)를 선택해 실행한다. `static` 모드는 캐시된 정적 Qt 키트로 0-DLL Portable ZIP을 빌드하며 캐시 미스 시 즉시 실패해 `qt-static-cache.yml` 선실행을 안내한다. `test` 모드에서는 `RP_REQUIRE_MANIFEST_INTEROP=1`로 매니페스트 상호운용 검사를 강제한다.
 - **GitHub Releases 자동 패키징·서명 ([.github/workflows/release.yml](.github/workflows/release.yml))**: 태그 푸시 자동 게시 없이 **Actions → Release → Run workflow**(`workflow_dispatch`) 단일 명시 경로로만 실행하며 태그별 `concurrency`로 동시 실행을 직렬화한다(`prepare` → `test-windows`·`build-windows` 병렬 → `publish` 또는 `preview-unsigned`).
-  - `stable` 채널은 `vX.Y.Z`, `beta` 채널은 `vX.Y.Z-beta.N` 태그 형식을 강제하고 기준 버전(`X.Y.Z`)과 `Cargo.toml` 버전 일치, 오프라인 소스 묶음(`rusty-plumber-<태그>-source.tar.gz`), Windows 테스트 통과, Windows 릴리스 Portable ZIP + 단일 EXE 빌드, `SHA256SUMS.txt` 생성을 자동 수행한다. 워크플로의 모든 GitHub Actions는 전체 커밋 SHA로 고정한다.
+  - `stable` 채널은 `vX.Y.Z`, `beta` 채널은 `vX.Y.Z-beta.N` 태그 형식을 강제하고 기준 버전(`X.Y.Z`)과 `Cargo.toml` 버전 일치, 오프라인 소스 묶음(`rusty-plumber-<태그>-source.tar.gz`), 공식 Qt 6.12.1 GPL-3.0-only §6(d) 대응 소스(`qtbase-everywhere-src-6.12.1.tar.xz`, `qttranslations-everywhere-src-6.12.1.tar.xz`, 고정 SHA-256 검증)와 `qt-static-build-info.txt`, Windows 정적 0-DLL 테스트 통과 및 **Portable ZIP 단일 배포 (`rusty-plumber-<태그>-windows-x64-portable.zip`)**, `SHA256SUMS.txt` 생성을 자동 수행한다. 구 C# 단일 EXE 런처(`-SingleExe`)는 릴리스 산출물에서 제외되었으며, 워크플로의 모든 GitHub Actions는 전체 커밋 SHA로 고정한다.
   - 업데이트 서명 활성화를 위해 저장소 **Variables**에 `RP_UPDATE_PUBKEY_HEX`(Ed25519 공개 키 64자리 16진수, 선택적으로 `RP_UPDATE_MANIFEST_URL`, 베타 채널 사용 시 별도의 롤링 HTTPS 피드 주소 `RP_UPDATE_BETA_MANIFEST_URL`)를 등록하고, 보호된 GitHub **Environment**(`release-signing`, 필수 승인자 및 기본 브랜치 제한 필수)의 **Secrets**에 `RP_UPDATE_SIGNING_KEY_PEM`(Ed25519 개인 키 PEM)을 등록한다. 서명 릴리스는 보호된 기본 브랜치(`default_branch`)에서만 실행할 수 있으며, 개인 키는 Windows 컴파일 잡에 전달하지 않고 `publish` 잡에서만 기본 브랜치의 `scripts/release-manifest.py`(`sparse-checkout-cone-mode: false`)로 매니페스트 생성·서명·검증과 공개 키 일치 확인에 사용한다.
   - `beta` 채널은 항상 `vX.Y.Z-beta.N` 태그·`prerelease: true`·`--prerelease --latest=false`를 강제하고 `stable` URL이나 고정 버전 태그 URL이 아닌 별도의 롤링 HTTPS 피드(`RP_UPDATE_BETA_MANIFEST_URL`)를 요구한다. `publish`는 GitHub Release에 베타 자산을 게시한 뒤 요약(Step Summary)에 매니페스트·서명의 SHA-256을 출력하므로, 운영자는 두 파일을 외부 롤링 베타 피드 호스트에 업로드한 뒤 `curl`과 `scripts/release-manifest.py verify`로 재조회 검증해야 다음 베타 버전을 클라이언트가 발견할 수 있다.
   - 게시 직전 GitHub API의 HTTP 상태를 엄격히 구분(404만 미존재로 허용, 403·5xx·통신 오류는 중단)해 기존 릴리스 중복 여부와 원격 태그가 가리키는 실제 커밋을 다시 검증한다(저장소 태그 보호 규칙으로 `v*.*.*` 생성·이동·삭제 제한 필수).

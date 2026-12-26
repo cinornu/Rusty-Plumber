@@ -7,6 +7,7 @@ param(
     [string] $Qmake = $env:QMAKE,
     [switch] $SingleExe,
     [switch] $StaticQt,
+    [switch] $StaticCrt,
     [switch] $AllowMissingQtTranslations,
     [switch] $CheckParser
 )
@@ -15,7 +16,7 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-function Assert-BuildOptions([string] $BuildMode, [bool] $UseSingleExe, [bool] $UseStaticQt, [bool] $AllowMissingTrans) {
+function Assert-BuildOptions([string] $BuildMode, [bool] $UseSingleExe, [bool] $UseStaticQt, [bool] $AllowMissingTrans, [bool] $UseStaticCrt = $false) {
     if (!$BuildMode) {
         throw 'Specify -Mode test or release.'
     }
@@ -25,9 +26,12 @@ function Assert-BuildOptions([string] $BuildMode, [bool] $UseSingleExe, [bool] $
     if ($AllowMissingTrans -and !$UseStaticQt) {
         throw '-AllowMissingQtTranslations is only valid with -StaticQt.'
     }
+    if ($UseStaticCrt -and !$UseStaticQt) {
+        throw '-StaticCrt is only valid with -StaticQt.'
+    }
 }
 
-function Test-StaticQtConfig([string] $QconfigText) {
+function Get-QtConfigFlags([string] $QconfigText) {
     $logical = [Collections.Generic.List[string]]::new()
     $current = ''
     foreach ($raw in ($QconfigText -split '\r?\n')) {
@@ -39,8 +43,7 @@ function Test-StaticQtConfig([string] $QconfigText) {
         }
     }
     if ($current) { $logical.Add($current) }
-    $isStatic = $false
-    $isShared = $false
+    $flags = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($line in $logical) {
         $hashIdx = $line.IndexOf('#')
         $clean = if ($hashIdx -ge 0) { $line.Substring(0, $hashIdx) } else { $line }
@@ -48,17 +51,24 @@ function Test-StaticQtConfig([string] $QconfigText) {
         if ($clean -cnotmatch '^QT_CONFIG(?![A-Za-z0-9_.])\s*(\+=|-=|=)(.*)$') { continue }
         $op = $Matches[1]
         $rhs = $Matches[2]
-        if ($op -eq '=') {
-            $isStatic = $false
-            $isShared = $false
-        }
+        if ($op -eq '=') { $flags.Clear() }
         $enable = ($op -ne '-=')
         foreach ($tok in ($rhs -split '\s+')) {
-            if ($tok -ceq 'static') { $isStatic = $enable }
-            elseif ($tok -ceq 'shared') { $isShared = $enable }
+            if (!$tok) { continue }
+            if ($enable) { [void]$flags.Add($tok) } else { [void]$flags.Remove($tok) }
         }
     }
-    return ($isStatic -and !$isShared)
+    return ,$flags
+}
+
+function Test-StaticQtConfig([string] $QconfigText) {
+    $flags = Get-QtConfigFlags $QconfigText
+    return ($flags.Contains('static') -and !$flags.Contains('shared'))
+}
+
+function Test-StaticRuntimeConfig([string] $QconfigText) {
+    $flags = Get-QtConfigFlags $QconfigText
+    return $flags.Contains('static_runtime')
 }
 
 function Get-StaticLinkInputs([string] $Makefile) {
@@ -77,10 +87,13 @@ function Get-StaticLinkInputs([string] $Makefile) {
     $libs
 }
 
-function Test-StaticImports([string[]] $Dump) {
+function Test-StaticImports([string[]] $Dump, [switch] $RequireStaticCrt) {
     $dlls = @(@($Dump.Trim()) -match '^[^\s]+\.dll$')
     if (!$dlls.Count -or ($dlls -match '^(Qt\d|qwindows\.|qoffscreen\.|qjpeg\.)')) {
         throw "Invalid or dynamic Qt import list: $dlls"
+    }
+    if ($RequireStaticCrt -and ($dlls -match '^(?:MSVCP|VCRUNTIME|CONCRT)140(?:_\d+)?\.dll$')) {
+        throw "Static CRT (/MT) build unexpectedly imports VC++ runtime DLL(s): $dlls"
     }
     $dlls
 }
@@ -443,30 +456,40 @@ function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler, [
 }
 
 if ($CheckParser) {
-    Assert-BuildOptions 'release' $false $true $false
-    Assert-BuildOptions 'release' $false $true $true
-    Assert-BuildOptions 'test' $true $false $false
+    Assert-BuildOptions 'release' $false $true $false $false
+    Assert-BuildOptions 'release' $false $true $false $true
+    Assert-BuildOptions 'release' $false $true $true $true
+    Assert-BuildOptions 'test' $true $false $false $false
     foreach ($badOpt in @(
-        @('release', $true, $true, $false),
-        @('release', $false, $false, $true),
-        @('', $false, $true, $false)
+        @('release', $true, $true, $false, $false),
+        @('release', $false, $false, $true, $false),
+        @('release', $false, $false, $false, $true),
+        @('', $false, $true, $false, $false)
     )) {
         $rejected = $false
-        try { Assert-BuildOptions $badOpt[0] $badOpt[1] $badOpt[2] $badOpt[3] } catch { $rejected = $true }
+        try { Assert-BuildOptions $badOpt[0] $badOpt[1] $badOpt[2] $badOpt[3] $badOpt[4] } catch { $rejected = $true }
         if (!$rejected) { throw "Invalid build option combination accepted: $($badOpt -join ',')" }
     }
     if (!(Test-StaticQtConfig "QT_CONFIG += release \`n static # ok")) { throw 'Static qconfig.pri rejected.' }
     if (Test-StaticQtConfig "QT_CONFIG += static`nQT_CONFIG -= static`nQT_CONFIG += shared") { throw 'Shared qconfig.pri accepted.' }
     if (Test-StaticQtConfig "QT_CONFIG_EXTRA += static") { throw 'QT_CONFIG boundary check failed.' }
+    if (!(Test-StaticRuntimeConfig "QT_CONFIG += static static_runtime")) { throw 'static_runtime qconfig.pri rejected.' }
+    if (Test-StaticRuntimeConfig "QT_CONFIG += static`nQT_CONFIG -= static_runtime") { throw 'Removed static_runtime accepted.' }
     $sampleLibs = 'LIBS = /LIBPATH:"C:\Qt SDK\lib" "C:\Qt SDK\qwindows.lib" qoffscreen.lib qjpeg.lib Qt6Core.lib Qt6Gui.lib Qt6Widgets.lib Qt6OpenGL.lib Qt6OpenGLWidgets.lib user32.lib'
     if (@(Get-StaticLinkInputs $sampleLibs).Count -ne 10) { throw 'Static link input parsing failed.' }
     $badLibsOk = $false
     try { [void](Get-StaticLinkInputs $sampleLibs.Replace('qjpeg.lib', 'other.lib')) } catch { $badLibsOk = $true }
     if (!$badLibsOk) { throw 'Missing qjpeg.lib accepted.' }
     if ((Test-StaticImports @('    KERNEL32.dll', '  Summary')) -ne 'KERNEL32.dll') { throw 'Valid static import list rejected.' }
+    if (@(Test-StaticImports @('    KERNEL32.dll', '    api-ms-win-crt-runtime-l1-1-0.dll', '  Summary') -RequireStaticCrt).Count -ne 2) { throw 'Valid /MT import list rejected.' }
     $badImpOk = $false
     try { [void](Test-StaticImports @('    Qt6Core.dll')) } catch { $badImpOk = $true }
     if (!$badImpOk) { throw 'Dynamic Qt6Core.dll import accepted.' }
+    foreach ($badVc in '    VCRUNTIME140.dll', '    VCRUNTIME140_1.dll', '    MSVCP140.dll', '    MSVCP140_1.dll') {
+        $vcRejected = $false
+        try { [void](Test-StaticImports @('    KERNEL32.dll', $badVc) -RequireStaticCrt) } catch { $vcRejected = $true }
+        if (!$vcRejected) { throw "VC++ runtime DLL accepted in /MT mode: $badVc" }
+    }
 
     $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("rp-buildwin-" + [guid]::NewGuid().ToString('N'))
     $stageTmp = Join-Path $tmpDir 'stage'
@@ -514,7 +537,7 @@ $stage = $null
 $probe = $null
 Push-Location -LiteralPath $root
 try {
-    Assert-BuildOptions $Mode $SingleExe.IsPresent $StaticQt.IsPresent $AllowMissingQtTranslations.IsPresent
+    Assert-BuildOptions $Mode $SingleExe.IsPresent $StaticQt.IsPresent $AllowMissingQtTranslations.IsPresent $StaticCrt.IsPresent
     if (!$IsWindows) { throw 'Use the x64 Native Tools Command Prompt on Windows.' }
     $appVersion = Get-PackageVersion (Join-Path $root 'Cargo.toml')
     Test-UpdateChannelEnv
@@ -541,9 +564,18 @@ try {
     if ($StaticQt) {
         $archData = Invoke-Checked $env:QMAKE @('-query', 'QT_INSTALL_ARCHDATA')
         $qconfigPath = Join-Path $archData 'mkspecs\qconfig.pri'
-        if (!(Test-Path -LiteralPath $qconfigPath -PathType Leaf) -or
-            !(Test-StaticQtConfig (Get-Content -LiteralPath $qconfigPath -Raw))) {
+        $qconfigText = if (Test-Path -LiteralPath $qconfigPath -PathType Leaf) {
+            Get-Content -LiteralPath $qconfigPath -Raw
+        } else { '' }
+        if (!$qconfigText -or !(Test-StaticQtConfig $qconfigText)) {
             throw "Expected a static Qt 6.12.1 kit, but $qconfigPath is not configured as static."
+        }
+        $kitStaticRuntime = Test-StaticRuntimeConfig $qconfigText
+        if ($StaticCrt -and !$kitStaticRuntime) {
+            throw "Expected a /MT (-static-runtime) static Qt 6.12.1 kit, but $qconfigPath is configured for /MD."
+        }
+        if (!$StaticCrt -and $kitStaticRuntime) {
+            throw "Static Qt kit at $qconfigPath is configured for /MT (-static-runtime); pass -StaticCrt or select an /MD kit."
         }
         $resolvedTrans = Resolve-StaticQtTranslations $env:QMAKE
         if ($resolvedTrans) {
@@ -560,12 +592,18 @@ try {
             $env:RP_REQUIRE_QT_I18N = $null
         }
 
-        $out = (New-Item -Force -ItemType Directory -Path (Join-Path $root 'target\static-qt-pkg')).FullName
+        $outRel = if ($StaticCrt) { 'target\static-qt-pkg-mt' } else { 'target\static-qt-pkg' }
+        $out = (New-Item -Force -ItemType Directory -Path (Join-Path $root $outRel)).FullName
         $probe = Join-Path $out ([guid]::NewGuid().ToString())
         New-Item -ItemType Directory -Path $probe | Out-Null
         Push-Location -LiteralPath $probe
         try {
-            @'
+            $crtCheck = if ($StaticCrt) {
+                '!qtConfig(static_runtime):error(Expected static_runtime Qt (/MT))'
+            } else {
+                'qtConfig(static_runtime):error(Expected dynamic-runtime Qt (/MD))'
+            }
+            @"
 TEMPLATE = app
 CONFIG -= debug debug_and_release import_plugins
 CONFIG += release console
@@ -573,13 +611,16 @@ CONFIG += release console
 !equals(QT_ARCH, x86_64):error(Expected x64)
 !equals(QT_VERSION, 6.12.1):error(Expected Qt 6.12.1)
 !qtConfig(static):error(Expected static Qt)
+$crtCheck
 QT = core gui widgets opengl openglwidgets
 QTPLUGIN = qwindows qoffscreen qjpeg
-'@ | Set-Content -Encoding ascii probe.pro
+"@ | Set-Content -Encoding ascii probe.pro
             Invoke-Checked $env:QMAKE @('-nocache', '-o', 'Makefile', 'probe.pro')
             $libs = @(Get-StaticLinkInputs (Get-Content -LiteralPath Makefile -Raw))
         } finally { Pop-Location }
-        $linkFlags = foreach ($lib in $libs) { '-C'; "link-arg=$lib" }
+        $linkFlags = @()
+        if ($StaticCrt) { $linkFlags += '-C', 'target-feature=+crt-static' }
+        $linkFlags += foreach ($lib in $libs) { '-C'; "link-arg=$lib" }
         $env:RUSTFLAGS = $null
         $env:CARGO_ENCODED_RUSTFLAGS = ($linkFlags -join [char]0x1f)
         if ($Mode -eq 'release' -and !$env:CARGO_PROFILE_RELEASE_OPT_LEVEL) {
@@ -603,8 +644,8 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         $app = Join-Path $stage 'rusty-plumber.exe'
         Copy-Item -LiteralPath "$out/$target/$config/rusty-plumber.exe" -Destination $app
         $dump = Invoke-Checked 'dumpbin.exe' @('/nologo', '/dependents', $app)
-        $imports = Test-StaticImports $dump
-        Write-Host "Static Qt DLL imports: $($imports -join ', ')"
+        $imports = Test-StaticImports $dump -RequireStaticCrt:$StaticCrt
+        Write-Host "Static Qt DLL imports ($(if ($StaticCrt) { '/MT' } else { '/MD' })): $($imports -join ', ')"
 
         $env:QT_PLUGIN_PATH = $null
         $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
