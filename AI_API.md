@@ -46,7 +46,11 @@ Rusty Plumber 실행 파일 자체가 **MCP(Model Context Protocol) stdio 서버
 
 ### 2.2 앱 내 JSON 예시 생성·MCP JSON 설정 적용 (`mcpServers`)
 
-Rusty Plumber의 **보안 → MCP JSON 설정…**(또는 **AI 공유 → MCP JSON 설정**)을 사용하면 상단 **JSON 예시 생성**에서 현재 실행 경로, `--data-dir` 여부, 로컬 엔드포인트, 선택적 활성 페어링 코드(기본 해제)를 반영한 JSON 예시를 만들어 **JSON 복사**할 수 있으며, 하단 **MCP JSON 설정 (적용 중 / 미적용)**에서 JSON을 편집·불러와 **적용**·**적용 해제**·**적용본 복사**·**파일로 저장…**할 수 있다(페어링 코드는 `settings.toml`에 저장하지 않는다).
+Rusty Plumber의 **보안 → MCP JSON 설정…**(또는 **AI 공유 → MCP JSON 설정**)을 사용하면 상단 **JSON 예시 생성**에서 현재 실행 경로, `--data-dir` 여부, 로컬 엔드포인트, 선택적 활성 페어링 코드(기본 해제)를 반영한 JSON 예시를 만들어 **예시 JSON 적용**(아래 입력 칸으로 복사) 또는 **JSON 복사**할 수 있으며, 하단 **MCP JSON 설정 (적용 중 / 미적용)**에서 JSON을 편집·**불러오기**한 뒤 **적용** / **적용 해제**·**저장**할 수 있다(페어링 코드는 `settings.toml`에 저장하지 않는다).
+
+> **중요 — 클라이언트 측 MCP 서버 등록 및 재시작**:
+> Rusty Plumber 안에서 설정을 적용한 것만으로는 외부 AI 클라이언트가 자동으로 연결되지 않는다. 사용하는 각 클라이언트(**Claude Desktop**, **Codex**, **Gemini**, **Cursor**, **OpenClaw** 등)의 MCP 설정 파일에도 아래 `mcpServers` 항목을 등록·저장해야 하며, **설정을 추가하거나 변경한 뒤에는 반드시 해당 클라이언트를 재시작(또는 MCP 서버 재로드)해야 새 설정이 반영된다.**
+> 또한 Rusty Plumber를 재시작하거나 페어링 코드를 재생성할 때마다 페어링 코드가 바뀌므로, 코드가 변경되면 각 클라이언트 설정의 `RP_AI_PAIRING_CODE`도 갱신한 뒤 클라이언트를 다시 시작해야 한다.
 
 **Windows 예시**:
 ```json

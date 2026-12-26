@@ -2884,13 +2884,17 @@ inline bool Window::check() {
                 auto inc = d->findChild<QCheckBox *>("aiMcpIncludeCode");
                 auto dest = d->findChild<QComboBox *>("aiMcpDestination");
                 auto input = d->findChild<QPlainTextEdit *>("aiMcpInput");
+                auto useExampleBtn = d->findChild<QPushButton *>("aiMcpUseExample");
                 auto applyBtn = d->findChild<QPushButton *>("aiMcpApply");
-                auto unapplyBtn = d->findChild<QPushButton *>("aiMcpUnapply");
-                auto copyAppliedBtn = d->findChild<QPushButton *>("aiMcpCopyApplied");
+                auto saveBtn = d->findChild<QPushButton *>("aiMcpSaveFile");
+                auto loadBtn = d->findChild<QPushButton *>("aiMcpLoadFile");
                 auto exampleHdr = d->findChild<QLabel *>("aiMcpExampleHeader");
                 auto appliedHdr = d->findChild<QLabel *>("aiMcpAppliedHeader");
-                if (gen && inc && dest && input && applyBtn && unapplyBtn && copyAppliedBtn &&
-                    exampleHdr && appliedHdr) {
+                const bool removedButtonsGone =
+                    !d->findChild<QPushButton *>("aiMcpUnapply") &&
+                    !d->findChild<QPushButton *>("aiMcpCopyApplied");
+                if (gen && inc && dest && input && useExampleBtn && applyBtn && saveBtn &&
+                    loadBtn && exampleHdr && appliedHdr && removedButtonsGone) {
                     auto parseEnv = [](const QPlainTextEdit *edit) {
                         return QJsonDocument::fromJson(edit->toPlainText().toUtf8())
                             .object()["mcpServers"]
@@ -2902,7 +2906,10 @@ inline bool Window::check() {
                     const bool headersInitialOk =
                         exampleHdr->text() == QStringLiteral("JSON 예시 생성") &&
                         appliedHdr->text() == QStringLiteral("MCP JSON 설정 (미적용)") &&
-                        !unapplyBtn->isEnabled() && !copyAppliedBtn->isEnabled();
+                        useExampleBtn->text() == QStringLiteral("예시 JSON 적용") &&
+                        applyBtn->text() == QStringLiteral("적용") &&
+                        saveBtn->text() == QStringLiteral("저장") &&
+                        loadBtn->text() == QStringLiteral("불러오기");
                     const bool hasPlaceholder =
                         parseEnv(gen)["RP_AI_PAIRING_CODE"].toString() ==
                         QStringLiteral("<PASTE_PAIRING_CODE>");
@@ -2916,6 +2923,8 @@ inline bool Window::check() {
                     const bool hasLocalCode =
                         localEnv["RP_AI_PAIRING_CODE"].toString() == localCode &&
                         localEnv["RP_AI_DESTINATION"].toString() == QStringLiteral("local");
+                    useExampleBtn->click();
+                    const bool exampleCopiedOk = input->toPlainText() == gen->toPlainText();
                     input->setPlainText(existingJson);
                     applyBtn->click();
                     const auto mergedObj =
@@ -2925,16 +2934,17 @@ inline bool Window::check() {
                         mergedObj["mcpServers"].toObject().contains("other") &&
                         mergedObj["mcpServers"].toObject().contains("rusty-plumber") &&
                         appliedHdr->text() == QStringLiteral("MCP JSON 설정 (적용 중)") &&
-                        unapplyBtn->isEnabled() && copyAppliedBtn->isEnabled() &&
+                        applyBtn->text() == QStringLiteral("적용 해제") &&
                         desk.config["ai_mcp_applied"].toBool(false) &&
                         desk.config["ai_mcp_local_destination"].toBool(false);
-                    unapplyBtn->click();
+                    applyBtn->click();
                     const bool unappliedOk =
                         appliedHdr->text() == QStringLiteral("MCP JSON 설정 (미적용)") &&
-                        !unapplyBtn->isEnabled() && !copyAppliedBtn->isEnabled() &&
+                        applyBtn->text() == QStringLiteral("적용") &&
                         !desk.config["ai_mcp_applied"].toBool(false);
                     mcpDialogOk = defaultUnchecked && headersInitialOk && hasPlaceholder &&
-                                  hasActiveCode && hasLocalCode && appliedOk && unappliedOk;
+                                  hasActiveCode && hasLocalCode && exampleCopiedOk &&
+                                  appliedOk && unappliedOk;
                 }
                 d->accept();
             };

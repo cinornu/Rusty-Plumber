@@ -297,8 +297,10 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
     form.addRow(QString(), &includeCode);
 
     QLabel codeNote(UiText::tr(
-        "Pairing codes rotate on restart or regeneration and are never saved in settings.toml. "
-        "Keep saved MCP config files private."));
+        "Pairing codes change on every restart or regeneration and are not saved in the settings "
+        "file. Keep saved MCP configurations private.\n"
+        "You must also register the MCP server in your client (Codex, Gemini, Claude, etc.).\n"
+        "If you are unsure, ask your model to read AI_API.md."));
     codeNote.setWordWrap(true);
     form.addRow(QString(), &codeNote);
     layout.addLayout(&form);
@@ -311,8 +313,11 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
     exampleLabel->setObjectName("aiMcpExampleHeader");
     previewHeader->addWidget(exampleLabel);
     previewHeader->addStretch(1);
+    QPushButton useExampleBtn(UiText::tr("Apply example JSON"));
+    useExampleBtn.setObjectName("aiMcpUseExample");
     QPushButton copyGenerated(UiText::tr("Copy JSON"));
     copyGenerated.setObjectName("aiMcpCopyGenerated");
+    previewHeader->addWidget(&useExampleBtn);
     previewHeader->addWidget(&copyGenerated);
     layout.addLayout(previewHeader);
 
@@ -343,28 +348,21 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
     layout.addWidget(&statusLabel);
 
     QHBoxLayout actions;
-    QPushButton loadBtn(UiText::tr("Load JSON…"));
-    loadBtn.setObjectName("aiMcpLoadFile");
-    QPushButton applyBtn(UiText::tr("Apply"));
+    QPushButton applyBtn(applied ? UiText::tr("Unapply") : UiText::tr("Apply"));
     applyBtn.setObjectName("aiMcpApply");
-    QPushButton unapplyBtn(UiText::tr("Unapply"));
-    unapplyBtn.setObjectName("aiMcpUnapply");
-    QPushButton copyAppliedBtn(UiText::tr("Copy applied"));
-    copyAppliedBtn.setObjectName("aiMcpCopyApplied");
-    QPushButton saveBtn(UiText::tr("Save to file…"));
+    QPushButton saveBtn(UiText::tr("Save"));
     saveBtn.setObjectName("aiMcpSaveFile");
+    QPushButton loadBtn(UiText::tr("Load"));
+    loadBtn.setObjectName("aiMcpLoadFile");
     QPushButton closeBtn(UiText::tr("Close"));
-    actions.addWidget(&loadBtn);
     actions.addWidget(&applyBtn);
-    actions.addWidget(&unapplyBtn);
-    actions.addWidget(&copyAppliedBtn);
     actions.addWidget(&saveBtn);
+    actions.addWidget(&loadBtn);
     actions.addStretch(1);
     actions.addWidget(&closeBtn);
     layout.addLayout(&actions);
 
     QString lastFilePath;
-    QString appliedJsonCache;
 
     auto entryFor = [&](bool localDest, const QString &clientName) {
         const auto st = hub.status();
@@ -385,8 +383,7 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
     auto updateAppliedHeader = [&] {
         appliedHeader.setText(applied ? UiText::tr("MCP JSON settings (Applied)")
                                       : UiText::tr("MCP JSON settings (Not applied)"));
-        unapplyBtn.setEnabled(applied);
-        copyAppliedBtn.setEnabled(applied);
+        applyBtn.setText(applied ? UiText::tr("Unapply") : UiText::tr("Apply"));
     };
 
     auto refreshPreview = [&] {
@@ -411,9 +408,11 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
         QString err;
         if (mergeMcpConfigJson(QString(), serverKeyEdit.text(), currentEntry(), preview, err)) {
             generatedEdit.setPlainText(preview);
+            useExampleBtn.setEnabled(true);
             copyGenerated.setEnabled(true);
         } else {
             generatedEdit.setPlainText(err);
+            useExampleBtn.setEnabled(false);
             copyGenerated.setEnabled(false);
         }
         updateAppliedHeader();
@@ -422,10 +421,8 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
     if (applied) {
         QString initJson;
         QString initErr;
-        if (mergeMcpConfigJson(QString(), serverKeyEdit.text(), currentEntry(), initJson, initErr)) {
-            appliedJsonCache = initJson;
+        if (mergeMcpConfigJson(QString(), serverKeyEdit.text(), currentEntry(), initJson, initErr))
             inputEdit.setPlainText(initJson);
-        }
     }
 
     QObject::connect(&destCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), &d,
@@ -434,6 +431,16 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
     QObject::connect(&clientEdit, &QLineEdit::textChanged, &d, refreshPreview);
     QObject::connect(&includeCode, &QCheckBox::toggled, &d, refreshPreview);
 
+    QObject::connect(&useExampleBtn, &QPushButton::clicked, &d, [&] {
+        QString preview;
+        QString err;
+        if (mergeMcpConfigJson(QString(), serverKeyEdit.text(), currentEntry(), preview, err)) {
+            inputEdit.setPlainText(preview);
+            statusLabel.setText(UiText::tr("Copied generated example JSON into the editor below."));
+        } else {
+            statusLabel.setText(err);
+        }
+    });
     QObject::connect(&copyGenerated, &QPushButton::clicked, &d, [&] {
         QString preview;
         QString err;
@@ -462,6 +469,22 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
         }
     });
     QObject::connect(&applyBtn, &QPushButton::clicked, &d, [&] {
+        if (applied) {
+            if (config) {
+                const QJsonObject backup = *config;
+                (*config)["ai_mcp_applied"] = false;
+                if (saveConfig && !saveConfig()) {
+                    *config = backup;
+                    statusLabel.setText(
+                        UiText::tr("Could not save MCP settings to settings.toml."));
+                    return;
+                }
+            }
+            applied = false;
+            updateAppliedHeader();
+            statusLabel.setText(UiText::tr("MCP JSON settings unapplied."));
+            return;
+        }
         QString parsedKey;
         bool parsedLocal = false;
         QString parsedClient;
@@ -499,51 +522,10 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
             clientEdit.setText(parsedClient);
         }
         applied = true;
-        appliedJsonCache = appliedJson;
         inputEdit.setPlainText(appliedJson);
         refreshPreview();
         statusLabel.setText(
             UiText::tr("Applied MCP JSON settings for \"%1\".").arg(parsedKey));
-    });
-    QObject::connect(&unapplyBtn, &QPushButton::clicked, &d, [&] {
-        if (!applied)
-            return;
-        if (config) {
-            const QJsonObject backup = *config;
-            (*config)["ai_mcp_applied"] = false;
-            if (saveConfig && !saveConfig()) {
-                *config = backup;
-                statusLabel.setText(UiText::tr("Could not save MCP settings to settings.toml."));
-                return;
-            }
-        }
-        applied = false;
-        appliedJsonCache.clear();
-        updateAppliedHeader();
-        statusLabel.setText(UiText::tr("MCP JSON settings unapplied."));
-    });
-    QObject::connect(&copyAppliedBtn, &QPushButton::clicked, &d, [&] {
-        if (!applied)
-            return;
-        QString toCopy = appliedJsonCache;
-        if (toCopy.isEmpty()) {
-            const QString key =
-                (config && isValidMcpServerKey((*config)["ai_mcp_server_key"].toString()))
-                    ? (*config)["ai_mcp_server_key"].toString()
-                    : serverKeyEdit.text();
-            const bool localDest =
-                config ? (*config)["ai_mcp_local_destination"].toBool(false)
-                       : destCombo.currentData().toBool();
-            const QString client =
-                config ? (*config)["ai_mcp_client_name"].toString() : clientEdit.text();
-            QString err;
-            if (!mergeMcpConfigJson(QString(), key, entryFor(localDest, client), toCopy, err)) {
-                statusLabel.setText(err);
-                return;
-            }
-        }
-        setClipboardText(&d, toCopy);
-        statusLabel.setText(UiText::tr("Copied applied MCP JSON to clipboard."));
     });
     QObject::connect(&saveBtn, &QPushButton::clicked, &d, [&] {
         QString merged;

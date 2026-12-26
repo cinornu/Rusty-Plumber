@@ -180,6 +180,10 @@
         <translation>재생성</translation>
     </message>
     <message>
+        <source>Load</source>
+        <translation>불러오기</translation>
+    </message>
+    <message>
         <source>Pairing code</source>
         <translation>페어링 코드</translation>
     </message>
@@ -196,10 +200,6 @@
         <translation>RP_AI_CLIENT_NAME은 제어 문자 없이 최대 64자여야 합니다.</translation>
     </message>
     <message>
-        <source>Pairing codes rotate on restart or regeneration and are never saved in settings.toml. Keep saved MCP config files private.</source>
-        <translation>페어링 코드는 재시작하거나 재생성할 때마다 바뀌며 settings.toml에는 저장되지 않습니다. 저장한 MCP 설정 파일은 외부에 노출되지 않게 관리하세요.</translation>
-    </message>
-    <message>
         <source>Generated JSON example</source>
         <translation>JSON 예시 생성</translation>
     </message>
@@ -214,10 +214,6 @@
     <message>
         <source>Unapply</source>
         <translation>적용 해제</translation>
-    </message>
-    <message>
-        <source>Copy applied</source>
-        <translation>적용본 복사</translation>
     </message>
     <message>
         <source>MCP JSON settings (Applied)</source>
@@ -242,10 +238,6 @@
     <message>
         <source>MCP JSON settings unapplied.</source>
         <translation>MCP JSON 설정 적용을 해제했습니다.</translation>
-    </message>
-    <message>
-        <source>Copied applied MCP JSON to clipboard.</source>
-        <translation>적용된 MCP JSON을 클립보드에 복사했습니다.</translation>
     </message>
     <message>
         <source>Approve AI output request</source>
@@ -2264,16 +2256,20 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
         <translation>생성된 JSON에 현재 활성 페어링 코드 포함</translation>
     </message>
     <message>
+        <source>Pairing codes change on every restart or regeneration and are not saved in the settings file. Keep saved MCP configurations private.
+You must also register the MCP server in your client (Codex, Gemini, Claude, etc.).
+If you are unsure, ask your model to read AI_API.md.</source>
+        <translation>페어링 코드는 재시작/재생성 시마다 바뀌며, 설정 파일에는 저장되지 않습니다. 저장한 MCP 설정은 외부에 노출되지 않게 관리해주세요.
+클라이언트(Codex, Gemini, Claude 등)에도 MCP 서버 등록 설정을 해야합니다.
+잘 모르겠다면 사용하는 모델에 AI_API.md를 확인해달라고 해주세요.</translation>
+    </message>
+    <message>
+        <source>Apply example JSON</source>
+        <translation>예시 JSON 적용</translation>
+    </message>
+    <message>
         <source>Copy JSON</source>
         <translation>JSON 복사</translation>
-    </message>
-    <message>
-        <source>Load JSON…</source>
-        <translation>JSON 불러오기…</translation>
-    </message>
-    <message>
-        <source>Save to file…</source>
-        <translation>파일로 저장…</translation>
     </message>
     <message>
         <source>AI API reported an error. Fix it in AI sharing first; placeholders are shown.</source>
@@ -2286,6 +2282,10 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>AI API is active. Current local endpoint and pairing code are ready to use.</source>
         <translation>AI API가 활성화되어 있습니다. 현재 로컬 엔드포인트와 페어링 코드를 바로 사용할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Copied generated example JSON into the editor below.</source>
+        <translation>생성된 예시 JSON을 아래 입력 칸에 넣었습니다.</translation>
     </message>
     <message>
         <source>Copied generated MCP JSON to clipboard.</source>
