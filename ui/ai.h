@@ -791,7 +791,7 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
 
 inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
                             const QList<Page *> &pages, Page *currentPage,
-                            const QStringList &targetLabels = {}) {
+                            const QStringList &targetLabels = {}, int approveDelayMs = 3000) {
     if (!hub.has_pending(req.request_id) || hub.status().locked)
         return;
 
@@ -813,7 +813,7 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
     info.addRow(UiText::tr("Client"), clientLabel);
 
     const QString destBadge = req.external
-                                  ? UiText::tr("External / Cloud (separate consent required)")
+                                  ? UiText::tr("External / Cloud")
                                   : UiText::tr("Local only");
     auto *destLabel = new QLabel(destBadge + QStringLiteral(" · ") + qs(req.destination));
     destLabel->setTextFormat(Qt::PlainText);
@@ -861,26 +861,17 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
         targetCombo.setCurrentIndex(defaultIndex);
     info.addRow(UiText::tr("Target session"), &targetCombo);
 
-    QRadioButton scopeSelection(UiText::tr("Selected text"));
-    QRadioButton scopeRecent(UiText::tr("Recent lines"));
     QSpinBox linesSpin;
+    linesSpin.setObjectName("aiRecentLines");
     linesSpin.setRange(1, 500);
     linesSpin.setValue(qBound(1, int(req.lines), 500));
     auto *scopeRow = new QHBoxLayout;
-    scopeRow->addWidget(&scopeSelection);
-    scopeRow->addWidget(&scopeRecent);
+    scopeRow->addWidget(new QLabel(UiText::tr("Recent lines")));
     scopeRow->addWidget(&linesSpin);
     scopeRow->addStretch(1);
     info.addRow(UiText::tr("Output scope"), scopeRow);
 
     layout.addLayout(&info);
-
-    QLabel scopeNote;
-    scopeNote.setObjectName("aiScopeNote");
-    scopeNote.setTextFormat(Qt::PlainText);
-    scopeNote.setWordWrap(true);
-    scopeNote.hide();
-    layout.addWidget(&scopeNote);
 
     QLabel metaLabel;
     metaLabel.setObjectName("aiPreviewMeta");
@@ -913,27 +904,26 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
     layout.addLayout(&validationRow);
 
     QLabel warningLabel(UiText::tr(
-        "Automatic checks cannot remove every token or personal detail. Once approved, this copy "
-        "can be read once within 60 seconds and cannot be recalled after delivery. The output is "
-        "treated as data for analysis only."));
+        "Automatic detection cannot remove every key, token, or personal detail.\n"
+        "This content can be read once only and cannot be undone after approval.\n"
+        "Please review the content carefully before approving."));
+    warningLabel.setObjectName("aiApprovalWarning");
     warningLabel.setWordWrap(true);
     layout.addWidget(&warningLabel);
 
-    QCheckBox consent(UiText::tr("I consent to sending this text copy to an external or cloud service."));
-    consent.setObjectName("aiExternalConsent");
-    consent.setChecked(false);
-    if (req.external)
-        layout.addWidget(&consent);
-
     QHBoxLayout btnRow;
     btnRow.addStretch(1);
-    QPushButton approveBtn(UiText::tr("Approve (60s · 1 read)"));
+    QLabel approveHint;
+    approveHint.setObjectName("aiApproveHint");
+    approveHint.setTextFormat(Qt::PlainText);
+    QPushButton approveBtn(UiText::tr("Approve"));
     approveBtn.setObjectName("aiApprove");
     approveBtn.setAutoDefault(false);
     QPushButton denyBtn(UiText::tr("Deny"));
     denyBtn.setObjectName("aiDeny");
     denyBtn.setDefault(true);
     denyBtn.setAutoDefault(true);
+    btnRow.addWidget(&approveHint);
     btnRow.addWidget(&approveBtn);
     btnRow.addWidget(&denyBtn);
     layout.addLayout(&btnRow);
@@ -941,6 +931,13 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
     bool populating = false;
     bool approved = false;
     bool initialTruncated = false;
+    const qint64 delayMs = qMax(0, approveDelayMs);
+    QElapsedTimer approveTimer;
+    approveTimer.start();
+
+    auto remainingApproveMs = [&]() -> qint64 {
+        return qMax<qint64>(0, delayMs - approveTimer.elapsed());
+    };
 
     auto currentEntry = [&]() -> const TargetEntry * {
         const int idx = targetCombo.currentIndex();
@@ -974,7 +971,14 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
         const auto *entry = currentEntry();
         const bool targetValid = targetStillValid(entry);
         const bool hasText = !text.trimmed().isEmpty();
-        const bool consentOk = !req.external || consent.isChecked();
+        const qint64 remMs = remainingApproveMs();
+        const bool cooldownDone = remMs == 0;
+        const int remSecs = int((remMs + 999) / 1000);
+        const QString hintText = cooldownDone
+                                     ? UiText::tr("60s · 1 read")
+                                     : UiText::tr("Approve in %1s · 60s · 1 read").arg(remSecs);
+        if (approveHint.text() != hintText)
+            approveHint.setText(hintText);
 
         QString warning;
         bool canCleanup = false;
@@ -991,77 +995,35 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
         validationLabel.setVisible(!warning.isEmpty());
         applySanitizedBtn.setVisible(canCleanup);
 
-        approveBtn.setEnabled(targetValid && !previewMismatch && hasText && consentOk);
+        approveBtn.setEnabled(targetValid && !previewMismatch && hasText && cooldownDone);
     };
 
-    auto resetConsentAndReload = [&] {
-        if (req.external)
-            consent.setChecked(false);
+    auto reloadOutput = [&] {
         populating = true;
         const auto *entry = currentEntry();
         initialTruncated = false;
         if (targetStillValid(entry)) {
-            if (scopeSelection.isChecked()) {
-                const auto sel = entry->page->term->selectedTextLimited(501, 131072);
-                const auto ext = ai_sanitize_text(rs(sel), 500);
-                editor.setPlainText(qs(ext.text));
-                initialTruncated = ext.truncated;
-            } else {
-                const auto ext = entry->page->core->ai_recent_output(quint32(linesSpin.value()));
-                editor.setPlainText(qs(ext.text));
-                initialTruncated = ext.truncated;
-            }
+            const auto ext = entry->page->core->ai_recent_output(quint32(linesSpin.value()));
+            editor.setPlainText(qs(ext.text));
+            initialTruncated = ext.truncated;
         } else {
             editor.clear();
         }
         populating = false;
-        linesSpin.setEnabled(scopeRecent.isChecked());
         updateMetaAndButtons();
     };
 
-    bool preferSelection = false;
-    bool selectionFallback = false;
-    if (qs(req.scope) == QStringLiteral("selection")) {
-        if (const auto *entry = currentEntry();
-            entry && entry->page &&
-            !entry->page->term->selectedTextLimited(1, 4).isEmpty()) {
-            preferSelection = true;
-        } else {
-            selectionFallback = true;
-        }
-    }
-    scopeSelection.setChecked(preferSelection);
-    scopeRecent.setChecked(!preferSelection);
-    if (selectionFallback) {
-        scopeNote.setText(
-            UiText::tr("No text is selected in the target session; showing recent output instead."));
-        scopeNote.show();
-    }
-
-    QObject::connect(&targetCombo, &QComboBox::currentIndexChanged, &d, [&] {
-        scopeNote.hide();
-        resetConsentAndReload();
-    });
-    QObject::connect(&scopeSelection, &QRadioButton::toggled, &d, [&] {
-        scopeNote.hide();
-        resetConsentAndReload();
-    });
-    QObject::connect(&linesSpin, &QSpinBox::valueChanged, &d, resetConsentAndReload);
-    QObject::connect(&consent, &QCheckBox::toggled, &d, updateMetaAndButtons);
+    QObject::connect(&targetCombo, &QComboBox::currentIndexChanged, &d, reloadOutput);
+    QObject::connect(&linesSpin, &QSpinBox::valueChanged, &d, reloadOutput);
     QObject::connect(&editor, &QPlainTextEdit::textChanged, &d, [&] {
-        if (!populating) {
-            if (req.external)
-                consent.setChecked(false);
+        if (!populating)
             updateMetaAndButtons();
-        }
     });
     QObject::connect(&applySanitizedBtn, &QPushButton::clicked, &d, [&] {
         const auto text = editor.toPlainText();
         const auto check = ai_sanitize_text(rs(text), 500);
         if (check.truncated)
             initialTruncated = true;
-        if (req.external)
-            consent.setChecked(false);
         populating = true;
         editor.setPlainText(qs(check.text));
         populating = false;
@@ -1073,31 +1035,27 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
         const auto check = ai_sanitize_text(rs(text), 500);
         const bool previewMismatch = check.truncated || (qs(check.text) != text);
         if (hub.status().locked || !hub.has_pending(req.request_id) ||
-            !targetStillValid(entry) || previewMismatch || text.trimmed().isEmpty()) {
+            !targetStillValid(entry) || previewMismatch || text.trimmed().isEmpty() ||
+            remainingApproveMs() > 0) {
             updateMetaAndButtons();
             return;
         }
-        const bool confirmed = !req.external || consent.isChecked();
-        if (confirmed) {
-            if (hub.approve(req.request_id, entry->id, rs(text), confirmed, initialTruncated,
-                            entry->phase == Phase::Online)) {
-                approved = true;
-                d.accept();
-            } else {
-                QMessageBox::warning(
-                    &d, UiText::tr("AI sharing"),
-                    UiText::tr("Could not approve this request because the session closed, "
-                               "locked, or expired."));
-                d.reject();
-            }
+        if (hub.approve(req.request_id, entry->id, rs(text), true, initialTruncated,
+                        entry->phase == Phase::Online)) {
+            approved = true;
+            d.accept();
         } else {
-            updateMetaAndButtons();
+            QMessageBox::warning(
+                &d, UiText::tr("AI sharing"),
+                UiText::tr("Could not approve this request because the session closed, "
+                           "locked, or expired."));
+            d.reject();
         }
     });
     QObject::connect(&denyBtn, &QPushButton::clicked, &d, &QDialog::reject);
 
     QTimer watchTimer(&d);
-    watchTimer.setInterval(500);
+    watchTimer.setInterval(100);
     QObject::connect(&watchTimer, &QTimer::timeout, &d, [&] {
         if (!hub.has_pending(req.request_id) || hub.status().locked) {
             d.reject();
@@ -1107,7 +1065,7 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
     });
     watchTimer.start();
 
-    resetConsentAndReload();
+    reloadOutput();
     denyBtn.setFocus();
     d.exec();
     if (!approved && hub.has_pending(req.request_id))

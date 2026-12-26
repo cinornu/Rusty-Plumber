@@ -3226,40 +3226,41 @@ inline bool Window::check() {
                 bool dialogOk = false;
                 dialogs.inspect = [&](QDialog *d) {
                     auto *preview = d->findChild<QPlainTextEdit *>("aiPreviewText");
-                    auto *consent = d->findChild<QCheckBox *>("aiExternalConsent");
                     auto *approveBtn = d->findChild<QPushButton *>("aiApprove");
                     auto *denyBtn = d->findChild<QPushButton *>("aiDeny");
                     auto *warn = d->findChild<QLabel *>("aiValidationWarning");
-                    if (!preview || !consent || !approveBtn || !denyBtn || !warn) {
+                    auto *hint = d->findChild<QLabel *>("aiApproveHint");
+                    const bool noConsentBox = !d->findChild<QCheckBox *>("aiExternalConsent");
+                    const bool noScopeRadios = d->findChildren<QRadioButton *>().isEmpty();
+                    if (!preview || !approveBtn || !denyBtn || !warn || !hint || !noConsentBox ||
+                        !noScopeRadios) {
                         d->reject();
                         return;
                     }
-                    // Initial state: external consent unchecked, approve disabled
-                    if (consent->isChecked() || approveBtn->isEnabled()) {
-                        d->reject();
-                        return;
-                    }
+                    // Initial state: countdown active -> approve disabled, label shows remaining time
                     preview->setPlainText(QStringLiteral("safe line"));
-                    consent->setChecked(true);
-                    if (!approveBtn->isEnabled()) {
+                    if (approveBtn->text() != QStringLiteral("승인") || approveBtn->isEnabled() ||
+                        !hint->text().contains(QStringLiteral("후 승인 가능"))) {
                         d->reject();
                         return;
                     }
-                    // M6: editing text must clear consent
-                    preview->setPlainText(QStringLiteral("edited safe line"));
-                    if (consent->isChecked() || approveBtn->isEnabled()) {
+                    // Wait for short test countdown to elapse -> approve enabled
+                    QElapsedTimer waitEnable;
+                    waitEnable.start();
+                    while (!approveBtn->isEnabled() && waitEnable.elapsed() < 1200)
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    if (!approveBtn->isEnabled() ||
+                        hint->text() != QStringLiteral("60초간 1회 읽기")) {
                         d->reject();
                         return;
                     }
                     // M5: control/escape sequence disables approve
-                    consent->setChecked(true);
                     preview->setPlainText(QStringLiteral("\x1b[31mred\x1b[0m"));
                     if (approveBtn->isEnabled() || !warn->isVisible()) {
                         d->reject();
                         return;
                     }
                     // M5: >64 KiB disables approve
-                    consent->setChecked(true);
                     preview->setPlainText(QString(70000, QLatin1Char('a')));
                     if (approveBtn->isEnabled() || !warn->isVisible()) {
                         d->reject();
@@ -3268,7 +3269,7 @@ inline bool Window::check() {
                     dialogOk = true;
                     denyBtn->click();
                 };
-                reviewAiRequest(this, *desk.ai, req, {testPage}, testPage);
+                reviewAiRequest(this, *desk.ai, req, {testPage}, testPage, {}, 250);
                 const auto deniedRes = fut.get();
                 delete testPage;
                 if (!dialogOk || deniedRes["ok"].toBool()) {

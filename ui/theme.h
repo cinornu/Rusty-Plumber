@@ -234,6 +234,7 @@ inline QIcon toolIcon(Tool tool) {
                 p.drawLine(13, 5, 10, 5);
                 break;
             case Tool::Disconnect:
+                p.setBrush(color);
                 p.drawRoundedRect(4, 4, 8, 8, 1, 1);
                 break;
             case Tool::Save:

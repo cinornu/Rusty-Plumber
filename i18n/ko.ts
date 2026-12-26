@@ -248,10 +248,6 @@
         <translation>클라이언트</translation>
     </message>
     <message>
-        <source>External / Cloud (separate consent required)</source>
-        <translation>외부 / 클라우드 (별도 동의 필요)</translation>
-    </message>
-    <message>
         <source>Local only</source>
         <translation>로컬 전용</translation>
     </message>
@@ -264,10 +260,6 @@
         <translation>대상 세션</translation>
     </message>
     <message>
-        <source>Selected text</source>
-        <translation>선택한 텍스트</translation>
-    </message>
-    <message>
         <source>Recent lines</source>
         <translation>최근 줄</translation>
     </message>
@@ -278,18 +270,6 @@
     <message>
         <source>Apply cleanup</source>
         <translation>정리 적용</translation>
-    </message>
-    <message>
-        <source>Automatic checks cannot remove every token or personal detail. Once approved, this copy can be read once within 60 seconds and cannot be recalled after delivery. The output is treated as data for analysis only.</source>
-        <translation>자동 탐지로 모든 토큰이나 개인 정보를 제거할 수는 없습니다. 승인 후 이 사본은 60초 동안 1회만 읽을 수 있으며, 전달된 뒤에는 회수할 수 없습니다. 출력은 분석용 데이터로만 취급됩니다.</translation>
-    </message>
-    <message>
-        <source>I consent to sending this text copy to an external or cloud service.</source>
-        <translation>이 텍스트 사본을 외부 또는 클라우드 서비스로 전송하는 데 동의합니다.</translation>
-    </message>
-    <message>
-        <source>Approve (60s · 1 read)</source>
-        <translation>승인 (60초 · 1회 읽기)</translation>
     </message>
     <message>
         <source>Deny</source>
@@ -312,6 +292,14 @@
         <translation>민감 정보 포함 가능</translation>
     </message>
     <message>
+        <source>60s · 1 read</source>
+        <translation>60초간 1회 읽기</translation>
+    </message>
+    <message>
+        <source>Approve in %1s · 60s · 1 read</source>
+        <translation>%1초 후 승인 가능 · 60초간 1회 읽기</translation>
+    </message>
+    <message>
         <source>The selected session closed, locked, or changed. Approval is disabled.</source>
         <translation>선택한 세션이 닫혔거나 잠겼거나 변경되었습니다. 승인이 비활성화되었습니다.</translation>
     </message>
@@ -322,10 +310,6 @@
     <message>
         <source>Edited text contains unsupported control or escape sequences. Remove them or apply cleanup before approving.</source>
         <translation>편집한 텍스트에 허용되지 않는 제어 문자 또는 이스케이프 시퀀스가 포함되어 있습니다. 승인하기 전에 제거하거나 정리를 적용하세요.</translation>
-    </message>
-    <message>
-        <source>No text is selected in the target session; showing recent output instead.</source>
-        <translation>대상 세션에 선택한 텍스트가 없어 최근 출력을 대신 표시합니다.</translation>
     </message>
     <message>
         <source>Could not approve this request because the session closed, locked, or expired.</source>
@@ -513,7 +497,7 @@
     </message>
     <message>
         <source>Connect</source>
-        <translation>새 연결</translation>
+        <translation>새 세션</translation>
     </message>
     <message>
         <source>Reconnect</source>
@@ -573,7 +557,7 @@
     </message>
     <message>
         <source>Select Connect or double-click an item in connection history.</source>
-        <translation>새 연결을 선택하거나 접속 기록을 더블클릭하세요.</translation>
+        <translation>새 세션을 선택하거나 접속 기록을 더블클릭하세요.</translation>
     </message>
     <message>
         <source>Your home folder will appear after you connect.</source>
@@ -681,7 +665,7 @@
     </message>
     <message>
         <source>Double-click to connect · Right-click to manage</source>
-        <translation>더블클릭하여 새 연결 · 우클릭하여 관리</translation>
+        <translation>더블클릭하여 새 세션 · 우클릭하여 관리</translation>
     </message>
     <message>
         <source>Dock</source>
@@ -1487,7 +1471,7 @@
     </message>
     <message>
         <source>Select Connect to start an SSH session</source>
-        <translation>새 연결을 선택해 SSH 세션을 시작하세요</translation>
+        <translation>새 세션을 선택해 SSH 세션을 시작하세요</translation>
     </message>
     <message>
         <source>CPU Raster · OpenGL initialization failed, software rendering detected or device lost</source>
@@ -2310,6 +2294,22 @@ If you are unsure, ask your model to read AI_API.md.</source>
     <message>
         <source>Saved MCP JSON to %1</source>
         <translation>MCP JSON을 %1에 저장했습니다</translation>
+    </message>
+    <message>
+        <source>External / Cloud</source>
+        <translation>외부 / 클라우드</translation>
+    </message>
+    <message>
+        <source>Automatic detection cannot remove every key, token, or personal detail.
+This content can be read once only and cannot be undone after approval.
+Please review the content carefully before approving.</source>
+        <translation>자동 탐지로 모든 키, 토큰이나 개인 정보를 제거할 수는 없습니다.
+해당 내용은 1회만 읽어들일 수 있으며, 승인 후엔 되돌릴 수 없습니다.
+반드시 내용을 확인 후 승인을 해주세요.</translation>
+    </message>
+    <message>
+        <source>Approve</source>
+        <translation>승인</translation>
     </message>
 </context>
 </TS>
