@@ -1,16 +1,105 @@
 ﻿#requires -Version 7.0
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory, Position=0)]
+    [Parameter(Position=0)]
     [ValidateSet('test', 'release')]
     [string] $Mode,
     [string] $Qmake = $env:QMAKE,
-    [switch] $SingleExe
+    [switch] $SingleExe,
+    [switch] $StaticQt,
+    [switch] $AllowMissingQtTranslations,
+    [switch] $CheckParser
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Assert-BuildOptions([string] $BuildMode, [bool] $UseSingleExe, [bool] $UseStaticQt, [bool] $AllowMissingTrans) {
+    if (!$BuildMode) {
+        throw 'Specify -Mode test or release.'
+    }
+    if ($UseStaticQt -and $UseSingleExe) {
+        throw '-StaticQt and -SingleExe are mutually exclusive; static Qt already builds a single-EXE Portable ZIP without a launcher.'
+    }
+    if ($AllowMissingTrans -and !$UseStaticQt) {
+        throw '-AllowMissingQtTranslations is only valid with -StaticQt.'
+    }
+}
+
+function Test-StaticQtConfig([string] $QconfigText) {
+    $logical = [Collections.Generic.List[string]]::new()
+    $current = ''
+    foreach ($raw in ($QconfigText -split '\r?\n')) {
+        if ($raw.EndsWith('\')) {
+            $current += $raw.Substring(0, $raw.Length - 1) + ' '
+        } else {
+            $logical.Add($current + $raw)
+            $current = ''
+        }
+    }
+    if ($current) { $logical.Add($current) }
+    $isStatic = $false
+    $isShared = $false
+    foreach ($line in $logical) {
+        $hashIdx = $line.IndexOf('#')
+        $clean = if ($hashIdx -ge 0) { $line.Substring(0, $hashIdx) } else { $line }
+        $clean = $clean.Trim()
+        if ($clean -cnotmatch '^QT_CONFIG(?![A-Za-z0-9_.])\s*(\+=|-=|=)(.*)$') { continue }
+        $op = $Matches[1]
+        $rhs = $Matches[2]
+        if ($op -eq '=') {
+            $isStatic = $false
+            $isShared = $false
+        }
+        $enable = ($op -ne '-=')
+        foreach ($tok in ($rhs -split '\s+')) {
+            if ($tok -ceq 'static') { $isStatic = $enable }
+            elseif ($tok -ceq 'shared') { $isShared = $enable }
+        }
+    }
+    return ($isStatic -and !$isShared)
+}
+
+function Get-StaticLinkInputs([string] $Makefile) {
+    $lines = [regex]::Matches($Makefile, '(?m)^LIBS\s*=\s*([^\r\n]+)')
+    if ($lines.Count -ne 1) { throw 'Expected one qmake LIBS line.' }
+    $libs = foreach ($token in [regex]::Matches($lines[0].Groups[1].Value, '(?:"[^"]*"|\S[^"\s]*)+')) {
+        $arg = $token.Value.Replace('"', '')
+        if ($arg -notmatch '^(?:[-/]LIBPATH:.+|.+\.(?:lib|obj))$' -or $arg.Contains('$')) {
+            throw "Unexpected qmake link input: $arg"
+        }
+        $arg
+    }
+    foreach ($name in 'qwindows', 'qoffscreen', 'qjpeg', 'Qt6Core', 'Qt6Gui', 'Qt6Widgets', 'Qt6OpenGL', 'Qt6OpenGLWidgets') {
+        if (!($libs -match "(^|[\\/])$name\.lib$")) { throw "Missing static input: $name.lib" }
+    }
+    $libs
+}
+
+function Test-StaticImports([string[]] $Dump) {
+    $dlls = @(@($Dump.Trim()) -match '^[^\s]+\.dll$')
+    if (!$dlls.Count -or ($dlls -match '^(Qt\d|qwindows\.|qoffscreen\.|qjpeg\.)')) {
+        throw "Invalid or dynamic Qt import list: $dlls"
+    }
+    $dlls
+}
+
+function Resolve-StaticQtTranslations([string] $QmakeExe) {
+    $candidates = @()
+    if ($env:RP_QT_TRANSLATIONS_DIR) { $candidates += $env:RP_QT_TRANSLATIONS_DIR }
+    try {
+        $qtTrans = & $QmakeExe -query QT_INSTALL_TRANSLATIONS
+        if ($LASTEXITCODE -eq 0 -and $qtTrans) { $candidates += $qtTrans.Trim() }
+    } catch {}
+    $candidates += 'C:\Qt\6.12.1\msvc2022_64\translations'
+    foreach ($dir in $candidates) {
+        if ($dir -and (Test-Path -LiteralPath (Join-Path $dir 'qtbase_ko.qm') -PathType Leaf)) {
+            return $dir
+        }
+    }
+    return $null
+}
 
 function Invoke-Checked([string] $Tool, [string[]] $Arguments) {
     & $Tool @Arguments
@@ -171,7 +260,7 @@ function Write-PortableZipFile([string] $Stage, [string] $OutPath) {
     } finally { $fs.Dispose() }
 }
 
-function Test-PortableZip([string] $ZipPath, [string[]] $RequiredFiles) {
+function Test-PortableZip([string] $ZipPath, [string[]] $RequiredFiles, [switch] $StaticPackage) {
     $zipLen = (Get-Item -LiteralPath $ZipPath).Length
     if ($zipLen -le 0 -or $zipLen -gt 268435456) {
         throw "Portable ZIP size ($zipLen bytes) exceeds 256 MiB limit."
@@ -218,18 +307,27 @@ function Test-PortableZip([string] $ZipPath, [string[]] $RequiredFiles) {
         if ($extraMd.Count -gt 0) {
             throw "Portable ZIP contains unexpected Markdown: $($extraMd -join ', ')"
         }
-        $forbiddenDlls = @(
-            'opengl32sw.dll', 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll',
-            'Qt6Network.dll', 'Qt6Svg.dll', 'Qt6Concurrent.dll', 'qoffscreen.dll'
-        )
-        $presentForbidden = @($entries | Where-Object {
-            $leaf = Split-Path -Leaf $_.FullName
-            $forbiddenDlls -contains $leaf
-        } | ForEach-Object { $_.FullName })
-        if ($presentForbidden.Count -gt 0) {
-            throw "Portable ZIP contains excluded bloat DLL(s): $($presentForbidden -join ', ')"
-        }
         $dlls = @($entries | Where-Object { $_.FullName -like '*.dll' })
+        if ($StaticPackage) {
+            if ($dlls.Count -gt 0) {
+                throw "Static Qt Portable ZIP must not contain DLL(s): $(($dlls | ForEach-Object { $_.FullName }) -join ', ')"
+            }
+            if ($names.Contains('qt.conf')) {
+                throw 'Static Qt Portable ZIP must not contain qt.conf.'
+            }
+        } else {
+            $forbiddenDlls = @(
+                'opengl32sw.dll', 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll',
+                'Qt6Network.dll', 'Qt6Svg.dll', 'Qt6Concurrent.dll', 'qoffscreen.dll'
+            )
+            $presentForbidden = @($entries | Where-Object {
+                $leaf = Split-Path -Leaf $_.FullName
+                $forbiddenDlls -contains $leaf
+            } | ForEach-Object { $_.FullName })
+            if ($presentForbidden.Count -gt 0) {
+                throw "Portable ZIP contains excluded bloat DLL(s): $($presentForbidden -join ', ')"
+            }
+        }
         Write-Host "Portable ZIP validated ($($entries.Count) files, $zipLen bytes compressed, $expanded bytes expanded, $($dlls.Count) DLLs)"
         Write-Host "DLL count $($dlls.Count)"
         $dlls | Sort-Object Length -Descending | Select-Object -First 10 | ForEach-Object {
@@ -240,11 +338,11 @@ function Test-PortableZip([string] $ZipPath, [string[]] $RequiredFiles) {
     }
 }
 
-function New-ValidatedPortableZip([string] $Stage, [string] $ZipPath, [string[]] $RequiredFiles) {
+function New-ValidatedPortableZip([string] $Stage, [string] $ZipPath, [string[]] $RequiredFiles, [switch] $StaticPackage) {
     $tmp = "$ZipPath.tmp"
     try {
         Write-PortableZipFile $Stage $tmp
-        Test-PortableZip $tmp $RequiredFiles
+        Test-PortableZip $tmp $RequiredFiles -StaticPackage:$StaticPackage
         [IO.File]::Move($tmp, $ZipPath, $true)
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force }
@@ -344,14 +442,79 @@ function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler, [
     }
 }
 
+if ($CheckParser) {
+    Assert-BuildOptions 'release' $false $true $false
+    Assert-BuildOptions 'release' $false $true $true
+    Assert-BuildOptions 'test' $true $false $false
+    foreach ($badOpt in @(
+        @('release', $true, $true, $false),
+        @('release', $false, $false, $true),
+        @('', $false, $true, $false)
+    )) {
+        $rejected = $false
+        try { Assert-BuildOptions $badOpt[0] $badOpt[1] $badOpt[2] $badOpt[3] } catch { $rejected = $true }
+        if (!$rejected) { throw "Invalid build option combination accepted: $($badOpt -join ',')" }
+    }
+    if (!(Test-StaticQtConfig "QT_CONFIG += release \`n static # ok")) { throw 'Static qconfig.pri rejected.' }
+    if (Test-StaticQtConfig "QT_CONFIG += static`nQT_CONFIG -= static`nQT_CONFIG += shared") { throw 'Shared qconfig.pri accepted.' }
+    if (Test-StaticQtConfig "QT_CONFIG_EXTRA += static") { throw 'QT_CONFIG boundary check failed.' }
+    $sampleLibs = 'LIBS = /LIBPATH:"C:\Qt SDK\lib" "C:\Qt SDK\qwindows.lib" qoffscreen.lib qjpeg.lib Qt6Core.lib Qt6Gui.lib Qt6Widgets.lib Qt6OpenGL.lib Qt6OpenGLWidgets.lib user32.lib'
+    if (@(Get-StaticLinkInputs $sampleLibs).Count -ne 10) { throw 'Static link input parsing failed.' }
+    $badLibsOk = $false
+    try { [void](Get-StaticLinkInputs $sampleLibs.Replace('qjpeg.lib', 'other.lib')) } catch { $badLibsOk = $true }
+    if (!$badLibsOk) { throw 'Missing qjpeg.lib accepted.' }
+    if ((Test-StaticImports @('    KERNEL32.dll', '  Summary')) -ne 'KERNEL32.dll') { throw 'Valid static import list rejected.' }
+    $badImpOk = $false
+    try { [void](Test-StaticImports @('    Qt6Core.dll')) } catch { $badImpOk = $true }
+    if (!$badImpOk) { throw 'Dynamic Qt6Core.dll import accepted.' }
+
+    $tmpDir = Join-Path ([IO.Path]::GetTempPath()) ("rp-buildwin-" + [guid]::NewGuid().ToString('N'))
+    $stageTmp = Join-Path $tmpDir 'stage'
+    $zipTmp = Join-Path $tmpDir 'static.zip'
+    New-Item -ItemType Directory -Path "$stageTmp/assets/licenses" -Force | Out-Null
+    try {
+        $reqStatic = @(
+            'rusty-plumber.exe', 'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
+            'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
+            'assets/licenses/rust-notices.txt', 'assets/licenses/Qt-static.txt',
+            'assets/licenses/Qt-static-thirdparty.txt'
+        )
+        foreach ($rel in $reqStatic) {
+            Set-Content -LiteralPath (Join-Path $stageTmp $rel) -Value 'ok' -Encoding ascii
+        }
+        New-ValidatedPortableZip $stageTmp $zipTmp $reqStatic -StaticPackage
+        Set-Content -LiteralPath (Join-Path $stageTmp 'Qt6Core.dll') -Value 'dll' -Encoding ascii
+        $dllRejected = $false
+        try { New-ValidatedPortableZip $stageTmp $zipTmp $reqStatic -StaticPackage } catch { $dllRejected = $true }
+        if (!$dllRejected) { throw 'Static Portable ZIP accepted DLL.' }
+        Remove-Item -LiteralPath (Join-Path $stageTmp 'Qt6Core.dll') -Force
+        Set-Content -LiteralPath (Join-Path $stageTmp 'qt.conf') -Value "[Paths]`nPrefix=." -Encoding ascii
+        $confRejected = $false
+        try { New-ValidatedPortableZip $stageTmp $zipTmp $reqStatic -StaticPackage } catch { $confRejected = $true }
+        if (!$confRejected) { throw 'Static Portable ZIP accepted qt.conf.' }
+    } finally {
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS build-windows.ps1 static option, qconfig, link, import and 0-DLL ZIP checks'
+    return
+}
+
 $root = Split-Path -Parent $PSScriptRoot
 $oldPath = $env:PATH
 $oldQmake = $env:QMAKE
 $oldPlatform = $env:QT_QPA_PLATFORM
 $oldPlugins = $env:QT_PLUGIN_PATH
+$oldQpa = $env:QT_QPA_PLATFORM_PLUGIN_PATH
+$oldOpt = $env:CARGO_PROFILE_RELEASE_OPT_LEVEL
+$oldEncFlags = $env:CARGO_ENCODED_RUSTFLAGS
+$oldRustFlags = $env:RUSTFLAGS
+$oldTranslations = $env:RP_QT_TRANSLATIONS_DIR
+$oldRequireI18n = $env:RP_REQUIRE_QT_I18N
 $stage = $null
+$probe = $null
 Push-Location -LiteralPath $root
 try {
+    Assert-BuildOptions $Mode $SingleExe.IsPresent $StaticQt.IsPresent $AllowMissingQtTranslations.IsPresent
     if (!$IsWindows) { throw 'Use the x64 Native Tools Command Prompt on Windows.' }
     $appVersion = Get-PackageVersion (Join-Path $root 'Cargo.toml')
     Test-UpdateChannelEnv
@@ -361,99 +524,208 @@ try {
             throw 'Single EXE requires .NET Framework 4.8 x64 with csc.exe.'
         }
     }
-    foreach ($tool in 'cl.exe','rc.exe','cargo.exe','rustc.exe') {
+    $reqTools = @('cl.exe', 'rc.exe', 'cargo.exe', 'rustc.exe')
+    if ($StaticQt) { $reqTools += 'dumpbin.exe' }
+    foreach ($tool in $reqTools) {
         Get-Command $tool -CommandType Application -ErrorAction Stop | Out-Null
     }
     if (!$Qmake) { $Qmake = 'qmake.exe' }
-    $env:QMAKE = (Get-Command $Qmake -CommandType Application -ErrorAction Stop).Source
+    $env:QMAKE = (Get-Command $Qmake -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
     $bin = Split-Path -Parent $env:QMAKE
     $env:PATH = "$bin;$oldPath"
-    $qtVersion = Invoke-Checked $env:QMAKE @('-query','QT_VERSION')
+    $qtVersion = Invoke-Checked $env:QMAKE @('-query', 'QT_VERSION')
     Write-Host "Qt version $qtVersion"
     if ($qtVersion -ne '6.12.1') { throw "Expected Qt 6.12.1, but qmake reports $qtVersion." }
-    $deploy = Join-Path $bin 'windeployqt.exe'
-    $plugins = Invoke-Checked $env:QMAKE @('-query','QT_INSTALL_PLUGINS')
-    if (!(Test-Path -LiteralPath $deploy) -or !(Test-Path -LiteralPath "$plugins/platforms/qwindows.dll")) {
-        throw 'Select qmake.exe from a Qt 6 MSVC 2022 x64 desktop kit.'
-    }
     $target = 'x86_64-pc-windows-msvc'
-    $out = Join-Path $root 'target'
-    $options = @('--locked','--target',$target,'--target-dir',$out)
-    $config = 'debug'
-    if ($Mode -eq 'release') {
-        $config = 'release'
-        $options += '--release'
-        Invoke-Checked 'cargo.exe' (@('build') + $options)
-    } else {
-        Report-ManifestInteropTools
-        Invoke-Checked 'cargo.exe' (@('build','--bins','--tests') + $options)
-        Invoke-Checked 'cargo.exe' (@('test') + $options)
-    }
 
-    $name = "rusty-plumber-windows-x64-$Mode"
-    $stage = (New-Item -ItemType Directory -Path (Join-Path $out ([guid]::NewGuid().ToString()))).FullName
-    $app = Join-Path $stage 'rusty-plumber.exe'
-    Copy-Item -LiteralPath "$out/$target/$config/rusty-plumber.exe" -Destination $app
-    Invoke-Checked $deploy @(
-        '--release',
-        '--no-compiler-runtime',
-        '--no-translations',
-        '--no-opengl-sw',
-        '--no-system-d3d-compiler',
-        '--no-system-dxc-compiler',
-        '--skip-plugin-types', 'generic,iconengines,networkinformation,tls',
-        '--exclude-plugins', 'qgif,qico,qsvg',
-        $app
-    )
-    foreach ($dll in 'Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll',
-                     'Qt6OpenGL.dll','Qt6OpenGLWidgets.dll','platforms/qwindows.dll') {
-        if (!(Test-Path -LiteralPath "$stage/$dll")) { throw "Missing deployed file $dll" }
-    }
-    Copy-Item -LiteralPath "$plugins/platforms/qoffscreen.dll" -Destination "$stage/platforms" -Force
-    Set-Content -LiteralPath "$stage/qt.conf" -Value "[Paths]`nPrefix=." -Encoding ascii
-    $translations = Invoke-Checked $env:QMAKE @('-query','QT_INSTALL_TRANSLATIONS')
-    if (Test-Path -LiteralPath "$translations/qtbase_ko.qm") {
-        New-Item -ItemType Directory -Path "$stage/translations" -Force | Out-Null
-        Copy-Item -LiteralPath "$translations/qtbase_ko.qm" -Destination "$stage/translations"
-    } else {
-        Write-Warning 'Missing qtbase_ko.qm. Install Qt Korean translations for fallback dialogs.'
-    }
-    $env:QT_PLUGIN_PATH = $stage
-    $env:QT_QPA_PLATFORM = 'offscreen'
-    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-    Invoke-PackagedSelfTest $app $stage
-    Remove-Item -LiteralPath "$stage/platforms/qoffscreen.dll" -Force
-    $env:QT_QPA_PLATFORM = $oldPlatform
-    Invoke-VerifyInstall $app $stage $appVersion
-    Write-Host "Verify install passed (rusty-plumber $appVersion)"
-    if ((Test-Path -LiteralPath "$stage/userdata") -or (Get-ChildItem -LiteralPath $stage -Filter '.update-*')) {
-        throw 'Staged package directory was polluted with userdata or update metadata during self-test.'
-    }
-    $env:PATH = $oldPath
+    if ($StaticQt) {
+        $archData = Invoke-Checked $env:QMAKE @('-query', 'QT_INSTALL_ARCHDATA')
+        $qconfigPath = Join-Path $archData 'mkspecs\qconfig.pri'
+        if (!(Test-Path -LiteralPath $qconfigPath -PathType Leaf) -or
+            !(Test-StaticQtConfig (Get-Content -LiteralPath $qconfigPath -Raw))) {
+            throw "Expected a static Qt 6.12.1 kit, but $qconfigPath is not configured as static."
+        }
+        $resolvedTrans = Resolve-StaticQtTranslations $env:QMAKE
+        if ($resolvedTrans) {
+            $env:RP_QT_TRANSLATIONS_DIR = $resolvedTrans
+            Write-Host "Qt Korean translations: $resolvedTrans"
+        } elseif ($Mode -eq 'release' -and !$AllowMissingQtTranslations) {
+            throw 'Static release build requires qtbase_ko.qm (set RP_QT_TRANSLATIONS_DIR or pass -AllowMissingQtTranslations).'
+        } else {
+            Write-Warning 'Static Qt build: qtbase_ko.qm not found; Qt built-in dialogs may fall back to English.'
+        }
+        if ($Mode -eq 'release' -and !$AllowMissingQtTranslations) {
+            $env:RP_REQUIRE_QT_I18N = '1'
+        } else {
+            $env:RP_REQUIRE_QT_I18N = $null
+        }
 
-    foreach ($file in 'LICENSE','USAGE.md','THIRD_PARTY.md','AI_API.md',
-                       'assets/licenses/*.txt') {
-        $folder = Split-Path -Parent $file
-        if ($folder) { New-Item -ItemType Directory -Path "$stage/$folder" -Force | Out-Null }
-        Copy-Item -Path $file -Destination "$stage/$folder"
+        $out = (New-Item -Force -ItemType Directory -Path (Join-Path $root 'target\static-qt-pkg')).FullName
+        $probe = Join-Path $out ([guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $probe | Out-Null
+        Push-Location -LiteralPath $probe
+        try {
+            @'
+TEMPLATE = app
+CONFIG -= debug debug_and_release import_plugins
+CONFIG += release console
+!win32-msvc:error(Expected Windows MSVC)
+!equals(QT_ARCH, x86_64):error(Expected x64)
+!equals(QT_VERSION, 6.12.1):error(Expected Qt 6.12.1)
+!qtConfig(static):error(Expected static Qt)
+QT = core gui widgets opengl openglwidgets
+QTPLUGIN = qwindows qoffscreen qjpeg
+'@ | Set-Content -Encoding ascii probe.pro
+            Invoke-Checked $env:QMAKE @('-nocache', '-o', 'Makefile', 'probe.pro')
+            $libs = @(Get-StaticLinkInputs (Get-Content -LiteralPath Makefile -Raw))
+        } finally { Pop-Location }
+        $linkFlags = foreach ($lib in $libs) { '-C'; "link-arg=$lib" }
+        $env:RUSTFLAGS = $null
+        $env:CARGO_ENCODED_RUSTFLAGS = ($linkFlags -join [char]0x1f)
+        if ($Mode -eq 'release' -and !$env:CARGO_PROFILE_RELEASE_OPT_LEVEL) {
+            $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = 'z'
+        }
+
+        $options = @('--locked', '--target', $target, '--target-dir', $out)
+        $config = 'debug'
+        if ($Mode -eq 'release') {
+            $config = 'release'
+            $options += '--release'
+            Invoke-Checked 'cargo.exe' (@('build') + $options)
+        } else {
+            Report-ManifestInteropTools
+            Invoke-Checked 'cargo.exe' (@('build', '--bins', '--tests') + $options)
+            Invoke-Checked 'cargo.exe' (@('test') + $options)
+        }
+
+        $name = "rusty-plumber-windows-x64-static-$Mode"
+        $stage = (New-Item -ItemType Directory -Path (Join-Path $out ([guid]::NewGuid().ToString()))).FullName
+        $app = Join-Path $stage 'rusty-plumber.exe'
+        Copy-Item -LiteralPath "$out/$target/$config/rusty-plumber.exe" -Destination $app
+        $dump = Invoke-Checked 'dumpbin.exe' @('/nologo', '/dependents', $app)
+        $imports = Test-StaticImports $dump
+        Write-Host "Static Qt DLL imports: $($imports -join ', ')"
+
+        $env:QT_PLUGIN_PATH = $null
+        $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
+        $env:QT_QPA_PLATFORM = 'offscreen'
+        $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+        Invoke-PackagedSelfTest $app $stage
+        $env:QT_QPA_PLATFORM = $oldPlatform
+        Invoke-VerifyInstall $app $stage $appVersion
+        Write-Host "Verify install passed (rusty-plumber $appVersion)"
+        if ((Test-Path -LiteralPath "$stage/userdata") -or (Get-ChildItem -LiteralPath $stage -Filter '.update-*')) {
+            throw 'Staged package directory was polluted with userdata or update metadata during self-test.'
+        }
+        $env:PATH = $oldPath
+
+        foreach ($file in 'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
+                           'assets/licenses/*.txt') {
+            $folder = Split-Path -Parent $file
+            if ($folder) { New-Item -ItemType Directory -Path "$stage/$folder" -Force | Out-Null }
+            Copy-Item -Path $file -Destination "$stage/$folder"
+        }
+        $zip = Join-Path (Join-Path $root 'target') "$name.zip"
+        $requiredStaticZipFiles = @(
+            'rusty-plumber.exe',
+            'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
+            'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
+            'assets/licenses/rust-notices.txt', 'assets/licenses/Qt-static.txt',
+            'assets/licenses/Qt-static-thirdparty.txt'
+        )
+        New-ValidatedPortableZip $stage $zip $requiredStaticZipFiles -StaticPackage
+        Write-Host "Created $zip"
+    } else {
+        $deploy = Join-Path $bin 'windeployqt.exe'
+        $plugins = Invoke-Checked $env:QMAKE @('-query', 'QT_INSTALL_PLUGINS')
+        if (!(Test-Path -LiteralPath $deploy) -or !(Test-Path -LiteralPath "$plugins/platforms/qwindows.dll")) {
+            throw 'Select qmake.exe from a Qt 6 MSVC 2022 x64 desktop kit.'
+        }
+        $out = Join-Path $root 'target'
+        $options = @('--locked', '--target', $target, '--target-dir', $out)
+        $config = 'debug'
+        if ($Mode -eq 'release') {
+            $config = 'release'
+            $options += '--release'
+            Invoke-Checked 'cargo.exe' (@('build') + $options)
+        } else {
+            Report-ManifestInteropTools
+            Invoke-Checked 'cargo.exe' (@('build', '--bins', '--tests') + $options)
+            Invoke-Checked 'cargo.exe' (@('test') + $options)
+        }
+
+        $name = "rusty-plumber-windows-x64-$Mode"
+        $stage = (New-Item -ItemType Directory -Path (Join-Path $out ([guid]::NewGuid().ToString()))).FullName
+        $app = Join-Path $stage 'rusty-plumber.exe'
+        Copy-Item -LiteralPath "$out/$target/$config/rusty-plumber.exe" -Destination $app
+        Invoke-Checked $deploy @(
+            '--release',
+            '--no-compiler-runtime',
+            '--no-translations',
+            '--no-opengl-sw',
+            '--no-system-d3d-compiler',
+            '--no-system-dxc-compiler',
+            '--skip-plugin-types', 'generic,iconengines,networkinformation,tls',
+            '--exclude-plugins', 'qgif,qico,qsvg',
+            $app
+        )
+        foreach ($dll in 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
+                         'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll', 'platforms/qwindows.dll') {
+            if (!(Test-Path -LiteralPath "$stage/$dll")) { throw "Missing deployed file $dll" }
+        }
+        Copy-Item -LiteralPath "$plugins/platforms/qoffscreen.dll" -Destination "$stage/platforms" -Force
+        Set-Content -LiteralPath "$stage/qt.conf" -Value "[Paths]`nPrefix=." -Encoding ascii
+        $translations = Invoke-Checked $env:QMAKE @('-query', 'QT_INSTALL_TRANSLATIONS')
+        if (Test-Path -LiteralPath "$translations/qtbase_ko.qm") {
+            New-Item -ItemType Directory -Path "$stage/translations" -Force | Out-Null
+            Copy-Item -LiteralPath "$translations/qtbase_ko.qm" -Destination "$stage/translations"
+        } else {
+            Write-Warning 'Missing qtbase_ko.qm. Install Qt Korean translations for fallback dialogs.'
+        }
+        $env:QT_PLUGIN_PATH = $stage
+        $env:QT_QPA_PLATFORM = 'offscreen'
+        $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+        Invoke-PackagedSelfTest $app $stage
+        Remove-Item -LiteralPath "$stage/platforms/qoffscreen.dll" -Force
+        $env:QT_QPA_PLATFORM = $oldPlatform
+        Invoke-VerifyInstall $app $stage $appVersion
+        Write-Host "Verify install passed (rusty-plumber $appVersion)"
+        if ((Test-Path -LiteralPath "$stage/userdata") -or (Get-ChildItem -LiteralPath $stage -Filter '.update-*')) {
+            throw 'Staged package directory was polluted with userdata or update metadata during self-test.'
+        }
+        $env:PATH = $oldPath
+
+        foreach ($file in 'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
+                           'assets/licenses/*.txt') {
+            $folder = Split-Path -Parent $file
+            if ($folder) { New-Item -ItemType Directory -Path "$stage/$folder" -Force | Out-Null }
+            Copy-Item -Path $file -Destination "$stage/$folder"
+        }
+        $zip = Join-Path $out "$name.zip"
+        $requiredZipFiles = @(
+            'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
+            'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
+            'platforms/qwindows.dll', 'qt.conf',
+            'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
+            'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
+            'assets/licenses/rust-notices.txt'
+        )
+        New-ValidatedPortableZip $stage $zip $requiredZipFiles
+        Write-Host "Created $zip"
+        if ($SingleExe) { New-SingleExe $zip $stage $compiler $appVersion }
     }
-    $zip = Join-Path $out "$name.zip"
-    $requiredZipFiles = @(
-        'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
-        'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
-        'platforms/qwindows.dll', 'qt.conf',
-        'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
-        'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
-        'assets/licenses/rust-notices.txt'
-    )
-    New-ValidatedPortableZip $stage $zip $requiredZipFiles
-    Write-Host "Created $zip"
-    if ($SingleExe) { New-SingleExe $zip $stage $compiler $appVersion }
 } finally {
     $env:PATH = $oldPath
     $env:QMAKE = $oldQmake
     $env:QT_QPA_PLATFORM = $oldPlatform
     $env:QT_PLUGIN_PATH = $oldPlugins
-    if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+    $env:QT_QPA_PLATFORM_PLUGIN_PATH = $oldQpa
+    $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = $oldOpt
+    $env:CARGO_ENCODED_RUSTFLAGS = $oldEncFlags
+    $env:RUSTFLAGS = $oldRustFlags
+    $env:RP_QT_TRANSLATIONS_DIR = $oldTranslations
+    $env:RP_REQUIRE_QT_I18N = $oldRequireI18n
+    if ($stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
+    if ($probe) { Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue }
     Pop-Location
 }

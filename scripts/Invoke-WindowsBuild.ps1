@@ -2,6 +2,7 @@
 <#
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release -SingleExe
+    pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release -StaticQt
     같은 폴더의 build-windows.ps1이 실제 빌드를 담당한다.
 #>
 [CmdletBinding()]
@@ -10,16 +11,28 @@ param(
     [ValidateSet('test', 'release')]
     [string] $Mode = 'test',
     [string] $Qmake = 'C:\Qt\6.12.1\msvc2022_64\bin\qmake.exe',
-    [switch] $SingleExe
+    [switch] $SingleExe,
+    [switch] $StaticQt,
+    [switch] $AllowMissingQtTranslations
 )
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+if ($StaticQt -and $SingleExe) {
+    throw '-StaticQt와 -SingleExe는 함께 사용할 수 없습니다.'
+}
+if ($AllowMissingQtTranslations -and !$StaticQt) {
+    throw '-AllowMissingQtTranslations는 -StaticQt와 함께 사용해야 합니다.'
+}
+if ($StaticQt -and !$PSBoundParameters.ContainsKey('Qmake')) {
+    $Qmake = 'C:\Qt\rp-static-min-msvc2022_64\bin\qmake.exe'
+}
 $Mode = $Mode.ToLowerInvariant()
 $root = Split-Path -Parent $PSScriptRoot
 $report = Join-Path $root 'AGENTS/Windows-Build-Report.md'
 $builder = Join-Path $PSScriptRoot 'build-windows.ps1'
-$zip = Join-Path $root "target\rusty-plumber-windows-x64-$Mode.zip"
+$zipName = if ($StaticQt) { "rusty-plumber-windows-x64-static-$Mode.zip" } else { "rusty-plumber-windows-x64-$Mode.zip" }
+$zip = Join-Path $root "target\$zipName"
 $started = Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
 $details = @()
 $messages = [Collections.Generic.List[string]]::new()
@@ -46,8 +59,10 @@ try {
         if (!$vs) { throw 'Visual Studio 2022 C++ x64 도구를 찾지 못했습니다.' }
         & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
     }
-    foreach ($tool in 'cl.exe', 'rc.exe') {
-        $details += (Get-Command $tool -CommandType Application).Source
+    $reqTools = @('cl.exe', 'rc.exe')
+    if ($StaticQt) { $reqTools += 'dumpbin.exe' }
+    foreach ($tool in $reqTools) {
+        $details += (Get-Command $tool -CommandType Application | Select-Object -First 1).Source
     }
 
     $stage = 'Rust 및 Qt 확인'
@@ -58,7 +73,7 @@ try {
         if ($LASTEXITCODE) { throw "$tool 버전 확인 실패" }
         $details += $version
     }
-    $Qmake = (Get-Command $Qmake -CommandType Application).Source
+    $Qmake = (Get-Command $Qmake -CommandType Application | Select-Object -First 1).Source
     $qt = & $Qmake -query QT_VERSION
     $details += "Qt $qt ($Qmake)"
     if ($LASTEXITCODE -or $qt -ne '6.12.1') { throw "Qt 6.12.1 필요, 확인된 버전 $qt" }
@@ -71,7 +86,7 @@ try {
     # 같은 PowerShell에서 원본을 한 번만 호출한다. 원본의 throw는 아래 catch로 전달된다.
     # Cargo 진행 출력과 Write-Host의 생성 기록을 한 줄씩 보관해 실패해도 로그를 남긴다.
     $PSNativeCommandUseErrorActionPreference = $false
-    & $builder -Mode $Mode -Qmake $Qmake -SingleExe:$SingleExe *>&1 |
+    & $builder -Mode $Mode -Qmake $Qmake -SingleExe:$SingleExe -StaticQt:$StaticQt -AllowMissingQtTranslations:$AllowMissingQtTranslations *>&1 |
         ForEach-Object {
             $line = [string]$_ -replace '\x1b\[[0-9;]*m', ''
             if ($_ -is [Management.Automation.WarningRecord]) { $line = "WARNING: $line" }
@@ -90,25 +105,42 @@ try {
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $names = $archive.Entries.FullName -replace '\\', '/'
-        $requiredZipFiles = @(
-            'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
-            'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
-            'platforms/qwindows.dll', 'qt.conf', 'LICENSE',
-            'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
-            'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt'
-        )
-        foreach ($name in $requiredZipFiles) {
-            if ($name -notin $names) { throw "ZIP 필수 파일 누락 $name" }
-        }
-        $forbiddenDlls = @(
-            'opengl32sw.dll', 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll',
-            'Qt6Network.dll', 'Qt6Svg.dll', 'Qt6Concurrent.dll', 'qoffscreen.dll'
-        )
-        $presentForbidden = @($names | Where-Object {
-            $forbiddenDlls -contains (Split-Path -Leaf $_)
-        })
-        if ($presentForbidden.Count -gt 0) {
-            throw "ZIP 제외 대상 DLL 포함: $($presentForbidden -join ', ')"
+        if ($StaticQt) {
+            $requiredZipFiles = @(
+                'rusty-plumber.exe', 'LICENSE',
+                'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
+                'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt',
+                'assets/licenses/Qt-static.txt', 'assets/licenses/Qt-static-thirdparty.txt'
+            )
+            foreach ($name in $requiredZipFiles) {
+                if ($name -notin $names) { throw "정적 ZIP 필수 파일 누락 $name" }
+            }
+            $presentDlls = @($names | Where-Object { $_ -like '*.dll' })
+            if ($presentDlls.Count -gt 0) {
+                throw "정적 ZIP에 불필요한 DLL 포함: $($presentDlls -join ', ')"
+            }
+            if ($names -contains 'qt.conf') { throw '정적 ZIP에 qt.conf 포함됨' }
+        } else {
+            $requiredZipFiles = @(
+                'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
+                'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
+                'platforms/qwindows.dll', 'qt.conf', 'LICENSE',
+                'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
+                'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt'
+            )
+            foreach ($name in $requiredZipFiles) {
+                if ($name -notin $names) { throw "ZIP 필수 파일 누락 $name" }
+            }
+            $forbiddenDlls = @(
+                'opengl32sw.dll', 'dxcompiler.dll', 'dxil.dll', 'd3dcompiler_47.dll',
+                'Qt6Network.dll', 'Qt6Svg.dll', 'Qt6Concurrent.dll', 'qoffscreen.dll'
+            )
+            $presentForbidden = @($names | Where-Object {
+                $forbiddenDlls -contains (Split-Path -Leaf $_)
+            })
+            if ($presentForbidden.Count -gt 0) {
+                throw "ZIP 제외 대상 DLL 포함: $($presentForbidden -join ', ')"
+            }
         }
         $badPaths = @($archive.Entries.FullName | Where-Object {
             $_ -like '*\*' -or ($_ -split '/' | Where-Object { $_ -ieq 'userdata' -or $_ -ilike '.update-*' })
@@ -117,7 +149,11 @@ try {
     } finally {
         $archive.Dispose()
     }
-    $details += "Qt offscreen 자체 검사 및 --verify-install 통과, ZIP 필수 파일 $($requiredZipFiles.Count)개·제외 DLL $($forbiddenDlls.Count)종 미포함 및 Portable 경로 규칙 확인"
+    if ($StaticQt) {
+        $details += "Qt offscreen 자체 검사 및 --verify-install 통과, 정적 ZIP 필수 파일 $($requiredZipFiles.Count)개·DLL 0개 및 Portable 경로 규칙 확인"
+    } else {
+        $details += "Qt offscreen 자체 검사 및 --verify-install 통과, ZIP 필수 파일 $($requiredZipFiles.Count)개·제외 DLL $($forbiddenDlls.Count)종 미포함 및 Portable 경로 규칙 확인"
+    }
     if ($Mode -eq 'release') { $details += 'Rust 기본 테스트 미실행 (release)' }
     foreach ($file in $files) {
         $details += "$file ($((Get-Item -LiteralPath $file).Length) bytes)"
@@ -135,11 +171,12 @@ try {
     Pop-Location
 }
 
-$details += $messages -match 'test result:|\.\.\. ignored|warning|경고|Skipping |Manifest interop |Verify install passed|Portable ZIP validated|DLL count|  DLL |Single EXE .* passed|Update channel ' |
+$details += $messages -match 'test result:|\.\.\. ignored|warning|경고|Skipping |Manifest interop |Verify install passed|Portable ZIP validated|DLL count|  DLL |Single EXE .* passed|Static Qt DLL imports|Qt Korean translations|Update channel ' |
     Select-Object -Unique
 $result = if ($status) { '실패' } else { '성공' }
 $heading = "## $started Windows x64 $Mode $result"
 if ($SingleExe) { $heading += ' (SingleExe)' }
+if ($StaticQt) { $heading += ' (StaticQt)' }
 $entry = @('', $heading, '', '```text') + $details + @('```')
 $entry | Write-Host
 if (!(Test-Path -LiteralPath $report)) {

@@ -94,6 +94,21 @@ pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -Qmake C:\Qt\rp-static-msvc2022_
 - Qt DLL 직접 의존이 없고 `--verify-install` 및 offscreen `--self-test`가 성공해야 통과한다. MSVC 런타임·시스템 DLL은 별도다. 깨끗한 Windows에서의 실제 창·입력·GPU, 실행 전후 AppData 변화, 업데이트 및 [대응 소스·고지](THIRD_PARTY.md#qt)는 별도 검증한다. 시험 EXE를 기존 앱에 덮어쓰거나 배포하지 않는다.
 - PowerShell 7에서 `pwsh -NoProfile -File scripts/Test-StaticQt.ps1 -CheckParser`로 링크 목록, DLL 판정, 소스 버전과 빌드 폴더 보호 조건을 합성 시험한다. Windows 빌드를 대신하지 않는다.
 
+#### Windows 정적 Qt 로컬 패키징 (`-StaticQt`)
+
+`-BuildQt -MinimalQt`로 설치한 최소 정적 Qt 키트(`C:\Qt\rp-static-min-msvc2022_64`, `-no-feature-timezone`, `/MD`)가 준비된 Windows 환경에서는 기존 동적 빌드·`-SingleExe`를 건드리지 않고 0-DLL 정적 Portable ZIP을 만들 수 있다(`-StaticQt`와 `-SingleExe`는 상호 배타).
+
+```powershell
+pwsh -NoProfile -File scripts\build-windows.ps1 -CheckParser
+pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 release -StaticQt
+pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 test -StaticQt
+```
+
+- 출력물은 `target/rusty-plumber-windows-x64-static-release.zip` 또는 `target/rusty-plumber-windows-x64-static-test.zip`이며, `release` 모드는 별도 지정이 없으면 `CARGO_PROFILE_RELEASE_OPT_LEVEL=z`를 기본 적용한다.
+- 정적 ZIP은 Qt DLL 0개·`qt.conf` 미포함·`Qt-static.txt`와 번들 6종 고지(`Qt-static-thirdparty.txt`) 포함을 강제 검증한다. `qoffscreen` 플러그인(약 31.6 KiB)은 정적 바이너리에 유지되어 릴리스 EXE 그대로 `--self-test`를 통과한다.
+- `qtbase_ko.qm`은 `RP_QT_TRANSLATIONS_DIR`, 정적 Qt 번역 경로, 기본 설치 경로(`C:\Qt\6.12.1\msvc2022_64\translations`) 순으로 자동 탐색한다. `-Mode release -StaticQt`에서는 누락 시 빌드 전 스크립트에서 실패하며, 컴파일 단계에도 `RP_REQUIRE_QT_I18N=1`을 이중 방어선으로 전달한다(예외적으로 `-AllowMissingQtTranslations`로만 우회 가능, `test` 모드에서는 경고 후 진행).
+- 정적 빌드를 외부에 공개 배포할 때는 [THIRD_PARTY.md](THIRD_PARTY.md#qt)의 GPL-3.0-only 제6조(d) 대응 소스 체크리스트(`qtbase-everywhere-src-6.12.1.tar.xz` 등)를 함께 제공해야 한다.
+
 #### 정적 EXE 용량 분석 (선택)
 
 기존 EXE는 실행하지 않고 PowerShell 7에서 검사한다. `-Exe`에는 실제 파일 경로를 지정한다. 같은 링크에서 생성된 MSVC MAP이 있을 때만 `-Map`을 추가한다.
