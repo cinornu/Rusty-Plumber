@@ -1,9 +1,22 @@
-Qt 6.12.1 (qtbase) — static Windows test build
+Qt 6.12.1 (qtbase) — static Windows build
 Copyright The Qt Company Ltd. and contributors.
 
-Qt Core, Gui, Widgets, OpenGL, OpenGLWidgets and the Windows and
-offscreen platform plugins are statically linked under the GNU
-General Public License version 3 (GPLv3). The license follows.
+Qt Core, Gui, Widgets, OpenGL, OpenGLWidgets, the Windows and offscreen
+platform plugins, and the JPEG imageformat plugin (QJpegPlugin) are
+statically linked under the GNU General Public License version 3
+(GPL-3.0-only). The GPL-3.0-only license text follows.
 
-Upstream sources: https://download.qt.io/archive/qt/6.12/6.12.1/submodules/
-Third-party components included in Qt retain their respective licenses.
+Bundled third-party libraries statically linked via Qt 6.12.1 qtbase
+(HarfBuzz-NG 15.1.0, FreeType 2 2.15.0, PCRE2 10.49, libjpeg-turbo 3.2.1,
+libpng 1.6.59, and zlib 1.4) retain their respective licenses; their
+verbatim license notices are included in assets/licenses/Qt-static-thirdparty.txt
+and shown in the application's About dialog.
+
+Corresponding source (GPL-3.0-only section 6(d)):
+Upstream Qt 6.12.1 sources:
+https://download.qt.io/archive/qt/6.12/6.12.1/submodules/
+Any public distribution of a static build must provide the complete
+corresponding source package alongside the binary (Rusty Plumber source
+archive, qtbase-everywhere-src-6.12.1.tar.xz,
+qttranslations-everywhere-src-6.12.1.tar.xz when qtbase_ko.qm is embedded,
+static Qt build scripts/configuration metadata, and SHA256SUMS.txt).

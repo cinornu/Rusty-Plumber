@@ -1313,12 +1313,18 @@ class Window final : public QMainWindow {
             };
             addText("GPL-3.0-only", read("GPL-3.0-only.txt"));
             addText(UiText::tr("Rust dependencies"), read("rust-notices.txt"));
+#ifdef QT_STATIC
+            addText("Qt 6", "Qt Core, Gui, Widgets, OpenGL, OpenGLWidgets, Windows/offscreen "
+                            "platform plugins, JPEG plugin\n"
+                            "The Qt Company Ltd. and contributors\n"
+                            "https://doc.qt.io/qt-6/licensing.html\n\n" +
+                                read("Qt-static.txt") + "\n\n" +
+                                read("Qt-static-thirdparty.txt") + "\n\n" +
+                                read("GPL-3.0-only.txt"));
+#else
             addText("Qt 6", "Qt Core, Gui, Widgets, OpenGL, OpenGLWidgets\n"
                             "The Qt Company Ltd. and contributors\n"
                             "https://doc.qt.io/qt-6/licensing.html\n\n" +
-#ifdef QT_STATIC
-                                read("Qt-static.txt") + "\n\n" + read("GPL-3.0-only.txt"));
-#else
                                 read("LGPL-3.0-only.txt"));
 #endif
             addText("Pretendard 1.3.9 · OFL 1.1", read("Pretendard-OFL.txt"));

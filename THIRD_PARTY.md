@@ -14,7 +14,16 @@ SSH 개인 키 해석과 인증은 [russh 0.66.1](https://github.com/warp-tech/r
 
 기본 개발판은 Qt 6의 Core, Gui, Widgets, OpenGL, OpenGLWidgets를 동적으로 연결한다. [Qt 라이선스 안내](https://doc.qt.io/qt-6/licensing.html), [Qt 소스](https://download.qt.io/archive/qt/)와 [LGPL 3.0 원문](assets/licenses/LGPL-3.0-only.txt)을 참고한다.
 
-Windows 정적 링크 시험판은 같은 모듈과 Windows·offscreen 플랫폼 플러그인을 [GPLv3](LICENSE)로 연결한다([Qt 정적 링크 고지](assets/licenses/Qt-static.txt)). 내부 검증용이며 배포하지 않는다. 배포 전 실제 포함된 Qt 제3자 구성 요소와 라이선스 원문을 대조하고, 사용한 Qt 소스·수정분·빌드 스크립트를 포함한 전체 대응 소스 제공을 준비해야 한다. 상류 소스 링크나 앱의 Cargo 소스 묶음만으로 대신하지 않는다.
+Windows 정적 링크 빌드(`-StaticQt`)는 Qt 6.12.1(`qtbase`)의 Core, Gui, Widgets, OpenGL, OpenGLWidgets, Windows·offscreen 플랫폼 플러그인 및 JPEG 이미지 포맷 플러그인(`QJpegPlugin`)을 [GPL-3.0-only](LICENSE)로 연결한다([Qt 정적 링크 고지](assets/licenses/Qt-static.txt)). 해당 정적 키트에 함께 링크되는 Qt 6.12.1 번들 제3자 라이브러리 6종의 공식 라이선스 원문은 [Qt 정적 제3자 고지](assets/licenses/Qt-static-thirdparty.txt)와 정적 빌드의 **도움말 → Rusty Plumber 정보 → Qt 6** 탭에 수록한다.
+
+- **HarfBuzz-NG 15.1.0** — MIT
+- **FreeType 2 2.15.0** — FTL OR GPL-2.0-only (내장 zlib·BDF·PCF: Zlib, MIT, MIT-open-group)
+- **PCRE2 10.49** — BSD-3-Clause with PCRE2 Binary-Like Packages Exception (SLJIT: BSD-2-Clause)
+- **libjpeg-turbo 3.2.1** — IJG AND BSD-3-Clause
+- **libpng 1.6.59** — Libpng AND libpng-2.0
+- **zlib 1.4** — Zlib
+
+정적 빌드를 외부에 공개 배포할 때는 GPL-3.0-only 제6조(d)에 따라 앱의 오프라인 소스 묶음(`rusty-plumber-<태그>-source.tar.gz`)과 함께 실제 빌드에 사용한 Qt 대응 소스(`qtbase-everywhere-src-6.12.1.tar.xz`, `qtbase_ko.qm` 내장 시 `qttranslations-everywhere-src-6.12.1.tar.xz`), 정적 Qt 구성·빌드 메타데이터 및 `SHA256SUMS.txt`를 동일한 배포 위치에서 제공한다. 상류 링크만으로 대응 소스 제공을 대체하지 않는다.
 
 ## 터미널 고정폭 글꼴
 

@@ -802,6 +802,12 @@ inline bool Window::check() {
                              text(1).contains("russh-sftp ") && text(1).contains("LICENSE-BoringSSL") &&
 #ifdef QT_STATIC
                              text(2).contains("statically linked under the GNU") &&
+                             text(2).contains("HarfBuzz-NG 15.1.0") &&
+                             text(2).contains("FreeType 2 2.15.0") &&
+                             text(2).contains("PCRE2 10.49") &&
+                             text(2).contains("libjpeg-turbo 3.2.1") &&
+                             text(2).contains("libpng 1.6.59") &&
+                             text(2).contains("zlib 1.4") &&
                              text(2).contains("Version 3, 29 June 2007") &&
 #else
                              text(2).contains("LESSER GENERAL PUBLIC LICENSE") &&
@@ -819,6 +825,17 @@ inline bool Window::check() {
     about->trigger();
     if (!noticesChecked)
         return uiCheckFailed(__LINE__);
+    {
+        QFile staticNotices(":/licenses/Qt-static-thirdparty.txt");
+        if (!staticNotices.open(QIODevice::ReadOnly))
+            return uiCheckFailed(__LINE__);
+        const QString staticBody = QString::fromUtf8(staticNotices.readAll());
+        for (const char *needle : {"HarfBuzz-NG 15.1.0", "FreeType 2 2.15.0", "PCRE2 10.49",
+                                   "libjpeg-turbo 3.2.1", "libpng 1.6.59", "zlib 1.4"}) {
+            if (!staticBody.contains(QLatin1String(needle)))
+                return uiCheckFailed(__LINE__);
+        }
+    }
     {
         QImage src(16, 16, QImage::Format_RGB32);
         src.fill(QColor(0x30, 0x70, 0xb0));
