@@ -140,6 +140,17 @@ pub(crate) fn settings_read_path(root: &Path) -> PathBuf {
 pub(crate) fn resolve_data_entry(root: &Path, name: &str) -> PathBuf {
     prefer_existing(data_dir(root).join(name), root.join(name))
 }
+pub(crate) fn vault_reset_marker(root: &Path) -> PathBuf {
+    data_dir(root).join(".accounts-reset")
+}
+pub(crate) fn resolve_vault_path(root: &Path) -> PathBuf {
+    let standard = data_dir(root).join("accounts.rpv");
+    let marker = vault_reset_marker(root);
+    if !matches!(fs::symlink_metadata(&marker), Err(e) if e.kind() == io::ErrorKind::NotFound) {
+        return standard;
+    }
+    prefer_existing(standard, root.join("accounts.rpv"))
+}
 pub(crate) fn recovery_dir(root: &Path) -> PathBuf {
     data_dir(root).join("recovery")
 }

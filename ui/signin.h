@@ -83,13 +83,16 @@ class SignIn final : public QDialog {
     QPushButton *unlock;
     KeyBody *body;
     KeyEye *eye;
+    QLabel *limitWarning;
     QString file;
 
     void validate() {
         const bool hasKey = !file.isEmpty() || !body->document()->isEmpty();
+        const bool tooLong = secret->isTooLong();
+        limitWarning->setVisible(tooLong && saved->currentIndex() == 0);
         submit->setEnabled(
             saved->currentIndex() > 0 ||
-            (!user->text().trimmed().isEmpty() &&
+            (!tooLong && !user->text().trimmed().isEmpty() &&
              (toggle->isChecked() ? hasKey : !remember->isChecked() || !secret->text().isEmpty())));
         eye->setEnabled(!body->document()->isEmpty());
     }
@@ -125,9 +128,12 @@ class SignIn final : public QDialog {
         form->addRow(UiText::tr("Username"), user);
         secret = new SecretEdit;
         secret->setObjectName("secret");
-        secret->setMaxLength(4096);
         auto label = new QLabel(UiText::tr("Password"), this);
         form->addRow(label, secret);
+        limitWarning = new QLabel(UiText::tr("Password or passphrase exceeds the 4,096-character limit."), this);
+        limitWarning->setWordWrap(true);
+        limitWarning->hide();
+        form->addRow(QString(), limitWarning);
         const int passwordWidth = label->sizeHint().width();
         label->setText(UiText::tr("Key passphrase"));
         label->setMinimumWidth(qMax(passwordWidth, label->sizeHint().width()));

@@ -2102,12 +2102,14 @@ inline bool Window::check() {
                     if (auto b = qobject_cast<QPushButton *>(button); b && b->isDefault())
                         uploadChecked =
                             box->buttonRole(b) == QDialogButtonBox::RejectRole &&
-                            fields.size() == 3 && fields.contains("[test-a:22]") &&
+                            fields.size() == 4 && fields.contains("[test-a:22]") &&
                             fields.contains("report 1.txt") &&
+                            fields.contains(QDir::toNativeSeparators(
+                                QFileInfo("/local/report 1.txt").absolutePath())) &&
                             fields.contains(folder + "report 1.txt") &&
                             labels.contains("이 원격 서버로 파일을 전송하시겠습니까?") &&
-                            labels.contains("파일명") && labels.contains("수신 서버") &&
-                            labels.contains("파일 경로");
+                            labels.contains("파일명") && labels.contains("로컬 폴더") &&
+                            labels.contains("수신 서버") && labels.contains("파일 경로");
             }
             d->reject();
         };
@@ -2849,6 +2851,11 @@ inline bool Window::check() {
                 !loadMcpConfigFile(mcpFile, loadedText, mergeErr) || loadedText != merged)
                 return uiCheckFailed(__LINE__);
 #ifndef Q_OS_WIN
+            const auto mcpPerms = QFileInfo(mcpFile).permissions();
+            if (mcpPerms & (QFileDevice::ReadGroup | QFileDevice::WriteGroup |
+                            QFileDevice::ExeGroup | QFileDevice::ReadOther |
+                            QFileDevice::WriteOther | QFileDevice::ExeOther))
+                return uiCheckFailed(__LINE__);
             const QString mcpLink = mcpDir.filePath(QStringLiteral("mcp-link.json"));
             if (!QFile::link(mcpFile, mcpLink) ||
                 saveMcpConfigFile(mcpLink, merged, mergeErr) ||
@@ -2862,7 +2869,7 @@ inline bool Window::check() {
                 auto dest = d->findChild<QComboBox *>("aiMcpDestination");
                 auto input = d->findChild<QPlainTextEdit *>("aiMcpInput");
                 auto mergeBtn = d->findChild<QPushButton *>("aiMcpMerge");
-				if (gen && inc && dest && input && mergeBtn) {
+                if (gen && inc && dest && input && mergeBtn) {
                     auto parseEnv = [](const QPlainTextEdit *edit) {
                         return QJsonDocument::fromJson(edit->toPlainText().toUtf8())
                             .object()["mcpServers"]
@@ -2870,15 +2877,15 @@ inline bool Window::check() {
                             .toObject()["env"]
                             .toObject();
                     };
-                    const auto activeEnv = parseEnv(gen);
-                    const bool hasActiveCode =
-                        activeEnv["RP_AI_PAIRING_CODE"].toString() == code &&
-                        activeEnv["RP_AI_ENDPOINT"].toString() == qs(onStatus.endpoint);
-                    inc->setChecked(false);
+                    const bool defaultUnchecked = !inc->isChecked();
                     const bool hasPlaceholder =
                         parseEnv(gen)["RP_AI_PAIRING_CODE"].toString() ==
                         QStringLiteral("<PASTE_PAIRING_CODE>");
                     inc->setChecked(true);
+                    const auto activeEnv = parseEnv(gen);
+                    const bool hasActiveCode =
+                        activeEnv["RP_AI_PAIRING_CODE"].toString() == code &&
+                        activeEnv["RP_AI_ENDPOINT"].toString() == qs(onStatus.endpoint);
                     dest->setCurrentIndex(1);
                     const auto localEnv = parseEnv(gen);
                     const bool hasLocalCode =
@@ -2892,12 +2899,20 @@ inline bool Window::check() {
                         mergedObj["theme"].toString() == "dark" &&
                         mergedObj["mcpServers"].toObject().contains("other") &&
                         mergedObj["mcpServers"].toObject().contains("rusty-plumber");
-                    mcpDialogOk = hasActiveCode && hasPlaceholder && hasLocalCode && mergedOk;
+                    mcpDialogOk = defaultUnchecked && hasPlaceholder && hasActiveCode &&
+                                  hasLocalCode && mergedOk;
                 }
                 d->accept();
             };
             configureMcpJson(this, *desk.ai, desk.root, false);
             if (!mcpDialogOk)
+                return uiCheckFailed(__LINE__);
+            SecretEdit limitCheck;
+            limitCheck.setText(QString(SecretEdit::kMaxSecretLength, QChar('a')));
+            if (limitCheck.isTooLong())
+                return uiCheckFailed(__LINE__);
+            limitCheck.setText(QString(SecretEdit::kMaxSecretLength + 1, QChar('a')));
+            if (!limitCheck.isTooLong())
                 return uiCheckFailed(__LINE__);
         }
         QStringList rawLines;

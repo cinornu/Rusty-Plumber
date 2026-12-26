@@ -220,7 +220,7 @@ pub struct Vault {
 pub fn new_vault(root: String) -> Box<Vault> {
     let root = PathBuf::from(root);
     Box::new(Vault {
-        path: crate::paths::resolve_data_entry(&root, "accounts.rpv"),
+        path: crate::paths::resolve_vault_path(&root),
         root,
         opened: None,
         revision: 0,
@@ -249,6 +249,7 @@ impl Vault {
                 self.lock_accounts();
                 return false;
             }
+            self.revision += 1;
         }
         true
     }
@@ -272,6 +273,27 @@ impl Vault {
         let Some(_guard) = exclusive(&self.path) else {
             return false;
         };
+        let standard = crate::paths::data_dir(&self.root).join("accounts.rpv");
+        if self.path == standard {
+            let marker = crate::paths::vault_reset_marker(&self.root);
+            let Some(parent) = marker.parent() else {
+                return false;
+            };
+            if crate::paths::ensure_directory(parent).is_err()
+                || crate::paths::check_entry(&marker).is_err()
+            {
+                return false;
+            }
+            let Ok(mut temp) = tempfile::NamedTempFile::new_in(parent) else {
+                return false;
+            };
+            if std::io::Write::write_all(&mut temp, b"reset\n").is_err()
+                || temp.as_file().sync_all().is_err()
+                || crate::storage::publish(temp, &marker, false).is_err()
+            {
+                return false;
+            }
+        }
         crate::storage::remove(&self.path).is_ok()
     }
     pub fn prepare_master(
@@ -604,5 +626,65 @@ mod tests {
         assert!(!master(&mut v, "synthetic second", ""));
         assert_eq!(fs::read(&v.path).unwrap(), corrupted);
         assert!(v.reset_accounts() && !v.initialized());
+    }
+
+    #[test]
+    fn reset_does_not_reactivate_legacy_vault_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("userdata");
+        let legacy = root.join("accounts.rpv");
+        let standard = root.join("data/accounts.rpv");
+        fs::create_dir_all(root.join("data")).unwrap();
+
+        // Create legacy vault first, then create standard vault separately.
+        let mut legacy_vault = Vault {
+            path: legacy.clone(),
+            root: root.clone(),
+            opened: None,
+            revision: 0,
+            pending: Vec::new(),
+        };
+        assert!(master(&mut legacy_vault, "", "legacy-master"));
+        assert!(legacy_vault.replace(0, Some(entry())));
+        let legacy_bytes = fs::read(&legacy).unwrap();
+        legacy_vault.lock_accounts();
+
+        let mut std_vault = Vault {
+            path: standard.clone(),
+            root: root.clone(),
+            opened: None,
+            revision: 0,
+            pending: Vec::new(),
+        };
+        assert!(master(&mut std_vault, "", "standard-master"));
+        assert!(std_vault.replace(0, Some(entry())));
+        std_vault.lock_accounts();
+
+        let root_str = root.to_string_lossy().into_owned();
+        let mut v = new_vault(root_str.clone());
+        assert_eq!(v.path, standard);
+        assert!(v.reset_accounts());
+        assert!(!v.initialized());
+
+        // Reopening after reset MUST stay on standard path (uninitialized) and preserve legacy file.
+        let reopened = new_vault(root_str);
+        assert_eq!(reopened.path, standard);
+        assert!(!reopened.initialized());
+        assert_eq!(fs::read(&legacy).unwrap(), legacy_bytes);
+    }
+
+    #[test]
+    fn enable_output_key_bumps_revision_against_stale_master_job() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut v = new_vault(root);
+        assert!(master(&mut v, "", "synthetic-pass-1"));
+        let mut stale_job = v
+            .prepare_master("synthetic-pass-1".into(), "synthetic-pass-2".into())
+            .unwrap();
+        assert!(v.enable_output_key());
+        assert!(stale_job.derive_master());
+        assert!(!v.apply_master(stale_job));
+        assert!(v.output_key().upgrade().is_some());
     }
 }

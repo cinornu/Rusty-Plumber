@@ -129,7 +129,19 @@ inline bool saveMcpConfigFile(const QString &path, const QString &jsonText, QStr
         return false;
     }
     const QByteArray bytes = jsonText.toUtf8();
-    if (out.write(bytes) != bytes.size() || !out.commit()) {
+    if (out.write(bytes) != bytes.size()) {
+        out.cancelWriting();
+        errorOut = UiText::tr("Could not save the configuration file.");
+        return false;
+    }
+#ifndef Q_OS_WIN
+    if (!out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
+        out.cancelWriting();
+        errorOut = UiText::tr("Could not set private permissions on the configuration file.");
+        return false;
+    }
+#endif
+    if (!out.commit()) {
         out.cancelWriting();
         errorOut = UiText::tr("Could not save the configuration file.");
         return false;
@@ -181,7 +193,7 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
 
     QCheckBox includeCode(UiText::tr("Include active pairing code in generated JSON"));
     includeCode.setObjectName("aiMcpIncludeCode");
-    includeCode.setChecked(true);
+    includeCode.setChecked(false);
     form.addRow(QString(), &includeCode);
 
     QLabel codeNote(UiText::tr(
@@ -784,7 +796,7 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
         initialTruncated = false;
         if (targetStillValid(entry)) {
             if (scopeSelection.isChecked()) {
-                const auto sel = entry->page->term->selectedText();
+                const auto sel = entry->page->term->selectedTextLimited(501, 131072);
                 const auto ext = ai_sanitize_text(rs(sel), 500);
                 editor.setPlainText(qs(ext.text));
                 initialTruncated = ext.truncated;
@@ -805,7 +817,8 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
     bool selectionFallback = false;
     if (qs(req.scope) == QStringLiteral("selection")) {
         if (const auto *entry = currentEntry();
-            entry && entry->page && !entry->page->term->selectedText().isEmpty()) {
+            entry && entry->page &&
+            !entry->page->term->selectedTextLimited(1, 4).isEmpty()) {
             preferSelection = true;
         } else {
             selectionFallback = true;

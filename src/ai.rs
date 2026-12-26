@@ -533,7 +533,11 @@ impl AiState {
                 break;
             }
         }
-        self.pending.len() != before_pending || self.grants.len() != before_grants
+        let before_clients = self.clients.len();
+        self.prune_idle_clients();
+        self.pending.len() != before_pending
+            || self.grants.len() != before_grants
+            || self.clients.len() != before_clients
     }
 
     fn next_expiry(&self) -> Option<Instant> {
@@ -590,9 +594,18 @@ impl AiState {
         client_id: &str,
         client_token: &str,
     ) -> Option<&mut PairedClient> {
+        let now = Instant::now();
+        let expired = self
+            .clients
+            .get(client_id)
+            .is_some_and(|c| now.duration_since(c.last_used) >= CLIENT_IDLE_TTL);
+        if expired {
+            self.clients.remove(client_id);
+            return None;
+        }
         let client = self.clients.get_mut(client_id)?;
         if ct_eq(client.token.as_bytes(), client_token.as_bytes()) {
-            client.last_used = Instant::now();
+            client.last_used = now;
             Some(client)
         } else {
             None
@@ -2936,5 +2949,36 @@ mod tests {
             assert!(hub.set_enabled(false));
             assert!(!Path::new(&endpoint).exists());
         }
+    }
+
+    #[test]
+    fn idle_paired_client_expires_before_auth_even_below_capacity() {
+        let mut st = AiState::new("pipe".into());
+        st.clients.insert(
+            "cid-idle".into(),
+            PairedClient {
+                id: "cid-idle".into(),
+                token: Zeroizing::new("tok-idle".into()),
+                name: "test-client".into(),
+                external: true,
+                destination: "external".into(),
+                last_used: Instant::now() - CLIENT_IDLE_TTL - Duration::from_secs(1),
+            },
+        );
+        st.clients.insert(
+            "cid-fresh".into(),
+            PairedClient {
+                id: "cid-fresh".into(),
+                token: Zeroizing::new("tok-fresh".into()),
+                name: "fresh-client".into(),
+                external: false,
+                destination: "local".into(),
+                last_used: Instant::now(),
+            },
+        );
+        assert!(st.verify_client_mut("cid-idle", "tok-idle").is_none());
+        assert!(!st.clients.contains_key("cid-idle"));
+        assert!(st.verify_client_mut("cid-fresh", "tok-fresh").is_some());
+        assert!(st.clients.contains_key("cid-fresh"));
     }
 }

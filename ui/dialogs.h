@@ -198,8 +198,10 @@ class SecretEdit final : public QLineEdit {
     int count = 0;
 
   public:
+    static constexpr int kMaxSecretLength = 4096;
     SecretEdit() {
         setEchoMode(NoEcho);
+        setMaxLength(kMaxSecretLength + 1);
         setInputMethodHints(Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
         setDragEnabled(false);
         setAcceptDrops(false);
@@ -216,6 +218,7 @@ class SecretEdit final : public QLineEdit {
             update();
         });
     }
+    bool isTooLong() const { return text().size() > kMaxSecretLength; }
     int maskCount() const { return count; }
     void paintEvent(QPaintEvent *) override {
         QStyleOptionFrame frame;

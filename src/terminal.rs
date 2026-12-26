@@ -142,11 +142,29 @@ impl Screen {
         end_line: i32,
         end_col: i32,
     ) -> String {
+        self.selected_text_limited(
+            start_line,
+            start_col,
+            end_line,
+            end_col,
+            usize::MAX,
+            usize::MAX,
+        )
+    }
+    pub fn selected_text_limited(
+        &self,
+        start_line: i32,
+        start_col: i32,
+        end_line: i32,
+        end_col: i32,
+        max_lines: usize,
+        max_bytes: usize,
+    ) -> String {
         let grid = self.term.grid();
         let top = grid.topmost_line().0;
         let bot = grid.bottommost_line().0;
         let cols = grid.columns();
-        if cols == 0 {
+        if cols == 0 || max_lines == 0 || max_bytes == 0 {
             return String::new();
         }
         let (sl, sc, el, ec) = if (start_line, start_col) <= (end_line, end_col) {
@@ -161,6 +179,7 @@ impl Screen {
         let last_y = el.min(bot);
         let max_col = (cols - 1) as i32;
         let mut out = String::new();
+        let mut logical_lines = 0usize;
         for gy in first_y..=last_y {
             let row = &grid[Line(gy)];
             let c0 = if gy == sl {
@@ -188,6 +207,9 @@ impl Screen {
                 };
                 if x_end >= c0 && x <= c1 {
                     append(&mut line, c);
+                    if out.len().saturating_add(line.len()) >= max_bytes {
+                        break;
+                    }
                 }
             }
             let wrapped = gy < last_y
@@ -197,9 +219,26 @@ impl Screen {
                 let trimmed = line.trim_end_matches(' ').len();
                 line.truncate(trimmed);
             }
+            let avail = max_bytes.saturating_sub(out.len());
+            if line.len() > avail {
+                let cut = line.floor_char_boundary(avail);
+                out.push_str(&line[..cut]);
+                break;
+            }
             out.push_str(&line);
-            if gy < last_y && !wrapped {
-                out.push('\n');
+            if !wrapped {
+                logical_lines += 1;
+                if logical_lines >= max_lines {
+                    break;
+                }
+                if gy < last_y {
+                    if out.len() >= max_bytes {
+                        break;
+                    }
+                    out.push('\n');
+                }
+            } else if out.len() >= max_bytes {
+                break;
             }
         }
         out
@@ -923,5 +962,12 @@ mod tests {
         // Span from scrollback into visible viewport bottom.
         let across = screen.selected_text(-1, 0, 3, 8);
         assert_eq!(across, "row-09\nrow-10\nrow-11\nrow-12\ntail-line");
+
+        // Bounded extraction stops early on both line and byte limits.
+        let line_capped = screen.selected_text_limited(-9, 0, 3, 8, 3, 1024);
+        assert_eq!(line_capped, "row-01\nrow-02\nrow-03");
+        let byte_capped = screen.selected_text_limited(-9, 0, 3, 8, 100, 10);
+        assert!(byte_capped.len() <= 10);
+        assert!(byte_capped.starts_with("row-01"));
     }
 }

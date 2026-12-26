@@ -363,6 +363,15 @@ mod ffi {
             end_line: i32,
             end_col: i32,
         ) -> String;
+        fn selected_text_limited(
+            self: &Core,
+            start_line: i32,
+            start_col: i32,
+            end_line: i32,
+            end_col: i32,
+            max_lines: u32,
+            max_bytes: u32,
+        ) -> String;
         fn frame(self: &Core) -> Frame;
         fn modes(self: &Core) -> Modes;
         type SearchSource;

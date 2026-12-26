@@ -22,6 +22,7 @@ inline bool confirmUpload(QWidget *parent, const QString &local, const QString &
         form.addRow(title, label);
     };
     field(UiText::tr("File name"), file.fileName());
+    field(UiText::tr("Local folder"), QDir::toNativeSeparators(file.absolutePath()));
     field(UiText::tr("Destination server"), endpoint);
     field(UiText::tr("File path"), folder + '/' + file.fileName());
     QDialogButtonBox actions;

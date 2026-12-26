@@ -705,6 +705,45 @@ class Terminal final : public QWidget {
                 previewDialog->reject();
         }
     }
+    bool hasSelectedText() const { return hasSelection; }
+    QString selectedTextLimited(int maxLines, int maxBytes) const {
+        if (!hasSelection || maxLines <= 0 || maxBytes <= 0)
+            return {};
+        const CellPos lo = selAnchor < selTip ? selAnchor : selTip;
+        const CellPos hi = selAnchor < selTip ? selTip : selAnchor;
+        const int offset = int(frame.offset);
+        const int visStart = lo.y + offset;
+        const int visEnd = hi.y + offset;
+        if (visStart >= 0 && visEnd >= visStart && visEnd < int(lines.size())) {
+            QString out;
+            int count = 0;
+            int bytes = 0;
+            for (int y = visStart; y <= visEnd && count < maxLines && bytes < maxBytes; ++y) {
+                if (count > 0) {
+                    if (bytes + 1 > maxBytes)
+                        break;
+                    out.append('\n');
+                    ++bytes;
+                }
+                const QString rowText = selectedRow(lines[y], offset);
+                const int rowBytes = rowText.toUtf8().size();
+                if (bytes + rowBytes > maxBytes) {
+                    QByteArray utf8 = rowText.toUtf8();
+                    int cut = maxBytes - bytes;
+                    while (cut > 0 && (static_cast<unsigned char>(utf8[cut]) & 0xC0) == 0x80)
+                        --cut;
+                    out.append(QString::fromUtf8(utf8.constData(), cut));
+                    break;
+                }
+                out.append(rowText);
+                bytes += rowBytes;
+                ++count;
+            }
+            return out;
+        }
+        return qs(core.selected_text_limited(lo.y, lo.x, hi.y, hi.x, quint32(maxLines),
+                                             quint32(maxBytes)));
+    }
     QString selectedText() const {
         if (!hasSelection)
             return {};

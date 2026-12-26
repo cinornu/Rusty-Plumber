@@ -16,6 +16,7 @@ inline rust::String takeSecret(SecretEdit &edit) {
 class Accounts final : public QObject, public QAbstractNativeEventFilter {
     QTimer idle{this};
     bool available = true;
+    bool screenLockMonitor = true;
     bool screenLocked = false;
 #ifdef Q_OS_WIN
     QWidget receiver;
@@ -43,9 +44,9 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         return false;
     }
     void failure(QWidget *parent) {
-        if (!vault->unlocked() && accessChanged)
-            accessChanged();
-        QMessageBox::warning(parent, UiText::tr("Saved accounts"),
+        if (!vault->unlocked())
+            lock();
+        QMessageBox::warning(parent ? parent->window() : nullptr, UiText::tr("Saved accounts"),
                              UiText::tr("Could not confirm account changes. Check the saved accounts, "
                                         "other running copies and folder permissions."));
     }
@@ -76,7 +77,6 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         next.setObjectName("newMaster");
         repeat.setObjectName("repeatMaster");
         auto field = [&](const QString &name, SecretEdit &edit) {
-            edit.setMaxLength(4096);
             edit.setAccessibleName(name);
             form.addRow(name, &edit);
         };
@@ -152,6 +152,11 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         connect(&box, &QDialogButtonBox::accepted, &d, [&] {
             if (pages.currentWidget() != &input)
                 return;
+            if ((exists && current.isTooLong()) ||
+                ((!exists || change) && (next.isTooLong() || repeat.isTooLong()))) {
+                status.setText(UiText::tr("Password or passphrase exceeds the 4,096-character limit."));
+                return;
+            }
             if ((exists && current.text().isEmpty()) ||
                 ((!exists || change) && (next.text().isEmpty() || next.text() != repeat.text()))) {
                 status.setText(UiText::tr("Fill in all fields and confirm the same password."));
@@ -181,8 +186,14 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                         d.accept();
                         return;
                     } else {
-                        if (!vault->unlocked() && accessChanged)
-                            accessChanged();
+                        const bool lockedNow = !vault->unlocked();
+                        if (lockedNow) {
+                            lock();
+                            QMessageBox::warning(
+                                parent ? parent->window() : nullptr, UiText::tr("Saved accounts"),
+                                UiText::tr("Account changes could not be confirmed. Reopen saved accounts to check."));
+                            return;
+                        }
                         status.setText(UiText::tr(
                             "Account changes could not be confirmed. Reopen saved accounts to check."));
                     }
@@ -210,8 +221,11 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         user.setMaxLength(256);
         form.addRow(UiText::tr("Username"), &user);
         SecretEdit password;
-        password.setMaxLength(4096);
         form.addRow(UiText::tr("New password"), &password);
+        auto limitWarning = new QLabel(UiText::tr("Password or passphrase exceeds the 4,096-character limit."));
+        limitWarning->setWordWrap(true);
+        limitWarning->hide();
+        form.addRow(QString(), limitWarning);
         auto hint = new QLabel(UiText::tr(
             "Leave blank to keep the password. Changing the username requires a new password."));
         hint->setWordWrap(true);
@@ -221,7 +235,9 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         form.addRow(&automaticBox);
         auto ok = buttons(d, form)->button(QDialogButtonBox::Ok);
         auto validate = [&] {
-            ok->setEnabled(!user.text().trimmed().isEmpty() &&
+            const bool tooLong = password.isTooLong();
+            limitWarning->setVisible(tooLong);
+            ok->setEnabled(!tooLong && !user.text().trimmed().isEmpty() &&
                            (user.text() == name || !password.text().isEmpty()));
         };
         connect(&user, &QLineEdit::textChanged, &d, validate);
@@ -236,7 +252,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
     std::function<void()> accessChanged;
     std::function<void()> lockedHook;
     std::function<void(bool)> screenLockChanged;
-    bool screenLockAvailable() const { return available; }
+    bool screenLockAvailable() const { return screenLockMonitor; }
     bool isScreenLocked() const { return screenLocked; }
     void setScreenLocked(bool locked) {
         if (screenLocked == locked)
@@ -305,7 +321,11 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
             }
             if (available)
                 qApp->installNativeEventFilter(this);
+            screenLockMonitor = available;
         }
+#else
+        if (QGuiApplication::platformName() != "offscreen")
+            screenLockMonitor = false;
 #endif
     }
     ~Accounts() override {

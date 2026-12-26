@@ -518,6 +518,24 @@ impl Core {
             .unwrap()
             .selected_text(start_line, start_col, end_line, end_col)
     }
+    pub fn selected_text_limited(
+        &self,
+        start_line: i32,
+        start_col: i32,
+        end_line: i32,
+        end_col: i32,
+        max_lines: u32,
+        max_bytes: u32,
+    ) -> String {
+        self.link.screen.lock().unwrap().selected_text_limited(
+            start_line,
+            start_col,
+            end_line,
+            end_col,
+            max_lines as usize,
+            max_bytes as usize,
+        )
+    }
     pub fn frame(&self) -> Frame {
         self.link.screen.lock().unwrap().snapshot()
     }

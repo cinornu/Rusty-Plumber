@@ -746,6 +746,10 @@
         <translation>저장한 모든 계정과 비밀번호가 영구 삭제되며 암호화한 터미널 출력도 읽을 수 없게 됩니다.</translation>
     </message>
     <message>
+        <source>Password or passphrase exceeds the 4,096-character limit.</source>
+        <translation>비밀번호 또는 키 암호가 4,096자 제한을 초과했습니다.</translation>
+    </message>
+    <message>
         <source>Fill in all fields and confirm the same password.</source>
         <translation>모든 항목을 입력하고 비밀번호가 일치하는지 확인하세요.</translation>
     </message>
@@ -1008,6 +1012,10 @@
     <message>
         <source>Download</source>
         <translation>받기</translation>
+    </message>
+    <message>
+        <source>Local folder</source>
+        <translation>로컬 폴더</translation>
     </message>
     <message>
         <source>Remote folder · Enter to open, Esc to revert</source>
@@ -2150,6 +2158,10 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>Could not save the configuration file.</source>
         <translation>설정 파일을 저장하지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>Could not set private permissions on the configuration file.</source>
+        <translation>설정 파일에 개인 전용 권한을 지정하지 못했습니다.</translation>
     </message>
     <message>
         <source>External / Cloud (always asks consent)</source>

@@ -124,6 +124,7 @@ pub struct Remote {
     pending: Mutex<Option<Request>>,
     wake: Notify,
     cancel: AtomicBool,
+    committing: AtomicBool,
 }
 impl Default for Remote {
     fn default() -> Self {
@@ -138,6 +139,7 @@ impl Default for Remote {
             pending: Default::default(),
             wake: Notify::new(),
             cancel: AtomicBool::new(false),
+            committing: AtomicBool::new(false),
         }
     }
 }
@@ -214,7 +216,7 @@ impl Core {
             return false;
         }
         if op == FileOp::Cancel {
-            if !p.busy || !p.transfer {
+            if !p.busy || !p.transfer || r.committing.load(Ordering::Acquire) {
                 return false;
             }
             r.cancel.store(true, Ordering::Release);
@@ -437,8 +439,12 @@ async fn download(
     copy(r, src, &mut output, attrs.size.ok_or(FAILED)?).await?;
     output.sync_all().await.map_err(|_| FAILED)?;
     drop(output);
-    if r.cancel.load(Ordering::Acquire) {
-        return Err(CANCELLED);
+    {
+        let _guard = r.panel.lock().unwrap();
+        if r.cancel.load(Ordering::Acquire) {
+            return Err(CANCELLED);
+        }
+        r.committing.store(true, Ordering::Release);
     }
     tmp.persist_noclobber(dest).map_err(|_| COLLISION)?;
     Ok(())
@@ -470,8 +476,12 @@ async fn upload(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Res
     let result = async {
         copy(r, file, &mut out, size).await?;
         progress(out.shutdown()).await?;
-        if r.cancel.load(Ordering::Acquire) {
-            return Err(CANCELLED);
+        {
+            let _guard = r.panel.lock().unwrap();
+            if r.cancel.load(Ordering::Acquire) {
+                return Err(CANCELLED);
+            }
+            r.committing.store(true, Ordering::Release);
         }
         require_absent(s, target).await?;
         request(s.rename(tmp.as_str(), target))
@@ -625,6 +635,7 @@ async fn connect(session: &Handle<Verifier>) -> Result<Sftp> {
 }
 fn finish(link: &Link, outcome: Result<()>) {
     let mut p = link.remote.panel.lock().unwrap();
+    link.remote.committing.store(false, Ordering::Release);
     p.busy = false;
     p.complete = outcome.is_ok() && p.transfer;
     p.message = match outcome {
@@ -691,7 +702,26 @@ mod tests {
         for bad in ["", "a\\b", "a\n", "a\0", "/a/\u{202e}b"] {
             assert!(!safe_path_text(bad));
         }
+        assert!(!safe_path_text("/a/\u{202e}b"));
         assert!(safe_path_text("../한글 폴더/"));
+    }
+    #[test]
+    fn cancel_is_rejected_once_upload_enters_commit_phase() {
+        let core = crate::session::new_core(String::new());
+        let id = core.state().id;
+        core.link.publish(Phase::Online, String::new(), None);
+        {
+            let mut p = core.link.remote.panel.lock().unwrap();
+            p.path = "/example".into();
+            p.revision = 7;
+            p.busy = true;
+            p.transfer = true;
+        }
+        assert!(core.file_action(id, 7, FileOp::Cancel, String::new(), String::new()));
+        core.link.remote.cancel.store(false, Ordering::Release);
+        core.link.remote.committing.store(true, Ordering::Release);
+        assert!(!core.file_action(id, 7, FileOp::Cancel, String::new(), String::new()));
+        assert!(!core.link.remote.cancel.load(Ordering::Acquire));
     }
     #[test]
     fn mutation_requires_current_listing_and_one_component() {
