@@ -80,6 +80,8 @@ class GlyphAtlas final {
 
     struct Spec {
         QString fontKey;
+        QString boldKey;
+        QStringList families;
         int dprMilli = 1000;
         int dpiX = 96;
         int dpiY = 96;
@@ -87,9 +89,9 @@ class GlyphAtlas final {
         int chMilli = 0;
         int baseMilli = 0;
         bool operator==(const Spec &o) const {
-            return fontKey == o.fontKey && dprMilli == o.dprMilli && dpiX == o.dpiX &&
-                   dpiY == o.dpiY && cwMilli == o.cwMilli && chMilli == o.chMilli &&
-                   baseMilli == o.baseMilli;
+            return fontKey == o.fontKey && boldKey == o.boldKey && families == o.families &&
+                   dprMilli == o.dprMilli && dpiX == o.dpiX && dpiY == o.dpiY &&
+                   cwMilli == o.cwMilli && chMilli == o.chMilli && baseMilli == o.baseMilli;
         }
     };
 
@@ -175,8 +177,9 @@ class GlyphAtlas final {
         const qreal curDpr = qMax<qreal>(1.0, widget->devicePixelRatioF());
         const int curDpiX = qMax(72, widget->logicalDpiX());
         const int curDpiY = qMax(72, widget->logicalDpiY());
-        spec = Spec{regular.key(),       qRound(curDpr * 1000.0), curDpiX, curDpiY,
-                    qRound(cellW * 1000.0), qRound(cellH * 1000.0), qRound(base * 1000.0)};
+        spec = Spec{regular.key(),       bold.key(),          regular.families(),
+                    qRound(curDpr * 1000.0), curDpiX,         curDpiY,
+                    qRound(cellW * 1000.0),  qRound(cellH * 1000.0), qRound(base * 1000.0)};
         dpr = curDpr;
         cw = cellW;
         ch = cellH;
@@ -196,8 +199,9 @@ class GlyphAtlas final {
         const qreal curDpr = qMax<qreal>(1.0, widget->devicePixelRatioF());
         const int curDpiX = qMax(72, widget->logicalDpiX());
         const int curDpiY = qMax(72, widget->logicalDpiY());
-        Spec target{regular.key(),       qRound(curDpr * 1000.0), curDpiX, curDpiY,
-                    qRound(cellW * 1000.0), qRound(cellH * 1000.0), qRound(base * 1000.0)};
+        Spec target{regular.key(),       bold.key(),          regular.families(),
+                    qRound(curDpr * 1000.0), curDpiX,         curDpiY,
+                    qRound(cellW * 1000.0),  qRound(cellH * 1000.0), qRound(base * 1000.0)};
         struct Entry {
             Spec key;
             std::unique_ptr<GlyphAtlas> atlas;

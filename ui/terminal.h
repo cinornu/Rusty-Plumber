@@ -812,9 +812,14 @@ class Terminal final : public QWidget {
         const auto installed = QFontDatabase::families();
         const auto primary = cfg["font"].toString();
         const auto fallback = cfg["fallback_font"].toString();
-        QStringList families{installed.contains(primary) ? primary : Theme::systemMonoFamily()};
+        const bool validPrimary =
+            installed.contains(primary) && !primary.startsWith(QStringLiteral("Symbols Nerd Font"));
+        QStringList families{validPrimary ? primary : Theme::systemMonoFamily()};
         if (!families.contains(fallback) && installed.contains(fallback))
             families.append(fallback);
+        const auto symbols = Theme::symbolFallbackFamily();
+        if (!families.contains(symbols) && installed.contains(symbols))
+            families.append(symbols);
         f.setFamilies(families);
         Theme::smooth(f);
         f.setPointSize(cfg["size"].toInt());

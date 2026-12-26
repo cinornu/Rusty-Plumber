@@ -577,7 +577,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     appearance->addRow(&light);
     QComboBox font;
     for (const auto &name : QFontDatabase::families())
-        if (name == "D2Coding" || QFontDatabase::isFixedPitch(name))
+        if (Theme::isSelectableMonoFamily(name))
             font.addItem(name);
     auto family = cfg["font"].toString();
     if (first && family.isEmpty())

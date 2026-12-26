@@ -90,10 +90,14 @@ try {
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $names = $archive.Entries.FullName -replace '\\', '/'
-        foreach ($name in 'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
+        $requiredZipFiles = @(
+            'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
             'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
             'platforms/qwindows.dll', 'qt.conf', 'LICENSE',
-            'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/rust-notices.txt') {
+            'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
+            'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt'
+        )
+        foreach ($name in $requiredZipFiles) {
             if ($name -notin $names) { throw "ZIP 필수 파일 누락 $name" }
         }
         $forbiddenDlls = @(
@@ -113,7 +117,7 @@ try {
     } finally {
         $archive.Dispose()
     }
-    $details += 'Qt offscreen 자체 검사 및 --verify-install 통과, ZIP 필수 파일 14개·제외 DLL 8종 미포함 및 Portable 경로 규칙 확인'
+    $details += "Qt offscreen 자체 검사 및 --verify-install 통과, ZIP 필수 파일 $($requiredZipFiles.Count)개·제외 DLL $($forbiddenDlls.Count)종 미포함 및 Portable 경로 규칙 확인"
     if ($Mode -eq 'release') { $details += 'Rust 기본 테스트 미실행 (release)' }
     foreach ($file in $files) {
         $details += "$file ($((Get-Item -LiteralPath $file).Length) bytes)"

@@ -443,7 +443,8 @@ try {
         'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
         'platforms/qwindows.dll', 'qt.conf',
         'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
-        'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/rust-notices.txt'
+        'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
+        'assets/licenses/rust-notices.txt'
     )
     New-ValidatedPortableZip $stage $zip $requiredZipFiles
     Write-Host "Created $zip"

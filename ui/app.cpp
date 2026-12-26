@@ -1321,6 +1321,7 @@ class Window final : public QMainWindow {
                                 read("LGPL-3.0-only.txt"));
 #endif
             addText("Pretendard 1.3.9 · OFL 1.1", read("Pretendard-OFL.txt"));
+            addText("Nerd Fonts Symbols Only 3.5.1", read("NerdFontsSymbolsOnly.txt"));
             auto find = new QLineEdit;
             find->setPlaceholderText(UiText::tr("Find in this tab · Enter for next match"));
             layout.addWidget(find);
@@ -1615,6 +1616,11 @@ int32_t run_ui(bool test, bool safe) {
     const int uiId = QFontDatabase::addApplicationFont(":/Pretendard/PretendardVariable.ttf");
     const auto families = QFontDatabase::applicationFontFamilies(uiId);
     if (!families.contains("Pretendard Variable") && test)
+        return 3;
+    const int symbolsId =
+        QFontDatabase::addApplicationFont(":/NerdFonts/SymbolsNerdFontMono-Regular.ttf");
+    const auto symbolFamilies = QFontDatabase::applicationFontFamilies(symbolsId);
+    if (!symbolFamilies.contains(Theme::symbolFallbackFamily()) && test)
         return 3;
     auto uiFont = app.font();
     if (families.contains("Pretendard Variable"))

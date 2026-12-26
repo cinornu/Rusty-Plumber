@@ -51,6 +51,17 @@ inline void smooth(QFont &font) {
     font.setHintingPreference(QFont::PreferVerticalHinting);
 #endif
 }
+inline QString symbolFallbackFamily() {
+    return QStringLiteral("Symbols Nerd Font Mono");
+}
+inline bool isSelectableMonoFamily(const QString &name) {
+    if (name.startsWith(QStringLiteral("Symbols Nerd Font")) ||
+        name.contains(QStringLiteral("Propo")))
+        return false;
+    if (name == QStringLiteral("D2Coding") || QFontDatabase::isFixedPitch(name))
+        return true;
+    return name.contains(QStringLiteral("Nerd Font"));
+}
 inline QString systemMonoFamily() {
     const auto installed = QFontDatabase::families();
     for (const char *candidate : {"Cascadia Mono", "Consolas"}) {

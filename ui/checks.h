@@ -793,7 +793,7 @@ inline bool Window::check() {
         return uiCheckFailed(__LINE__);
     dialogs.inspect = [&](QDialog *d) {
         auto tabs = d->findChild<QTabWidget *>();
-        if (tabs && tabs->count() == 4) {
+        if (tabs && tabs->count() == 5) {
             const auto text = [tabs](int i) {
                 return static_cast<QPlainTextEdit *>(tabs->widget(i))->toPlainText();
             };
@@ -808,7 +808,11 @@ inline bool Window::check() {
 #endif
                              !text(2).contains("Concurrent") &&
                              text(3).contains("Kil Hyung-jin") &&
-                             text(3).contains("SIL OPEN FONT LICENSE");
+                             text(3).contains("SIL OPEN FONT LICENSE") &&
+                             tabs->tabText(4) == "Nerd Fonts Symbols Only 3.5.1" &&
+                             text(4).contains("Ryan L McIntyre") &&
+                             text(4).contains("The MIT License") &&
+                             text(4).contains("https://creativecommons.org/licenses/by/4.0/");
         }
         d->accept();
     };
@@ -1333,14 +1337,72 @@ inline bool Window::check() {
         softwareGpu("Example GPU"))
         return uiCheckFailed(__LINE__);
     auto fallbackConfig = config;
+    const auto symbolFamily = Theme::symbolFallbackFamily();
     fallbackConfig["fallback_font"] = "Pretendard Variable";
     term->apply(fallbackConfig);
-    if (term->font().families() != QStringList{expectedMono, "Pretendard Variable"})
+    const QFont withUserFallback = term->font();
+    if (withUserFallback.families() != QStringList{expectedMono, "Pretendard Variable", symbolFamily})
         return uiCheckFailed(__LINE__);
     fallbackConfig["fallback_font"] = "Unavailable sample family xyz";
     term->apply(fallbackConfig);
-    if (term->font().families() != QStringList{expectedMono})
+    const QFont withoutUserFallback = term->font();
+    if (withoutUserFallback.families() != QStringList{expectedMono, symbolFamily})
         return uiCheckFailed(__LINE__);
+    {
+        QFont boldA = withUserFallback, boldB = withoutUserFallback;
+        boldA.setBold(true);
+        boldB.setBold(true);
+        auto &atlasA = GlyphAtlas::sharedFor(term, withUserFallback, boldA, 8.0, 16.0, 12.0);
+        auto &atlasB = GlyphAtlas::sharedFor(term, withoutUserFallback, boldB, 8.0, 16.0, 12.0);
+        if (&atlasA == &atlasB)
+            return uiCheckFailed(__LINE__);
+    }
+    {
+        auto directSymbolCfg = config;
+        directSymbolCfg["font"] = symbolFamily;
+        directSymbolCfg["fallback_font"] = "";
+        if (Terminal::terminalFont(directSymbolCfg).families() !=
+            QStringList{Theme::systemMonoFamily(), symbolFamily})
+            return uiCheckFailed(__LINE__);
+    }
+    if (Theme::isSelectableMonoFamily(symbolFamily) ||
+        Theme::isSelectableMonoFamily("Symbols Nerd Font") ||
+        !Theme::isSelectableMonoFamily("CaskaydiaMono Nerd Font Mono") ||
+        Theme::isSelectableMonoFamily("CaskaydiaMono Nerd Font Propo"))
+        return uiCheckFailed(__LINE__);
+    {
+        auto renderGlyph = [&](const QString &glyph) {
+            QImage img(40, 40, QImage::Format_ARGB32_Premultiplied);
+            img.fill(Qt::black);
+            QPainter gp(&img);
+            gp.setPen(Qt::white);
+            gp.setFont(term->font());
+            gp.drawText(QRect(0, 0, 40, 40), Qt::AlignCenter, glyph);
+            return img;
+        };
+        const QImage blank = renderGlyph(QStringLiteral(" "));
+        const QImage folder = renderGlyph(QString::fromUtf8("\xee\x97\xbf"));
+        const QImage ssh = renderGlyph(QString::fromUtf8("\xf3\xb0\xa2\xac"));
+        const QImage missing = renderGlyph(QString::fromUtf8("\xee\xbf\xbf"));
+        if (folder == blank || ssh == blank || folder == ssh || folder == missing || ssh == missing)
+            return uiCheckFailed(__LINE__);
+        QFont boldTerm = term->font();
+        boldTerm.setBold(true);
+        auto &atlas = GlyphAtlas::sharedFor(term, term->font(), boldTerm, 12.0, 24.0, 18.0);
+        QImage atlasImg(48, 32, QImage::Format_ARGB32_Premultiplied);
+        atlasImg.fill(Qt::black);
+        QPainter ap(&atlasImg);
+        std::vector<QPainter::PixmapFragment> frags;
+        const bool enqueued =
+            atlas.enqueue(ap, frags, GlyphAtlasKey{0xE5FFu, QColor(Qt::white).rgba(), 0}, 4.0, 4.0);
+        if (enqueued) {
+            atlas.flush(ap, frags);
+            QImage emptyImg(48, 32, QImage::Format_ARGB32_Premultiplied);
+            emptyImg.fill(Qt::black);
+            if (atlasImg == emptyImg)
+                return uiCheckFailed(__LINE__);
+        }
+    }
     term->apply(config);
     auto gpuConfig = config;
     gpuConfig["gpu"] = true;

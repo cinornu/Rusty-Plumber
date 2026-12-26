@@ -309,9 +309,9 @@ Windows 수동 검사에서는 GPU 가속을 켠 상태로 앱을 시작하고 �
 
 ## UI와 터미널 글꼴
 
-UI에는 [Pretendard Variable 1.3.9](assets/Pretendard/PretendardVariable.ttf)를 Qt 리소스로 압축해 넣는다. 기본 크기는 11pt, 파일 목록은 9pt다. [OFL 원문](assets/licenses/Pretendard-OFL.txt)은 프로그램 정보와 Windows ZIP에도 포함한다. 터미널에는 기본 고정폭 글꼴 다음에 대체 글꼴을 지정할 수 있다. 설정의 `fallback_font`가 비어 있거나 설치되지 않았으면 Qt 자동 대체를 사용한다. 기존 설정 파일에서 이 항목은 생략할 수 있다.
+UI에는 [Pretendard Variable 1.3.9](assets/Pretendard/PretendardVariable.ttf)를 Qt 리소스로 압축해 넣는다. 기본 크기는 11pt, 파일 목록은 9pt다. [OFL 원문](assets/licenses/Pretendard-OFL.txt)은 프로그램 정보와 Windows ZIP에도 포함한다. 터미널에는 기본 고정폭 글꼴 다음에 대체 글꼴을 지정할 수 있고, 별도 설치 없이 `eza`·`starship` 등의 아이콘을 표시할 수 있도록 [Nerd Fonts Symbols Only 3.5.1](assets/NerdFonts/SymbolsNerdFontMono-Regular.ttf)을 마지막 자동 보조 글꼴로 내장한다([고지](assets/licenses/NerdFontsSymbolsOnly.txt)). 설정의 `fallback_font`가 비어 있거나 설치되지 않았으면 사용자 지정 대체 글꼴을 건너뛰고 내장 심볼 글꼴과 Qt 자동 대체를 사용한다. 기존 설정 파일에서 이 항목은 생략할 수 있다.
 
-터미널 글꼴은 배포본에 내장하지 않는다. 최초 설정 1회에 한해 시스템에 D2Coding이 설치되어 있으면 자동 선택해 설정에 저장하며, 미설치 환경이나 이후 저장 글꼴이 없을 때는 운영체제 기본 고정폭 글꼴(Windows `Cascadia Mono`/`Consolas` 등)을 사용한다. 배포 파일, 검증 해시, 고지 사항은 [THIRD_PARTY.md](THIRD_PARTY.md)에 기록했다.
+터미널 기본 고정폭 글꼴은 배포본에 내장하지 않는다. 최초 설정 1회에 한해 시스템에 D2Coding이 설치되어 있으면 자동 선택해 설정에 저장하며, 미설치 환경이나 이후 저장 글꼴이 없을 때는 운영체제 기본 고정폭 글꼴(Windows `Cascadia Mono`/`Consolas` 등)을 사용한다. 배포 파일, 검증 해시, 고지 사항은 [THIRD_PARTY.md](THIRD_PARTY.md)에 기록했다.
 
 ## 의존성 관리
 

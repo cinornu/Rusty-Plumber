@@ -18,12 +18,18 @@ Windows 정적 링크 시험판은 같은 모듈과 Windows·offscreen 플랫폼
 
 ## 터미널 고정폭 글꼴
 
-터미널 글꼴은 배포본에 내장하지 않는다. 최초 설정 1회에 한해 시스템에 D2Coding이 설치되어 있으면 자동 선택해 설정에 저장하며, 미설치 환경이나 이후 저장 글꼴이 없을 때는 운영체제 기본 고정폭 글꼴(Windows `Cascadia Mono`/`Consolas` 등)을 사용한다. D2Coding을 별도로 설치해 사용하려면 [NAVER D2Coding 릴리스](https://github.com/naver/d2-coding-font/releases)를 참고한다.
+터미널 기본 고정폭 글꼴은 배포본에 내장하지 않는다. 최초 설정 1회에 한해 시스템에 D2Coding이 설치되어 있으면 자동 선택해 설정에 저장하며, 미설치 환경이나 이후 저장 글꼴이 없을 때는 운영체제 기본 고정폭 글꼴(Windows `Cascadia Mono`/`Consolas` 등)을 사용한다. D2Coding을 별도로 설치해 사용하려면 [NAVER D2Coding 릴리스](https://github.com/naver/d2-coding-font/releases)를 참고한다.
 
 ## Pretendard Variable 1.3.9
 
 - 제작자 Kil Hyung-jin의 [공식 릴리스 v1.3.9](https://github.com/orioncactus/pretendard/releases/tag/v1.3.9)에서 [배포용 TTF 원본](https://github.com/orioncactus/pretendard/blob/v1.3.9/packages/pretendard/dist/public/variable/PretendardVariable.ttf)을 수정 없이 [프로젝트에 포함](assets/Pretendard/PretendardVariable.ttf)했다. SHA-256은 `3090ccde0442bb347aa7685d9ba8b17436a60682df6e8f92a9a670de14056e22`이다.
 - Copyright (c) 2021, Kil Hyung-jin. 예약 글꼴 이름은 Pretendard다. [v1.3.9의 SIL Open Font License 1.1](https://github.com/orioncactus/pretendard/blob/v1.3.9/LICENSE)에 따라 [저작권 고지와 라이선스 전문](assets/licenses/Pretendard-OFL.txt)을 프로그램 정보와 배포 파일에 포함한다. 글꼴에는 이 라이선스를 유지한다.
 - UI에 쓰는 가변 글꼴은 굵기를 조절할 수 있다. 숫자 고정폭 기능은 영문자와 기호의 폭까지 통일하지 않는다. [고정폭 관련 개발자 답변](https://github.com/orioncactus/pretendard/discussions/44)도 참고할 수 있다.
+
+## Nerd Fonts Symbols Only 3.5.1
+
+- [Nerd Fonts 공식 릴리스 v3.5.1](https://github.com/ryanoasis/nerd-fonts/releases/tag/v3.5.1)의 `NerdFontsSymbolsOnly.tar.xz`에서 `SymbolsNerdFontMono-Regular.ttf`를 수정 없이 [프로젝트에 포함](assets/NerdFonts/SymbolsNerdFontMono-Regular.ttf)했다. SHA-256은 `fe471e538392f51910faab985fa8e192a39dd3426125edd15b71b3680df0e749`이다.
+- 터미널 출력에서 Nerd Font 아이콘(PUA 글리프)을 별도 폰트 설치 없이 표시하기 위한 자동 보조 글꼴로만 사용한다.
+- Nerd Fonts 프로젝트는 MIT 라이선스이며, 포함된 상류 아이콘 세트는 MIT, Apache-2.0, SIL OFL 1.1, CC BY 4.0, The Unlicense가 함께 적용된다. 전문과 상류 아이콘 세트 목록은 [고지 파일](assets/licenses/NerdFontsSymbolsOnly.txt)과 앱의 프로그램 정보, 배포 파일에 포함한다.
 
 라이브러리의 버전과 라이선스는 [README](README.md)의 의존성 관리 절을 참고한다. 배포 전 전이 의존성과 Qt 재배포 고지는 별도로 확인한다.
