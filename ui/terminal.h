@@ -130,13 +130,7 @@ class Terminal final : public QWidget {
         if (!rainbow || frame.alt_screen || g.inverse || g.fg != 256 || g.bg != 257)
             return color(g.fg);
         // Bound the extra foreground variants in the shared glyph atlas.
-        static constexpr QRgb palette[2][12] = {
-            {0xff7988, 0xff9768, 0xffc66a, 0xf6e86b, 0xc3eb6a, 0x83e990,
-             0x68e5ca, 0x69d7ee, 0x7eb7ff, 0xa5a1ff, 0xd38ef4, 0xfa85d1},
-            {0xa52d45, 0xa34120, 0x8d520c, 0x746000, 0x536a11, 0x2c6f35,
-             0x146e58, 0x12677e, 0x285a97, 0x564ca5, 0x774795, 0x933d78},
-        };
-        return QColor::fromRgb(palette[light][((g.x + 2 * g.y) / 3) % 12]);
+        return QColor::fromRgb(Theme::rainbowPalette[light ? 1 : 0][((g.x + 2 * g.y) / 3) % 12]);
     }
     void draw(QPainter &p, const QRegion &region = {}) {
         ++paints;

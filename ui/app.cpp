@@ -695,11 +695,12 @@ class Window final : public QMainWindow {
         }
         const bool hasVault = desk.accounts.vault->initialized();
         const bool vaultLocked = hasVault && !desk.accounts.vault->unlocked();
-        vaultSeparator->setVisible(vaultLocked);
+        vaultSeparator->setVisible(hasVault);
         vaultStatus->setVisible(hasVault);
         if (hasVault) {
             const auto label = vaultLocked ? UiText::tr("Locked · Unlock") : UiText::tr("Unlocked · Lock");
-            vaultStatus->setToolButtonStyle(vaultLocked ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextOnly);
+            vaultStatus->setToolButtonStyle(Qt::ToolButtonIconOnly);
+            vaultStatus->setIcon(toolIcon(vaultLocked ? Tool::Lock : Tool::Unlock));
             vaultStatus->setText(label);
             vaultStatus->setAccessibleName(label);
             vaultStatus->setToolTip(vaultLocked
@@ -1276,7 +1277,11 @@ class Window final : public QMainWindow {
         for (auto split : {ui.outer, ui.left})
             connect(split, &QSplitter::splitterMoved, this, [this] { desk.changed(); });
         connect(ui.book, &QTabWidget::currentChanged, this, [this] { desk.changed(); });
-        rainbowStatus = new QLabel(QStringLiteral("RAINBOW MODE"));
+        rainbowStatus = new QLabel;
+        rainbowStatus->setObjectName("rainbowStatus");
+        rainbowStatus->setTextFormat(Qt::RichText);
+        rainbowStatus->setText(Theme::rainbowTextHtml(QStringLiteral("RAINBOW MODE")));
+        rainbowStatus->setAccessibleName(QStringLiteral("RAINBOW MODE"));
         statusBar()->addPermanentWidget(rainbowStatus);
         rainbowStatus->setVisible(desk.rainbow);
         statusBar()->addPermanentWidget(vaultSeparator);

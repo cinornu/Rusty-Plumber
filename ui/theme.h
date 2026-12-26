@@ -5,8 +5,27 @@ namespace Theme {
 inline constexpr QRgb ansi[] = {0x182032, 0xd85656, 0x37ab79, 0xd99b27, 0x528ae1, 0xba6bc9,
                                 0x3aa9b8, 0xcad3df, 0x647184, 0xff8182, 0x64d69a, 0xf4cc75,
                                 0x8db7ff, 0xe399f4, 0x72daeb, 0xf6f8ff};
+inline constexpr QRgb rainbowPalette[2][12] = {
+    {0xff7988, 0xff9768, 0xffc66a, 0xf6e86b, 0xc3eb6a, 0x83e990,
+     0x68e5ca, 0x69d7ee, 0x7eb7ff, 0xa5a1ff, 0xd38ef4, 0xfa85d1},
+    {0xa52d45, 0xa34120, 0x8d520c, 0x746000, 0x536a11, 0x2c6f35,
+     0x146e58, 0x12677e, 0x285a97, 0x564ca5, 0x774795, 0x933d78},
+};
 inline const QColor paper("#f6f8fc"), ink("#121925"), selection("#285699"), caret("#205386"),
     accent("#69dfbf"), star("#ffcf59");
+inline QString rainbowTextHtml(const QString &text) {
+    QString html;
+    int index = 0;
+    for (const QChar ch : text) {
+        const auto escaped = QString(ch).toHtmlEscaped();
+        if (ch.isSpace())
+            html += escaped;
+        else
+            html += QStringLiteral("<span style=\"color:%1;font-weight:600;\">%2</span>")
+                        .arg(QColor::fromRgb(rainbowPalette[0][index++ % 12]).name(), escaped);
+    }
+    return html;
+}
 inline QColor color(uint n, bool light) {
     if (n > 0xffffff)
         return QColor::fromRgb(n);
@@ -164,6 +183,7 @@ enum class Tool {
     Star,
     Home,
     Lock,
+    Unlock,
     Up,
     Refresh,
     Upload,
@@ -174,10 +194,11 @@ inline QIcon toolIcon(Tool tool) {
     QIcon icon;
     for (auto mode : {QIcon::Normal, QIcon::Disabled}) {
         const bool green = tool == Tool::Up || tool == Tool::Refresh || tool == Tool::Upload;
+        const bool teal = tool == Tool::Connect || tool == Tool::Unlock;
         const QColor color = mode == QIcon::Disabled  ? QColor("#8496a9")
                              : green                  ? QColor("#59dc92")
                              : tool == Tool::Download ? QColor("#65b5ff")
-                             : tool == Tool::Connect  ? Theme::accent
+                             : teal                   ? Theme::accent
                              : tool == Tool::Star     ? Theme::star
                                                       : QColor("#d0dcea");
         for (int scale : {1, 2}) {
@@ -264,10 +285,16 @@ inline QIcon toolIcon(Tool tool) {
                 break;
             }
             case Tool::Lock:
+            case Tool::Unlock:
                 p.drawRoundedRect(QRectF(3, 7, 10, 7), 1, 1);
-                p.drawArc(QRectF(5, 2, 6, 8), 0, 180 * 16);
-                p.drawLine(5, 6, 5, 7);
-                p.drawLine(11, 6, 11, 7);
+                if (tool == Tool::Unlock) {
+                    p.drawArc(QRectF(5, 1.5, 6, 7), 20 * 16, 160 * 16);
+                    p.drawLine(QPointF(5, 5), QPointF(5, 7));
+                } else {
+                    p.drawArc(QRectF(5, 2, 6, 8), 0, 180 * 16);
+                    p.drawLine(5, 6, 5, 7);
+                    p.drawLine(11, 6, 11, 7);
+                }
                 p.drawPoint(8, 10);
                 break;
             case Tool::Up:

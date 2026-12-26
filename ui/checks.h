@@ -636,16 +636,20 @@ inline bool Window::check() {
                 return uiCheckFailed(__LINE__);
         }
         renderStatus();
-        if (vaultStatus->isHidden() || !vaultSeparator->isHidden() ||
-            vaultStatus->toolButtonStyle() != Qt::ToolButtonTextOnly ||
-            vaultStatus->text() != UiText::tr("Unlocked · Lock"))
+        const auto unlockedLabel = UiText::tr("Unlocked · Lock");
+        if (vaultStatus->isHidden() || vaultSeparator->isHidden() ||
+            vaultSeparator->frameShape() != QFrame::VLine ||
+            vaultStatus->toolButtonStyle() != Qt::ToolButtonIconOnly || vaultStatus->icon().isNull() ||
+            vaultStatus->text() != unlockedLabel || vaultStatus->accessibleName() != unlockedLabel)
             return uiCheckFailed(__LINE__);
+        const auto unlockedIcon = vaultStatus->icon().pixmap(16, 16).toImage();
         vaultStatus->click();
         const auto lockedLabel = UiText::tr("Locked · Unlock");
         if (access.vault->unlocked() || vaultStatus->isHidden() || vaultSeparator->isHidden() ||
             vaultSeparator->frameShape() != QFrame::VLine ||
             vaultStatus->toolButtonStyle() != Qt::ToolButtonIconOnly || vaultStatus->icon().isNull() ||
-            vaultStatus->text() != lockedLabel || vaultStatus->accessibleName() != lockedLabel)
+            vaultStatus->text() != lockedLabel || vaultStatus->accessibleName() != lockedLabel ||
+            vaultStatus->icon().pixmap(16, 16).toImage() == unlockedIcon)
             return uiCheckFailed(__LINE__);
         for (bool unlock : {false, true}) {
             checked = false;
@@ -661,7 +665,7 @@ inline bool Window::check() {
                 box->button(QDialogButtonBox::Ok)->click();
             };
             vaultStatus->click();
-            if (!checked || access.vault->unlocked() != unlock || vaultSeparator->isHidden() != unlock)
+            if (!checked || access.vault->unlocked() != unlock || vaultSeparator->isHidden())
                 return uiCheckFailed(__LINE__);
         }
         access.setMinutes(1);
@@ -891,18 +895,29 @@ inline bool Window::check() {
         auto existing = new Page(desk.root, "test-detached", 22, config);
         detached.adopt(existing);
         doubleClickTab(0);
-        if (!desk.rainbow || rainbowStatus->isHidden() || rainbowStatus->text() != "RAINBOW MODE" ||
-            !first->term->rainbowMode() || !second->term->rainbowMode() ||
-            !existing->term->rainbowMode())
+        QTextDocument rainbowText;
+        rainbowText.setHtml(rainbowStatus->text());
+        if (!desk.rainbow || rainbowStatus->isHidden() || detached.rainbowStatus->isHidden() ||
+            rainbowStatus->textFormat() != Qt::RichText ||
+            rainbowStatus->accessibleName() != "RAINBOW MODE" || rainbowText.toPlainText() != "RAINBOW MODE" ||
+            !first->term->rainbowMode() || !second->term->rainbowMode() || !existing->term->rainbowMode())
+            return uiCheckFailed(__LINE__);
+        const auto rainbowImage = rainbowStatus->grab().toImage();
+        const auto &palette = Theme::rainbowPalette[0];
+        QSet<QRgb> remainingColors(std::begin(palette), std::end(palette));
+        for (int y = 0; y < rainbowImage.height(); ++y)
+            for (int x = 0; x < rainbowImage.width(); ++x)
+                remainingColors.remove(rainbowImage.pixel(x, y) & 0xffffff);
+        if (int(std::size(palette)) - remainingColors.size() < 4)
             return uiCheckFailed(__LINE__);
         auto added = new Page(desk.root, "test-added", 22, config);
         detached.adopt(added);
         if (!added->term->rainbowMode())
             return uiCheckFailed(__LINE__);
         doubleClickTab(0);
-        if (desk.rainbow || !rainbowStatus->isHidden() || first->term->rainbowMode() ||
-            second->term->rainbowMode() || existing->term->rainbowMode() ||
-            added->term->rainbowMode())
+        if (desk.rainbow || !rainbowStatus->isHidden() || !detached.rainbowStatus->isHidden() ||
+            first->term->rainbowMode() || second->term->rainbowMode() ||
+            existing->term->rainbowMode() || added->term->rainbowMode())
             return uiCheckFailed(__LINE__);
         ui.tabs->setCurrentIndex(tabIndexForPage(second));
     }
