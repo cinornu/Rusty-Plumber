@@ -168,6 +168,66 @@
         <translation>즉시 전체 중지 및 철회</translation>
     </message>
     <message>
+        <source>RP_AI_DESTINATION must be &quot;local&quot; or &quot;external&quot;.</source>
+        <translation>RP_AI_DESTINATION은 &quot;local&quot; 또는 &quot;external&quot;이어야 합니다.</translation>
+    </message>
+    <message>
+        <source>RP_AI_CLIENT_NAME must be up to 64 characters without control characters.</source>
+        <translation>RP_AI_CLIENT_NAME은 제어 문자 없이 최대 64자여야 합니다.</translation>
+    </message>
+    <message>
+        <source>Pairing codes rotate on restart or regeneration and are never saved in settings.toml. Keep saved MCP config files private.</source>
+        <translation>페어링 코드는 재시작하거나 재생성할 때마다 바뀌며 settings.toml에는 저장되지 않습니다. 저장한 MCP 설정 파일은 외부에 노출되지 않게 관리하세요.</translation>
+    </message>
+    <message>
+        <source>Generated JSON example</source>
+        <translation>JSON 예시 생성</translation>
+    </message>
+    <message>
+        <source>Paste or edit MCP config JSON here, or leave empty to apply the generated example above. Other servers and settings are preserved.</source>
+        <translation>여기에 MCP 설정 JSON을 붙여넣거나 편집하세요. 비워 두면 위에서 생성한 예시를 적용하며, 다른 서버 항목과 설정은 유지됩니다.</translation>
+    </message>
+    <message>
+        <source>Apply</source>
+        <translation>적용</translation>
+    </message>
+    <message>
+        <source>Unapply</source>
+        <translation>적용 해제</translation>
+    </message>
+    <message>
+        <source>Copy applied</source>
+        <translation>적용본 복사</translation>
+    </message>
+    <message>
+        <source>MCP JSON settings (Applied)</source>
+        <translation>MCP JSON 설정 (적용 중)</translation>
+    </message>
+    <message>
+        <source>MCP JSON settings (Not applied)</source>
+        <translation>MCP JSON 설정 (미적용)</translation>
+    </message>
+    <message>
+        <source>AI API is disabled. Enable it in AI sharing to obtain an active pairing code; placeholders are shown.</source>
+        <translation>AI API가 꺼져 있습니다. 활성 페어링 코드를 쓰려면 AI 공유에서 먼저 켜세요. 현재는 자리 표시자만 표시됩니다.</translation>
+    </message>
+    <message>
+        <source>Could not save MCP settings to settings.toml.</source>
+        <translation>MCP 설정을 settings.toml에 저장하지 못했습니다.</translation>
+    </message>
+    <message>
+        <source>Applied MCP JSON settings for &quot;%1&quot;.</source>
+        <translation>&quot;%1&quot;의 MCP JSON 설정을 적용했습니다.</translation>
+    </message>
+    <message>
+        <source>MCP JSON settings unapplied.</source>
+        <translation>MCP JSON 설정 적용을 해제했습니다.</translation>
+    </message>
+    <message>
+        <source>Copied applied MCP JSON to clipboard.</source>
+        <translation>적용된 MCP JSON을 클립보드에 복사했습니다.</translation>
+    </message>
+    <message>
         <source>Trusted local pairing code</source>
         <translation>신뢰할 로컬 전용 페어링 코드</translation>
     </message>
@@ -434,6 +494,10 @@
     <message>
         <source>Could not save update check timestamp (read-only folder).</source>
         <translation>업데이트 확인 시각을 저장하지 못했습니다(읽기 전용 폴더).</translation>
+    </message>
+    <message>
+        <source>Could not save settings. Check folder permissions.</source>
+        <translation>설정을 저장하지 못했습니다. 폴더 권한을 확인하세요.</translation>
     </message>
     <message>
         <source> · Check the version, format and permissions.</source>
@@ -2192,36 +2256,12 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
         <translation>생성된 JSON에 현재 활성 페어링 코드 포함</translation>
     </message>
     <message>
-        <source>Pairing codes rotate on restart or regeneration. Keep saved MCP config files private.</source>
-        <translation>페어링 코드는 앱 재시작 또는 재생성 시 바뀝니다. 저장한 MCP 설정 파일은 외부에 공개하지 마세요.</translation>
-    </message>
-    <message>
-        <source>Generated MCP config</source>
-        <translation>생성된 MCP 설정</translation>
-    </message>
-    <message>
         <source>Copy JSON</source>
         <translation>JSON 복사</translation>
     </message>
     <message>
-        <source>Existing MCP config JSON (paste or load to merge)</source>
-        <translation>기존 MCP 설정 JSON (붙여넣거나 불러와 병합)</translation>
-    </message>
-    <message>
-        <source>Paste an existing MCP config JSON here, or leave empty to create a new file. Other servers and settings are preserved.</source>
-        <translation>기존 MCP 설정 JSON을 여기에 붙여넣거나, 새 설정을 만들려면 비워 두세요. 다른 서버 항목과 기존 설정은 그대로 유지됩니다.</translation>
-    </message>
-    <message>
         <source>Load JSON…</source>
         <translation>JSON 불러오기…</translation>
-    </message>
-    <message>
-        <source>Merge</source>
-        <translation>병합</translation>
-    </message>
-    <message>
-        <source>Copy merged</source>
-        <translation>병합 결과 복사</translation>
     </message>
     <message>
         <source>Save to file…</source>
@@ -2230,10 +2270,6 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>AI API reported an error. Fix it in AI sharing first; placeholders are shown.</source>
         <translation>AI API에서 오류가 발생했습니다. 먼저 AI 공유 창에서 문제를 해결하세요. 지금은 자리 표시자가 표시됩니다.</translation>
-    </message>
-    <message>
-        <source>AI API is disabled. Enable it in Settings to obtain an active pairing code; placeholders are shown.</source>
-        <translation>AI API가 꺼져 있습니다. 설정에서 API를 켜면 실제 페어링 코드를 채울 수 있으며, 지금은 자리 표시자가 표시됩니다.</translation>
     </message>
     <message>
         <source>AI API is locked. Unlock the master password to embed the active pairing code; placeholders are shown.</source>
@@ -2258,14 +2294,6 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>Loaded %1</source>
         <translation>%1 불러옴</translation>
-    </message>
-    <message>
-        <source>Merged &quot;%1&quot; into MCP JSON while preserving existing entries.</source>
-        <translation>기존 항목을 유지한 채 &quot;%1&quot; 서버를 MCP JSON에 병합했습니다.</translation>
-    </message>
-    <message>
-        <source>Copied merged MCP JSON to clipboard.</source>
-        <translation>병합된 MCP JSON을 클립보드에 복사했습니다.</translation>
     </message>
     <message>
         <source>Save MCP config JSON</source>

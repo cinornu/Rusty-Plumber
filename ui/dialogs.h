@@ -669,13 +669,6 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     };
     QObject::connect(&logEnabled, &QCheckBox::toggled, &d, updateLogUi);
     updateLogUi();
-    QCheckBox aiApiEnabled(UiText::tr("Enable AI read-only output API"));
-    aiApiEnabled.setObjectName("aiApiEnabled");
-    aiApiEnabled.setChecked(cfg["ai_api_enabled"].toBool(false));
-    aiApiEnabled.setToolTip(UiText::tr(
-        "Off by default. Lets paired local tools request a one-time user-approved copy of terminal "
-        "output. Nothing is shared until you approve each request."));
-    other->addRow(&aiApiEnabled);
     QSpinBox lockMinutes;
     lockMinutes.setObjectName("lockMinutes");
     lockMinutes.setRange(0, 1440);
@@ -919,7 +912,6 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                     UiText::tr("Log folder path must be up to 1,024 UTF-8 bytes without line breaks."));
                 continue;
             }
-            next["ai_api_enabled"] = aiApiEnabled.isChecked();
             next["update_mode"] = updateMode.currentIndex();
             next["log_enabled"] = logEnabled.isChecked();
             next["log_dir"] = logDirText;
@@ -983,15 +975,6 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                     &d, UiText::tr("Continuous logging"),
                     UiText::tr("Save continuous plain-text session logs? Shell output may include "
                                "tokens, commands and sensitive data. You can pause logging per tab."),
-                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
-                continue;
-        }
-        if (next["ai_api_enabled"].toBool(false) && !cfg["ai_api_enabled"].toBool(false)) {
-            if (QMessageBox::question(
-                    &d, UiText::tr("AI read-only API"),
-                    UiText::tr("Enable the AI read-only output API? Paired local tools can request a "
-                               "one-time copy of selected or recent terminal output after your "
-                               "approval. External/cloud sharing requires separate consent."),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
                 continue;
         }

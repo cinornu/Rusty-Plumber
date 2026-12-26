@@ -43,6 +43,10 @@ struct Settings {
     log_buffer_mib: u32,
     log_flush_secs: u32,
     ai_api_enabled: bool,
+    ai_mcp_applied: bool,
+    ai_mcp_server_key: String,
+    ai_mcp_local_destination: bool,
+    ai_mcp_client_name: String,
     update_mode: u8,
     last_update_check: i64,
     last_update_attempt: i64,
@@ -86,6 +90,10 @@ impl Default for Settings {
             log_buffer_mib: crate::logger::DEFAULT_BUFFER_MIB,
             log_flush_secs: crate::logger::DEFAULT_FLUSH_SECS,
             ai_api_enabled: false,
+            ai_mcp_applied: false,
+            ai_mcp_server_key: "rusty-plumber".into(),
+            ai_mcp_local_destination: false,
+            ai_mcp_client_name: String::new(),
             update_mode: 1,
             last_update_check: 0,
             last_update_attempt: 0,
@@ -173,6 +181,18 @@ pub fn parse_art(text: &str) -> io::Result<Vec<crate::ffi::ArtSpan>> {
     Ok(spans)
 }
 
+fn valid_mcp_server_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= 64
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+fn valid_mcp_client_name(name: &str) -> bool {
+    name.chars().count() <= 64 && !name.chars().any(|c| c.is_control())
+}
+
 impl Settings {
     fn validate(&self) -> io::Result<()> {
         if self.schema != 1
@@ -199,6 +219,8 @@ impl Settings {
             || !crate::logger::valid_log_dir(&self.log_dir)
             || !crate::logger::valid_buffer_mib(self.log_buffer_mib)
             || !crate::logger::valid_flush_secs(self.log_flush_secs)
+            || !valid_mcp_server_key(&self.ai_mcp_server_key)
+            || !valid_mcp_client_name(&self.ai_mcp_client_name)
         {
             return Err(io::Error::other("Invalid settings or unsupported version"));
         }
@@ -429,10 +451,33 @@ fn ai_api_settings_default_off_and_roundtrip() {
     let path = dir.path().to_str().unwrap().to_owned();
     let mut s: Settings = serde_json::from_str(&load_settings(path.clone()).unwrap()).unwrap();
     assert!(!s.ai_api_enabled);
+    assert!(!s.ai_mcp_applied);
+    assert_eq!(s.ai_mcp_server_key, "rusty-plumber");
+    assert!(!s.ai_mcp_local_destination);
+    assert!(s.ai_mcp_client_name.is_empty());
     s.ai_api_enabled = true;
+    s.ai_mcp_applied = true;
+    s.ai_mcp_server_key = "rp-local.1".into();
+    s.ai_mcp_local_destination = true;
+    s.ai_mcp_client_name = "OpenClaw".into();
     store_settings(path.clone(), serde_json::to_string(&s).unwrap()).unwrap();
     let loaded: Settings = serde_json::from_str(&load_settings(path).unwrap()).unwrap();
     assert!(loaded.ai_api_enabled);
+    assert!(loaded.ai_mcp_applied);
+    assert_eq!(loaded.ai_mcp_server_key, "rp-local.1");
+    assert!(loaded.ai_mcp_local_destination);
+    assert_eq!(loaded.ai_mcp_client_name, "OpenClaw");
+
+    for bad_key in ["", "bad key", "a/b", &"x".repeat(65)] {
+        let mut bad = Settings::default();
+        bad.ai_mcp_server_key = bad_key.into();
+        assert!(bad.validate().is_err());
+    }
+    for bad_client in ["line\nbreak", &"c".repeat(65)] {
+        let mut bad = Settings::default();
+        bad.ai_mcp_client_name = bad_client.into();
+        assert!(bad.validate().is_err());
+    }
 }
 
 #[test]

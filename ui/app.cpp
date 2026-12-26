@@ -1371,15 +1371,60 @@ class Window final : public QMainWindow {
         sync();
     }
     void refreshStatus() { renderStatus(); }
+    bool persistConfig() {
+        try {
+            store_settings(rs(desk.root),
+                           rs(QString::fromUtf8(QJsonDocument(desk.config).toJson(QJsonDocument::Compact))));
+            return true;
+        } catch (const std::exception &) {
+            return false;
+        }
+    }
+    bool setAiApiEnabled(bool enabled) {
+        const bool prev = desk.config["ai_api_enabled"].toBool(false);
+        desk.config["ai_api_enabled"] = enabled;
+        if (!persistConfig()) {
+            desk.config["ai_api_enabled"] = prev;
+            QMessageBox::warning(
+                this, UiText::tr("AI sharing"),
+                UiText::tr("Could not save settings. Check folder permissions."));
+            return false;
+        }
+        if (!enabled) {
+            const auto aiSt = desk.ai->status();
+            if (aiSt.enabled || aiSt.failed)
+                desk.ai->set_enabled(false);
+        } else {
+            desk.ai->set_locked(desk.accounts.vault->initialized() &&
+                                !desk.accounts.vault->unlocked());
+            desk.ai->set_screen_locked(desk.accounts.isScreenLocked() ||
+                                       !desk.accounts.screenLockAvailable());
+            if (!desk.ai->set_enabled(true)) {
+                const auto st = desk.ai->status();
+                const auto msg = UiText::tr("AI read-only API error: %1")
+                                     .arg(st.detail.empty() ? UiText::tr("Could not start local API")
+                                                            : qs(st.detail));
+                statusBar()->showMessage(msg, 12000);
+            }
+        }
+        ++desk.settings;
+        for (auto w : desk.opened)
+            w->refreshStatus();
+        wake();
+        return true;
+    }
     void openAiSharing() {
         manageAiSharing(
             this, *desk.ai, desk.config["ai_api_enabled"].toBool(false),
-            [this](QWidget *p) { return desk.accounts.unlock(p); }, desk.root, custom_data_dir());
+            [this](QWidget *p) { return desk.accounts.unlock(p); }, desk.root, custom_data_dir(),
+            [this](bool on) { return setAiApiEnabled(on); }, &desk.config,
+            [this] { return persistConfig(); });
         wake();
         renderStatus();
     }
     void openMcpSetup() {
-        configureMcpJson(this, *desk.ai, desk.root, custom_data_dir());
+        configureMcpJson(this, *desk.ai, desk.root, custom_data_dir(), &desk.config,
+                         [this] { return persistConfig(); });
         wake();
         renderStatus();
     }

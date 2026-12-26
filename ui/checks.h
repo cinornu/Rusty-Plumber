@@ -1203,8 +1203,7 @@ inline bool Window::check() {
         }
         auto archive = d->findChild<QSpinBox *>("archiveMiB");
         tabs->setCurrentIndex(4);
-        auto aiApiEnabled = d->findChild<QCheckBox *>("aiApiEnabled");
-        if (!aiApiEnabled || aiApiEnabled->isChecked()) {
+        if (d->findChild<QCheckBox *>("aiApiEnabled")) {
             d->reject();
             return;
         }
@@ -2756,7 +2755,7 @@ inline bool Window::check() {
             return uiCheckFailed(__LINE__);
         renderStatus();
         const auto onStatus = desk.ai->status();
-        const QString code = qs(desk.ai->pairing_code());
+        QString code = qs(desk.ai->pairing_code());
         if (!onStatus.enabled || !aiBtn->isVisible() || code.isEmpty())
             return uiCheckFailed(__LINE__);
         // H2/M8: independent OR lock state and pairing_code() empty when locked
@@ -2771,7 +2770,7 @@ inline bool Window::check() {
         if (desk.ai->status().locked || qs(desk.ai->pairing_code()) != code)
             return uiCheckFailed(__LINE__);
         // M4/H2: manageAiSharing shows pairing_code() and distinct local_pairing_code() when unlocked and clears both when locked
-        const QString localCode = qs(desk.ai->local_pairing_code());
+        QString localCode = qs(desk.ai->local_pairing_code());
         if (localCode.isEmpty() || localCode == code)
             return uiCheckFailed(__LINE__);
         bool unlockedDialogOk = false;
@@ -2885,8 +2884,13 @@ inline bool Window::check() {
                 auto inc = d->findChild<QCheckBox *>("aiMcpIncludeCode");
                 auto dest = d->findChild<QComboBox *>("aiMcpDestination");
                 auto input = d->findChild<QPlainTextEdit *>("aiMcpInput");
-                auto mergeBtn = d->findChild<QPushButton *>("aiMcpMerge");
-                if (gen && inc && dest && input && mergeBtn) {
+                auto applyBtn = d->findChild<QPushButton *>("aiMcpApply");
+                auto unapplyBtn = d->findChild<QPushButton *>("aiMcpUnapply");
+                auto copyAppliedBtn = d->findChild<QPushButton *>("aiMcpCopyApplied");
+                auto exampleHdr = d->findChild<QLabel *>("aiMcpExampleHeader");
+                auto appliedHdr = d->findChild<QLabel *>("aiMcpAppliedHeader");
+                if (gen && inc && dest && input && applyBtn && unapplyBtn && copyAppliedBtn &&
+                    exampleHdr && appliedHdr) {
                     auto parseEnv = [](const QPlainTextEdit *edit) {
                         return QJsonDocument::fromJson(edit->toPlainText().toUtf8())
                             .object()["mcpServers"]
@@ -2895,6 +2899,10 @@ inline bool Window::check() {
                             .toObject();
                     };
                     const bool defaultUnchecked = !inc->isChecked();
+                    const bool headersInitialOk =
+                        exampleHdr->text() == QStringLiteral("JSON 예시 생성") &&
+                        appliedHdr->text() == QStringLiteral("MCP JSON 설정 (미적용)") &&
+                        !unapplyBtn->isEnabled() && !copyAppliedBtn->isEnabled();
                     const bool hasPlaceholder =
                         parseEnv(gen)["RP_AI_PAIRING_CODE"].toString() ==
                         QStringLiteral("<PASTE_PAIRING_CODE>");
@@ -2909,20 +2917,103 @@ inline bool Window::check() {
                         localEnv["RP_AI_PAIRING_CODE"].toString() == localCode &&
                         localEnv["RP_AI_DESTINATION"].toString() == QStringLiteral("local");
                     input->setPlainText(existingJson);
-                    mergeBtn->click();
+                    applyBtn->click();
                     const auto mergedObj =
                         QJsonDocument::fromJson(input->toPlainText().toUtf8()).object();
-                    const bool mergedOk =
+                    const bool appliedOk =
                         mergedObj["theme"].toString() == "dark" &&
                         mergedObj["mcpServers"].toObject().contains("other") &&
-                        mergedObj["mcpServers"].toObject().contains("rusty-plumber");
-                    mcpDialogOk = defaultUnchecked && hasPlaceholder && hasActiveCode &&
-                                  hasLocalCode && mergedOk;
+                        mergedObj["mcpServers"].toObject().contains("rusty-plumber") &&
+                        appliedHdr->text() == QStringLiteral("MCP JSON 설정 (적용 중)") &&
+                        unapplyBtn->isEnabled() && copyAppliedBtn->isEnabled() &&
+                        desk.config["ai_mcp_applied"].toBool(false) &&
+                        desk.config["ai_mcp_local_destination"].toBool(false);
+                    unapplyBtn->click();
+                    const bool unappliedOk =
+                        appliedHdr->text() == QStringLiteral("MCP JSON 설정 (미적용)") &&
+                        !unapplyBtn->isEnabled() && !copyAppliedBtn->isEnabled() &&
+                        !desk.config["ai_mcp_applied"].toBool(false);
+                    mcpDialogOk = defaultUnchecked && headersInitialOk && hasPlaceholder &&
+                                  hasActiveCode && hasLocalCode && appliedOk && unappliedOk;
                 }
                 d->accept();
             };
-            configureMcpJson(this, *desk.ai, desk.root, false);
+            configureMcpJson(this, *desk.ai, desk.root, false, &desk.config,
+                             [this] { return persistConfig(); });
             if (!mcpDialogOk)
+                return uiCheckFailed(__LINE__);
+            // Verify negative profile extraction & save-failure rollback preserve form/config.
+            {
+                QString outKey;
+                bool outLocal = false;
+                QString outClient;
+                QString outErr;
+                if (extractMcpProfileFromJson(
+                        QStringLiteral(
+                            R"({"mcpServers":{"rusty-plumber":{"env":{"RP_AI_CLIENT_NAME":123}}}})" ),
+                        QStringLiteral("rusty-plumber"), false, QString(), outKey, outLocal,
+                        outClient, outErr) ||
+                    extractMcpProfileFromJson(
+                        QStringLiteral(
+                            R"({"mcpServers":{"rusty-plumber":{"env":{"RP_AI_DESTINATION":"bad"}}}})" ),
+                        QStringLiteral("rusty-plumber"), false, QString(), outKey, outLocal,
+                        outClient, outErr) ||
+                    extractMcpProfileFromJson(QString(), QStringLiteral("rusty-plumber"), false,
+                                              QString(65, QChar('x')), outKey, outLocal,
+                                              outClient, outErr))
+                    return uiCheckFailed(__LINE__);
+                QJsonObject failCfg = desk.config;
+                bool rollbackOk = false;
+                dialogs.inspect = [&](QDialog *d) {
+                    auto keyEdit = d->findChild<QLineEdit *>("aiMcpServerKey");
+                    auto input = d->findChild<QPlainTextEdit *>("aiMcpInput");
+                    auto applyBtn = d->findChild<QPushButton *>("aiMcpApply");
+                    if (keyEdit && input && applyBtn) {
+                        input->setPlainText(
+                            QStringLiteral(
+                                R"({"mcpServers":{"alt-key":{"env":{"RP_AI_DESTINATION":"local"}}}})" ));
+                        applyBtn->click();
+                        rollbackOk = keyEdit->text() == QStringLiteral("rusty-plumber") &&
+                                     !failCfg["ai_mcp_applied"].toBool(false);
+                    }
+                    d->accept();
+                };
+                configureMcpJson(this, *desk.ai, desk.root, false, &failCfg,
+                                 [] { return false; });
+                if (!rollbackOk)
+                    return uiCheckFailed(__LINE__);
+            }
+            // Verify settings.toml never persisted pairing codes.
+            const QString savedSettings = qs(load_settings(rs(desk.root)));
+            if (savedSettings.contains(code) || savedSettings.contains(localCode))
+                return uiCheckFailed(__LINE__);
+            // Verify AI API enable toggle moved into AI sharing dialog.
+            bool toggleOk = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto enableBox = d->findChild<QCheckBox *>("aiApiEnabled");
+                if (enableBox && enableBox->isEnabled() && enableBox->isChecked()) {
+                    enableBox->setChecked(false);
+                    const bool turnedOff = !desk.config["ai_api_enabled"].toBool(true) &&
+                                           !desk.ai->status().enabled;
+                    dialogs.inspect = [](QDialog *confirm) {
+                        if (auto box = qobject_cast<QMessageBox *>(confirm))
+                            box->button(QMessageBox::Yes)->click();
+                        else
+                            confirm->reject();
+                    };
+                    enableBox->setChecked(true);
+                    const bool turnedOn = desk.config["ai_api_enabled"].toBool(false) &&
+                                          desk.ai->status().enabled;
+                    toggleOk = turnedOff && turnedOn;
+                }
+                d->accept();
+            };
+            openAiSharing();
+            if (!toggleOk)
+                return uiCheckFailed(__LINE__);
+            code = qs(desk.ai->pairing_code());
+            localCode = qs(desk.ai->local_pairing_code());
+            if (code.isEmpty() || localCode.isEmpty() || code == localCode)
                 return uiCheckFailed(__LINE__);
             SecretEdit limitCheck;
             limitCheck.setText(QString(SecretEdit::kMaxSecretLength, QChar('a')));
