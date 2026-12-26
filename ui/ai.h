@@ -588,17 +588,9 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
     d.setMinimumWidth(520);
     QVBoxLayout layout(&d);
 
-    QCheckBox enableApi(UiText::tr("Enable AI read-only output API"));
-    enableApi.setObjectName("aiApiEnabled");
-    enableApi.setChecked(configEnabled);
-    enableApi.setEnabled(bool(setApiEnabled));
-    enableApi.setToolTip(UiText::tr(
-        "Off by default. Lets paired local tools request a one-time user-approved copy of terminal "
-        "output. Nothing is shared until you approve each request."));
-    layout.addWidget(&enableApi);
-
     QFormLayout form;
     QLabel stateLabel;
+    stateLabel.setObjectName("aiStateLabel");
     stateLabel.setTextFormat(Qt::PlainText);
     stateLabel.setWordWrap(true);
     form.addRow(UiText::tr("Status"), &stateLabel);
@@ -627,7 +619,7 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
     form.addRow(UiText::tr("Pairing code"), pairingRow);
 
     QLabel regenNote(UiText::tr(
-        "Regenerating the pairing code invalidates existing pairings and unused approvals."));
+        "Regenerating the pairing code cancels pairing for all currently connected clients."));
     regenNote.setWordWrap(true);
     form.addRow(QString(), &regenNote);
 
@@ -641,37 +633,45 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
     localPairingRow->addWidget(&localPairingEdit, 1);
     localPairingRow->addWidget(&toggleLocalPairing);
     localPairingRow->addWidget(&copyLocalPairing);
-    form.addRow(UiText::tr("Trusted local pairing code"), localPairingRow);
+    form.addRow(UiText::tr("Local pairing code"), localPairingRow);
 
     QLabel trustNote(UiText::tr(
-        "The default pairing code always requires external sharing consent. Use the trusted local "
-        "pairing code only with local LLM tools that never transmit data externally."));
+        "The pairing code is required when connecting to external environments. Use the local "
+        "pairing code only with local LLMs that do not transmit data externally."));
     trustNote.setWordWrap(true);
     form.addRow(QString(), &trustNote);
 
     QLabel countsLabel;
     countsLabel.setObjectName("aiCounts");
     countsLabel.setTextFormat(Qt::PlainText);
-    form.addRow(UiText::tr("Activity"), &countsLabel);
+    form.addRow(UiText::tr("Connection status"), &countsLabel);
 
     layout.addLayout(&form);
 
     QHBoxLayout actions;
+    QPushButton toggleServerBtn(configEnabled ? UiText::tr("Stop MCP server")
+                                              : UiText::tr("Start MCP server"));
+    toggleServerBtn.setObjectName("aiToggleServer");
+    toggleServerBtn.setEnabled(bool(setApiEnabled));
+    toggleServerBtn.setToolTip(UiText::tr(
+        "Off by default. Lets paired local tools request a one-time user-approved copy of terminal "
+        "output. Nothing is shared until you approve each request."));
+    QPushButton disconnectAllBtn(UiText::tr("Disconnect all"));
+    disconnectAllBtn.setObjectName("aiRevokeAll");
+    QPushButton mcpSetup(UiText::tr("MCP JSON settings"));
+    mcpSetup.setObjectName("aiMcpSetup");
     QPushButton retryBtn(UiText::tr("Retry"));
     retryBtn.setObjectName("aiRetry");
     retryBtn.setVisible(false);
     QPushButton unlockBtn(UiText::tr("Unlock"));
     unlockBtn.setObjectName("aiUnlockVault");
     unlockBtn.setVisible(false);
-    QPushButton revokeAll(UiText::tr("Stop all and revoke"));
-    revokeAll.setObjectName("aiRevokeAll");
-    QPushButton mcpSetup(UiText::tr("MCP JSON setup…"));
-    mcpSetup.setObjectName("aiMcpSetup");
     QPushButton closeBtn(UiText::tr("Close"));
+    actions.addWidget(&toggleServerBtn);
+    actions.addWidget(&disconnectAllBtn);
+    actions.addWidget(&mcpSetup);
     actions.addWidget(&retryBtn);
     actions.addWidget(&unlockBtn);
-    actions.addWidget(&revokeAll);
-    actions.addWidget(&mcpSetup);
     actions.addStretch(1);
     actions.addWidget(&closeBtn);
     layout.addLayout(&actions);
@@ -684,14 +684,18 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
             if (!st.detail.empty())
                 stateText += QStringLiteral(" — ") + qs(st.detail);
         } else if (!st.enabled) {
-            stateText = UiText::tr("Disabled");
+            stateText = UiText::tr("Stopped");
         } else if (st.locked) {
             stateText = UiText::tr("Locked");
         } else {
-            stateText = UiText::tr("Enabled");
+            stateText = UiText::tr("Running");
         }
         if (stateLabel.text() != stateText)
             stateLabel.setText(stateText);
+        const QString serverLabel =
+            configEnabled ? UiText::tr("Stop MCP server") : UiText::tr("Start MCP server");
+        if (toggleServerBtn.text() != serverLabel)
+            toggleServerBtn.setText(serverLabel);
         const QString endpoint = qs(st.endpoint);
         if (endpointEdit.text() != endpoint)
             endpointEdit.setText(endpoint);
@@ -710,12 +714,13 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
             localPairingEdit.setEchoMode(QLineEdit::Password);
             toggleLocalPairing.setText(UiText::tr("Show"));
         }
-        const QString countsText = UiText::tr("Pending: %1 · Active approvals: %2 · Paired clients: %3")
+        const QString countsText = UiText::tr("Waiting: %1 · Pending approval: %2 · Paired: %3")
                                        .arg(st.pending_count)
                                        .arg(st.active_grants)
                                        .arg(st.paired_clients);
         if (countsLabel.text() != countsText)
             countsLabel.setText(countsText);
+        disconnectAllBtn.setEnabled(st.enabled);
         retryBtn.setVisible(st.failed && configEnabled);
         unlockBtn.setVisible(st.locked && bool(unlockVault));
         copyEndpoint.setEnabled(!st.endpoint.empty());
@@ -765,31 +770,26 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
             refresh();
     });
 
-    QObject::connect(&enableApi, &QCheckBox::toggled, &d, [&](bool checked) {
-        if (!setApiEnabled || checked == configEnabled)
+    QObject::connect(&toggleServerBtn, &QPushButton::clicked, &d, [&] {
+        if (!setApiEnabled)
             return;
-        if (checked) {
+        const bool wantEnable = !configEnabled;
+        if (wantEnable) {
             if (QMessageBox::question(
                     &d, UiText::tr("AI read-only API"),
                     UiText::tr("Enable the AI read-only output API? Paired local tools can request a "
                                "one-time copy of selected or recent terminal output after your "
                                "approval. External/cloud sharing requires separate consent."),
                     QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
-                QSignalBlocker guard(enableApi);
-                enableApi.setChecked(false);
                 return;
             }
         }
-        if (setApiEnabled(checked)) {
-            configEnabled = checked;
-        } else {
-            QSignalBlocker guard(enableApi);
-            enableApi.setChecked(configEnabled);
-        }
+        if (setApiEnabled(wantEnable))
+            configEnabled = wantEnable;
         refresh();
     });
-    QObject::connect(&revokeAll, &QPushButton::clicked, &d, [&] {
-        hub.revoke_all();
+    QObject::connect(&disconnectAllBtn, &QPushButton::clicked, &d, [&] {
+        hub.disconnect_all();
         refresh();
     });
     QObject::connect(&mcpSetup, &QPushButton::clicked, &d, [&] {

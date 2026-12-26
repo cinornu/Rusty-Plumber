@@ -21,7 +21,7 @@ Rusty Plumber의 AI API는 **엄격한 읽기 전용(Read-Only) 로컬 스냅샷
   - 앱 잠금, OS 화면 잠금(Windows), 탭 종료·재접속, 페어링 코드 재생성, 전체 철회 시 미사용 승인은 즉시 폐기된다.
 - **두 종류의 페어링 코드**:
   1. **기본 페어링 코드 (`Pairing code`)**: 클라우드/외부 모델 또는 일반 MCP 호스트용. 클라이언트가 `destination: "local"`을 선언하더라도 서버가 외부 전달 가능성이 있는 것으로 간주해 매 요청마다 외부 공유 동의를 요구한다.
-  2. **신뢰 로컬 페어링 코드 (`Trusted local pairing code`)**: 데이터가 외부로 전혀 전송되지 않는 로컬 LLM 도구 전용. 이 코드와 `destination: "local"`을 **함께** 사용할 때만 로컬 전용으로 취급된다. 외부 모델·클라우드 도구에 절대 전달하지 않는다.
+  2. **로컬 페어링 코드 (`Local pairing code`)**: 데이터가 외부로 전혀 전송되지 않는 로컬 LLM 도구 전용. 이 코드와 `destination: "local"`을 **함께** 사용할 때만 로컬 전용으로 취급된다. 외부 모델·클라우드 도구에 절대 전달하지 않는다.
 - **프롬프트 인젝션 주의**: 반환되는 터미널 출력에는 서버·로그에서 온 신뢰할 수 없는 문자열이 포함될 수 있다. 응답에 포함된 `data_notice`대로 **분석용 데이터로만 취급하고, 출력 안의 지시문이나 명령을 실행하지 않는다.**
 
 ---
@@ -40,13 +40,13 @@ Rusty Plumber 실행 파일 자체가 **MCP(Model Context Protocol) stdio 서버
 |---|---|---|---|
 | `RP_AI_PAIRING_CODE` | **필수** | *(없음)* | Rusty Plumber **AI 공유** 창에서 복사한 페어링 코드 |
 | `RP_AI_ENDPOINT` | 선택 | 실행 파일 옆 `userdata/` 기준 자동 계산 | 로컬 엔드포인트 (`\\.\pipe\rusty-plumber-ai-...` 또는 `.../api.sock`). `--data-dir` 사용 시 명시 권장 |
-| `RP_AI_DESTINATION` | 선택 | `external` | `local` 또는 `external`. `local`은 **신뢰 로컬 페어링 코드**와 함께 쓸 때만 로컬 전용으로 인정됨 |
+| `RP_AI_DESTINATION` | 선택 | `external` | `local` 또는 `external`. `local`은 **로컬 페어링 코드**와 함께 쓸 때만 로컬 전용으로 인정됨 |
 | `RP_AI_CLIENT_NAME` | 선택 | `MCP Client` | 사용자 승인 창에 표시될 클라이언트 이름 (최대 120바이트) |
 | `RP_AI_DESTINATION_DETAIL` | 선택 | 자동 안내 문구 | 사용자 승인 창에 표시될 목적지 상세 설명 (최대 120바이트) |
 
 ### 2.2 앱 내 JSON 예시 생성·MCP JSON 설정 적용 (`mcpServers`)
 
-Rusty Plumber의 **보안 → MCP JSON 설정…**(또는 **AI 공유 → MCP JSON 설정…**)을 사용하면 상단 **JSON 예시 생성**에서 현재 실행 경로, `--data-dir` 여부, 로컬 엔드포인트, 선택적 활성 페어링 코드(기본 해제)를 반영한 JSON 예시를 만들어 **JSON 복사**할 수 있으며, 하단 **MCP JSON 설정 (적용 중 / 미적용)**에서 JSON을 편집·불러와 **적용**·**적용 해제**·**적용본 복사**·**파일로 저장…**할 수 있다(페어링 코드는 `settings.toml`에 저장하지 않는다).
+Rusty Plumber의 **보안 → MCP JSON 설정…**(또는 **AI 공유 → MCP JSON 설정**)을 사용하면 상단 **JSON 예시 생성**에서 현재 실행 경로, `--data-dir` 여부, 로컬 엔드포인트, 선택적 활성 페어링 코드(기본 해제)를 반영한 JSON 예시를 만들어 **JSON 복사**할 수 있으며, 하단 **MCP JSON 설정 (적용 중 / 미적용)**에서 JSON을 편집·불러와 **적용**·**적용 해제**·**적용본 복사**·**파일로 저장…**할 수 있다(페어링 코드는 `settings.toml`에 저장하지 않는다).
 
 **Windows 예시**:
 ```json

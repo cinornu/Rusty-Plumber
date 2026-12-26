@@ -128,6 +128,50 @@
         <translation>표시</translation>
     </message>
     <message>
+        <source>Regenerating the pairing code cancels pairing for all currently connected clients.</source>
+        <translation>페어링 코드 재생성 시 기존에 연결된 모든 클라이언트의 페어링이 취소됩니다.</translation>
+    </message>
+    <message>
+        <source>Local pairing code</source>
+        <translation>로컬 페어링 코드</translation>
+    </message>
+    <message>
+        <source>The pairing code is required when connecting to external environments. Use the local pairing code only with local LLMs that do not transmit data externally.</source>
+        <translation>페어링 코드는 외부 환경과 연결 시 필요한 코드입니다. 로컬 페어링 코드는 외부로 데이터를 전송하지 않는 로컬 LLM과 연동시에만 사용하세요.</translation>
+    </message>
+    <message>
+        <source>Connection status</source>
+        <translation>연결 상태</translation>
+    </message>
+    <message>
+        <source>Stop MCP server</source>
+        <translation>MCP 서버 중지</translation>
+    </message>
+    <message>
+        <source>Start MCP server</source>
+        <translation>MCP 서버 시작</translation>
+    </message>
+    <message>
+        <source>Disconnect all</source>
+        <translation>모든 연결 끊기</translation>
+    </message>
+    <message>
+        <source>MCP JSON settings</source>
+        <translation>MCP JSON 설정</translation>
+    </message>
+    <message>
+        <source>Stopped</source>
+        <translation>중지</translation>
+    </message>
+    <message>
+        <source>Running</source>
+        <translation>작동 중</translation>
+    </message>
+    <message>
+        <source>Waiting: %1 · Pending approval: %2 · Paired: %3</source>
+        <translation>대기: %1 · 승인 대기: %2 · 페어링: %3</translation>
+    </message>
+    <message>
         <source>Hide</source>
         <translation>숨기기</translation>
     </message>
@@ -140,32 +184,8 @@
         <translation>페어링 코드</translation>
     </message>
     <message>
-        <source>Regenerating the pairing code invalidates existing pairings and unused approvals.</source>
-        <translation>페어링 코드를 재생성하면 기존 페어링과 미사용 승인이 무효화됩니다.</translation>
-    </message>
-    <message>
-        <source>Activity</source>
-        <translation>활동</translation>
-    </message>
-    <message>
-        <source>Disabled</source>
-        <translation>비활성</translation>
-    </message>
-    <message>
         <source>Locked</source>
         <translation>잠김</translation>
-    </message>
-    <message>
-        <source>Enabled</source>
-        <translation>활성</translation>
-    </message>
-    <message>
-        <source>Pending: %1 · Active approvals: %2 · Paired clients: %3</source>
-        <translation>대기: %1 · 활성 승인: %2 · 페어링된 클라이언트: %3</translation>
-    </message>
-    <message>
-        <source>Stop all and revoke</source>
-        <translation>즉시 전체 중지 및 철회</translation>
     </message>
     <message>
         <source>RP_AI_DESTINATION must be &quot;local&quot; or &quot;external&quot;.</source>
@@ -226,14 +246,6 @@
     <message>
         <source>Copied applied MCP JSON to clipboard.</source>
         <translation>적용된 MCP JSON을 클립보드에 복사했습니다.</translation>
-    </message>
-    <message>
-        <source>Trusted local pairing code</source>
-        <translation>신뢰할 로컬 전용 페어링 코드</translation>
-    </message>
-    <message>
-        <source>The default pairing code always requires external sharing consent. Use the trusted local pairing code only with local LLM tools that never transmit data externally.</source>
-        <translation>기본 페어링 코드는 항상 외부 공유 동의를 요구합니다. 신뢰할 로컬 전용 페어링 코드는 데이터를 외부로 전송하지 않는 로컬 LLM 도구에만 사용하세요.</translation>
     </message>
     <message>
         <source>Approve AI output request</source>
@@ -1316,10 +1328,6 @@
     <message>
         <source>Log flush interval</source>
         <translation>로그 쓰기 주기</translation>
-    </message>
-    <message>
-        <source>Enable AI read-only output API</source>
-        <translation>AI 읽기 전용 출력 API 사용</translation>
     </message>
     <message>
         <source>Off by default. Lets paired local tools request a one-time user-approved copy of terminal output. Nothing is shared until you approve each request.</source>

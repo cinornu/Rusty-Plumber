@@ -2987,24 +2987,46 @@ inline bool Window::check() {
             const QString savedSettings = qs(load_settings(rs(desk.root)));
             if (savedSettings.contains(code) || savedSettings.contains(localCode))
                 return uiCheckFailed(__LINE__);
-            // Verify AI API enable toggle moved into AI sharing dialog.
+            // Verify AI sharing UI labels and MCP server start/stop button.
             bool toggleOk = false;
             dialogs.inspect = [&](QDialog *d) {
-                auto enableBox = d->findChild<QCheckBox *>("aiApiEnabled");
-                if (enableBox && enableBox->isEnabled() && enableBox->isChecked()) {
-                    enableBox->setChecked(false);
-                    const bool turnedOff = !desk.config["ai_api_enabled"].toBool(true) &&
-                                           !desk.ai->status().enabled;
+                const bool noTopCheckbox = !d->findChild<QCheckBox *>("aiApiEnabled");
+                auto toggleBtn = d->findChild<QPushButton *>("aiToggleServer");
+                auto disconnectBtn = d->findChild<QPushButton *>("aiRevokeAll");
+                auto mcpBtn = d->findChild<QPushButton *>("aiMcpSetup");
+                auto stateLbl = d->findChild<QLabel *>("aiStateLabel");
+                auto countsLbl = d->findChild<QLabel *>("aiCounts");
+                if (noTopCheckbox && toggleBtn && toggleBtn->isEnabled() && disconnectBtn &&
+                    mcpBtn && stateLbl && countsLbl) {
+                    const bool initialUiOk =
+                        stateLbl->text() == QStringLiteral("작동 중") &&
+                        toggleBtn->text() == QStringLiteral("MCP 서버 중지") &&
+                        disconnectBtn->text() == QStringLiteral("모든 연결 끊기") &&
+                        disconnectBtn->isEnabled() &&
+                        mcpBtn->text() == QStringLiteral("MCP JSON 설정") &&
+                        countsLbl->text() ==
+                            QStringLiteral("대기: 0 · 승인 대기: 0 · 페어링: 0");
+                    toggleBtn->click();
+                    const bool turnedOff =
+                        !desk.config["ai_api_enabled"].toBool(true) &&
+                        !desk.ai->status().enabled &&
+                        stateLbl->text() == QStringLiteral("중지") &&
+                        toggleBtn->text() == QStringLiteral("MCP 서버 시작") &&
+                        !disconnectBtn->isEnabled();
                     dialogs.inspect = [](QDialog *confirm) {
                         if (auto box = qobject_cast<QMessageBox *>(confirm))
                             box->button(QMessageBox::Yes)->click();
                         else
                             confirm->reject();
                     };
-                    enableBox->setChecked(true);
-                    const bool turnedOn = desk.config["ai_api_enabled"].toBool(false) &&
-                                          desk.ai->status().enabled;
-                    toggleOk = turnedOff && turnedOn;
+                    toggleBtn->click();
+                    const bool turnedOn =
+                        desk.config["ai_api_enabled"].toBool(false) &&
+                        desk.ai->status().enabled &&
+                        stateLbl->text() == QStringLiteral("작동 중") &&
+                        toggleBtn->text() == QStringLiteral("MCP 서버 중지") &&
+                        disconnectBtn->isEnabled();
+                    toggleOk = initialUiOk && turnedOff && turnedOn;
                 }
                 d->accept();
             };

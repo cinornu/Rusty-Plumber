@@ -390,6 +390,7 @@ mod ffi {
         fn local_pairing_code(self: &AiHub) -> String;
         fn regenerate_pairing_code(self: &AiHub) -> String;
         fn revoke_all(self: &AiHub);
+        fn disconnect_all(self: &AiHub);
         fn revoke_session(self: &AiHub, id: Token);
         fn invalidate_session(self: &AiHub, id: Token);
         fn active_grants_for_session(self: &AiHub, id: Token) -> u32;

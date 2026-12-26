@@ -862,6 +862,14 @@ impl AiHub {
         crate::ffi::wake();
     }
 
+    pub fn disconnect_all(&self) {
+        let mut st = self.state.lock().unwrap();
+        st.clear_pending_and_grants();
+        st.clients.clear();
+        drop(st);
+        crate::ffi::wake();
+    }
+
     pub fn revoke_session(&self, id: Token) {
         if id.session == 0 {
             return;
@@ -2980,5 +2988,46 @@ mod tests {
         assert!(!st.clients.contains_key("cid-idle"));
         assert!(st.verify_client_mut("cid-fresh", "tok-fresh").is_some());
         assert!(st.clients.contains_key("cid-fresh"));
+    }
+
+    #[test]
+    fn disconnect_all_clears_paired_clients_and_grants() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = new_ai_hub(dir.path().to_str().unwrap().to_owned());
+        {
+            let mut st = hub.state.lock().unwrap();
+            st.enabled = true;
+            st.clients.insert(
+                "cid-1".into(),
+                PairedClient {
+                    id: "cid-1".into(),
+                    token: Zeroizing::new("tok-1".into()),
+                    name: "client".into(),
+                    external: false,
+                    destination: "local".into(),
+                    last_used: Instant::now(),
+                },
+            );
+            st.grants.insert(
+                "grant-1".into(),
+                ApprovedGrant {
+                    client_id: "cid-1".into(),
+                    grant_token: Zeroizing::new("gtok-1".into()),
+                    session: tok(1, 1),
+                    text: Zeroizing::new("out".into()),
+                    captured_at_utc: "2026-12-27T00:00:00Z".into(),
+                    line_count: 1,
+                    truncated: false,
+                    expires_at: Instant::now() + Duration::from_secs(60),
+                },
+            );
+        }
+        assert_eq!(hub.status().paired_clients, 1);
+        assert_eq!(hub.status().active_grants, 1);
+        hub.disconnect_all();
+        assert_eq!(hub.status().paired_clients, 0);
+        assert_eq!(hub.status().active_grants, 0);
+        assert_eq!(hub.status().pending_count, 0);
+        assert!(hub.status().enabled);
     }
 }
