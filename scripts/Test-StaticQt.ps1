@@ -146,9 +146,11 @@ function Build-StaticQt([string] $Source, [string] $Build, [string] $Prefix, [st
     if (!$isReady) {
         $ownsBuild = Test-QtOwnedDirectory $Build 'build'
         if ($env:DESTDIR) { throw 'Unset DESTDIR before building and installing Qt.' }
-        $cmake = (Get-Command cmake.exe -CommandType Application).Source
-        $ninja = (Get-Command ninja.exe -CommandType Application).Source
-        $python = (Get-Command python.exe -CommandType Application).Source
+        $cmake = (Get-Command cmake.exe -CommandType Application | Select-Object -First 1).Source
+        $ninja = (Get-Command ninja.exe -CommandType Application | Select-Object -First 1).Source
+        $pythonCmds = @(Get-Command python.exe -CommandType Application)
+        $python = ($pythonCmds | Where-Object { $_.Source -notlike '*\Microsoft\WindowsApps\*' } | Select-Object -First 1).Source
+        if (!$python) { $python = ($pythonCmds | Select-Object -First 1).Source }
         $minimum = [version]'3.22'
         if ((Get-Content -LiteralPath "$Source\CMakeLists.txt" -Raw) -match '(?i)cmake_minimum_required\(\s*VERSION\s+(\d+\.\d+(?:\.\d+)?)') {
             if ([version]$Matches[1] -gt $minimum) { $minimum = [version]$Matches[1] }
@@ -352,7 +354,7 @@ try {
         } finally { $mutex.Dispose() }
         $Qmake = "$prefix\bin\qmake.exe"
     }
-    $env:QMAKE = (Get-Command $Qmake -CommandType Application).Source
+    $env:QMAKE = (Get-Command $Qmake -CommandType Application | Select-Object -First 1).Source
     $env:PATH = "$(Split-Path $env:QMAKE);$toolPath"
     $qtPath = $env:PATH
     if (!$env:RP_QT_TRANSLATIONS_DIR) {
