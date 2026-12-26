@@ -28,6 +28,15 @@ const JOURNAL_LIMIT: u64 = 4 * 1024 * 1024;
 const JOURNAL_PHASE_SLACK: u64 = 64;
 const FAILED_VERSION_LIMIT: u64 = 4 * 1024;
 const MAX_PACKAGE_FILES: usize = 8_192;
+const LEGACY_DYNAMIC_QT_FILES: &[&str] = &[
+    "Qt6Core.dll",
+    "Qt6Gui.dll",
+    "Qt6Widgets.dll",
+    "Qt6OpenGL.dll",
+    "Qt6OpenGLWidgets.dll",
+    "platforms/qwindows.dll",
+    "translations/qtbase_ko.qm",
+];
 const NOTES_LIMIT: usize = 16 * 1024;
 const CHECK_INTERVAL: i64 = 86_400;
 const FUTURE_CLOCK_SKEW_SECS: i64 = 300;
@@ -350,6 +359,8 @@ struct UpdateJournal {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     boot_attempted: bool,
     added_file_hashes: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    removed_file_hashes: HashMap<String, String>,
 }
 
 /// Ownership marker stored inside `<app>/<work_name>/transaction.json` to bind a work dir to its journal.
@@ -1439,6 +1450,76 @@ fn check_ancestors_under(base: &Path, rel: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn is_allowlisted_legacy_qt_removal(rel: &str) -> bool {
+    rel == "qt.conf" || LEGACY_DYNAMIC_QT_FILES.contains(&rel)
+}
+
+fn is_deployed_qt_conf(path: &Path) -> io::Result<bool> {
+    paths::check_entry(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    if !meta.is_file() || meta.len() > 64 {
+        return Ok(false);
+    }
+    let bytes = read_limited(path, 64)?;
+    Ok(matches!(
+        bytes.as_slice(),
+        b"[Paths]\nPrefix=."
+            | b"[Paths]\nPrefix=.\n"
+            | b"[Paths]\r\nPrefix=."
+            | b"[Paths]\r\nPrefix=.\r\n"
+    ))
+}
+
+fn collect_legacy_dynamic_qt_removals(
+    app: &Path,
+    expected_sorted: &[String],
+) -> io::Result<HashMap<String, String>> {
+    // Only clean legacy dynamic-Qt runtime files when installing a static-Qt package
+    // (incoming package ships neither Qt6Core.dll nor platforms/qwindows.dll).
+    let incoming_dynamic_qt = expected_sorted.iter().any(|p| {
+        p.eq_ignore_ascii_case("Qt6Core.dll") || p.eq_ignore_ascii_case("platforms/qwindows.dll")
+    });
+    if incoming_dynamic_qt {
+        return Ok(HashMap::new());
+    }
+    let expected_lower: HashSet<String> = expected_sorted
+        .iter()
+        .map(|p| p.to_ascii_lowercase())
+        .collect();
+    let mut removed = HashMap::new();
+    for &rel in LEGACY_DYNAMIC_QT_FILES {
+        if expected_lower.contains(&rel.to_ascii_lowercase()) {
+            continue;
+        }
+        check_ancestors_under(app, rel)?;
+        let old = app.join(rel);
+        match old.symlink_metadata() {
+            Ok(meta) => {
+                paths::check_entry(&old)?;
+                if meta.is_file() {
+                    removed.insert(rel.to_owned(), sha256_file(&old)?);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    if !expected_lower.contains("qt.conf") {
+        let old = app.join("qt.conf");
+        match old.symlink_metadata() {
+            Ok(meta) => {
+                paths::check_entry(&old)?;
+                if meta.is_file() && is_deployed_qt_conf(&old)? {
+                    removed.insert("qt.conf".to_owned(), sha256_file(&old)?);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(removed)
+}
+
 fn validate_journal(journal: &UpdateJournal) -> io::Result<()> {
     if !valid_work_dir_name(&journal.work_name) {
         return Err(invalid("Invalid update journal work directory name"));
@@ -1456,7 +1537,8 @@ fn validate_journal(journal: &UpdateJournal) -> io::Result<()> {
     let total_files = journal
         .replaced_files
         .len()
-        .saturating_add(journal.added_file_hashes.len());
+        .saturating_add(journal.added_file_hashes.len())
+        .saturating_add(journal.removed_file_hashes.len());
     if total_files == 0 || total_files > MAX_PACKAGE_FILES {
         return Err(invalid("Invalid file entry count in update journal"));
     }
@@ -1507,6 +1589,18 @@ fn validate_journal(journal: &UpdateJournal) -> io::Result<()> {
         validate_relative_file_path(rel)?;
         if decode_hex::<32>(hash.as_bytes()).is_none() {
             return Err(invalid("Invalid SHA-256 hash in update journal"));
+        }
+        if !seen.insert(rel.to_ascii_lowercase()) {
+            return Err(invalid("Conflicting file entry in update journal"));
+        }
+    }
+    for (rel, hash) in &journal.removed_file_hashes {
+        validate_relative_file_path(rel)?;
+        if !is_allowlisted_legacy_qt_removal(rel) {
+            return Err(invalid("Disallowed removed file entry in update journal"));
+        }
+        if decode_hex::<32>(hash.as_bytes()).is_none() {
+            return Err(invalid("Invalid removed SHA-256 hash in update journal"));
         }
         if !seen.insert(rel.to_ascii_lowercase()) {
             return Err(invalid("Conflicting file entry in update journal"));
@@ -1727,6 +1821,23 @@ fn confirm_journal_boot(
     {
         cleanup_issue.get_or_insert_with(|| format!("{}: {e}", work.display()));
     }
+    if !journal.removed_file_hashes.is_empty() {
+        for sub_name in ["platforms", "translations"] {
+            let prefix = format!("{sub_name}/");
+            if journal
+                .removed_file_hashes
+                .keys()
+                .any(|k| k.starts_with(&prefix))
+            {
+                let sub = app_dir.join(sub_name);
+                if sub.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+                    && paths::check_entry(&sub).is_ok()
+                {
+                    let _ = fs::remove_dir(&sub);
+                }
+            }
+        }
+    }
     clear_failed_version_if_matches(&dir, current_version);
     let cleanup_warning = cleanup_issue.map(|issue| {
         let warning = format!("Update installed successfully; leftover update files could not be cleaned up ({issue}).");
@@ -1867,6 +1978,80 @@ fn recover_from_journal_locked(
                     }
                     Err(dst_err) if dst_err.kind() == io::ErrorKind::NotFound => Err(invalid(
                         "Both backup and target file are missing during recovery",
+                    )),
+                    Err(dst_err) => Err(dst_err),
+                },
+                Err(e) => Err(e),
+            }
+        })();
+        if let Err(e) = step {
+            first_err.get_or_insert(e);
+        }
+    }
+    let mut removed_keys: Vec<&String> = journal.removed_file_hashes.keys().collect();
+    removed_keys.sort();
+    for rel in removed_keys {
+        let orig_hash = &journal.removed_file_hashes[rel];
+        let step = (|| {
+            check_ancestors_under(&backup, rel)?;
+            check_ancestors_under(&app, rel)?;
+            let src = backup.join(rel);
+            let dst = app.join(rel);
+            match src.symlink_metadata() {
+                Ok(src_meta) => {
+                    paths::check_entry(&src)?;
+                    if !src_meta.is_file() {
+                        return Err(invalid("Backup removed file entry is not a regular file"));
+                    }
+                    let actual_bak = sha256_file(&src)?;
+                    if !actual_bak.eq_ignore_ascii_case(orig_hash) {
+                        return Err(invalid(
+                            "Backup removed file SHA-256 does not match original hash",
+                        ));
+                    }
+                    if let Some(parent) = dst.parent() {
+                        paths::ensure_directory(parent)?;
+                    }
+                    check_ancestors_under(&app, rel)?;
+                    match dst.symlink_metadata() {
+                        Ok(meta) => {
+                            paths::check_entry(&dst)?;
+                            if !meta.is_file() {
+                                return Err(invalid(
+                                    "Removed file restore target is not a regular file",
+                                ));
+                            }
+                            let actual = sha256_file(&dst)?;
+                            if actual.eq_ignore_ascii_case(orig_hash) {
+                                return Ok(());
+                            }
+                            return Err(invalid(&format!(
+                                "Unexpected file preserved at removed path: {rel}"
+                            )));
+                        }
+                        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                        Err(e) => return Err(e),
+                    }
+                    fs::rename(&src, &dst)
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => match dst.symlink_metadata() {
+                    Ok(meta) => {
+                        paths::check_entry(&dst)?;
+                        if !meta.is_file() {
+                            return Err(invalid(
+                                "Removed file restore target is not a regular file",
+                            ));
+                        }
+                        let actual = sha256_file(&dst)?;
+                        if !actual.eq_ignore_ascii_case(orig_hash) {
+                            return Err(invalid(
+                                "Backup removed file is missing and target does not match original SHA-256",
+                            ));
+                        }
+                        Ok(())
+                    }
+                    Err(dst_err) if dst_err.kind() == io::ErrorKind::NotFound => Err(invalid(
+                        "Both backup and target removed file are missing during recovery",
                     )),
                     Err(dst_err) => Err(dst_err),
                 },
@@ -2942,6 +3127,10 @@ pub(crate) fn apply_staged_files(
         }
     }
 
+    let removed_file_hashes = collect_legacy_dynamic_qt_removals(&app, &expected_sorted)?;
+    let mut removed_sorted: Vec<String> = removed_file_hashes.keys().cloned().collect();
+    removed_sorted.sort();
+
     let mut journal = UpdateJournal {
         version: new_version.to_owned(),
         previous_version: CURRENT.to_owned(),
@@ -2952,6 +3141,7 @@ pub(crate) fn apply_staged_files(
         replaced_new_file_hashes,
         boot_attempted: false,
         added_file_hashes,
+        removed_file_hashes,
     };
     let initial_journal_bytes = serialize_journal_checked(&journal)?;
 
@@ -2971,6 +3161,16 @@ pub(crate) fn apply_staged_files(
             if let Some(parent) = bak.parent() {
                 paths::ensure_directory(parent)?;
             }
+            paths::check_entry(&old)?;
+            fs::rename(&old, &bak)?;
+        }
+        for rel in &removed_sorted {
+            let old = app.join(rel);
+            let bak = backup.join(rel);
+            if let Some(parent) = bak.parent() {
+                paths::ensure_directory(parent)?;
+            }
+            check_ancestors_under(&app, rel)?;
             paths::check_entry(&old)?;
             fs::rename(&old, &bak)?;
         }
@@ -3288,10 +3488,23 @@ try {
                 $replacedHashes[$rk] = ([string]$rp.Value).ToLowerInvariant()
             }
         }
-        if ($addedProps.Count -eq 0 -and $replacedList.Count -eq 0) {
+        $removedHashes = @{}
+        $legacyAllow = @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6OpenGL.dll','Qt6OpenGLWidgets.dll','platforms/qwindows.dll','translations/qtbase_ko.qm','qt.conf')
+        if ($null -ne $j.removed_file_hashes) {
+            foreach ($rp in $j.removed_file_hashes.PSObject.Properties) {
+                $rk = [string]$rp.Name
+                Check-RelPath $rk
+                if ($legacyAllow -cnotcontains $rk) { throw "Disallowed removed file entry in journal: $rk" }
+                if ($removedHashes.ContainsKey($rk) -or !([string]$rp.Value -match '^[0-9a-fA-F]{64}$')) {
+                    throw "Invalid removed SHA-256 hash in journal: $rk"
+                }
+                $removedHashes[$rk] = ([string]$rp.Value).ToLowerInvariant()
+            }
+        }
+        if ($addedProps.Count -eq 0 -and $replacedList.Count -eq 0 -and $removedHashes.Count -eq 0) {
             throw 'Update journal contains no file entries.'
         }
-        if (($addedProps.Count + $replacedList.Count) -gt 8192) {
+        if (($addedProps.Count + $replacedList.Count + $removedHashes.Count) -gt 8192) {
             throw 'Update journal exceeds maximum file count.'
         }
         if ($replacedHashes.Count -ne $replacedList.Count) {
@@ -3325,6 +3538,9 @@ try {
             if (!([string]$p.Value -match '^[0-9a-fA-F]{64}$')) { throw "Invalid SHA-256 hash in journal: $($p.Name)" }
             if (!$seen.Add([string]$p.Name)) { throw "Conflicting file entry in journal: $($p.Name)" }
         }
+        foreach ($rk in @($removedHashes.Keys)) {
+            if (!$seen.Add($rk)) { throw "Conflicting file entry in journal: $rk" }
+        }
         $work = Join-Path $app $j.work_name
         if (![IO.Directory]::Exists($work)) { throw 'Update work directory is missing.' }
         Check-Entry $work
@@ -3353,6 +3569,7 @@ try {
                 added_file_hashes = $addedMap
             }
             if ($replacedNewHashes.Count -gt 0) { $updatedJournal.replaced_new_file_hashes = $replacedNewHashes }
+            if ($removedHashes.Count -gt 0) { $updatedJournal.removed_file_hashes = $removedHashes }
             $updatedJson = $updatedJournal | ConvertTo-Json -Depth 4 -Compress
             if ([Text.Encoding]::UTF8.GetByteCount($updatedJson) -gt 4194304) {
                 throw 'Update journal exceeds size limit.'
@@ -3412,6 +3629,35 @@ try {
                 }
                 if ((Sha256-File $dst) -ne $replacedHashes[$rel]) {
                     throw "Backup missing and target file does not match original SHA-256: $rel"
+                }
+            }
+        }
+        foreach ($rel in @($removedHashes.Keys | Sort-Object)) {
+            Check-Ancestors $backup $rel
+            Check-Ancestors $app $rel
+            $nat = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $bak = Join-Path $backup $nat
+            $dst = Join-Path $app $nat
+            $bakState = Probe-FileState $bak
+            if ($bakState -eq 'dir') { throw "Unexpected directory in backup: $rel" }
+            if ($bakState -eq 'file') {
+                if ((Sha256-File $bak) -ne $removedHashes[$rel]) {
+                    throw "Backup removed file SHA-256 does not match original hash: $rel"
+                }
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+                Check-Ancestors $app $rel
+                $dstState = Probe-FileState $dst
+                if ($dstState -eq 'dir') { throw "Unexpected directory at removed restore target: $rel" }
+                if ($dstState -eq 'file') {
+                    if ((Sha256-File $dst) -eq $removedHashes[$rel]) { continue }
+                    if (!$preserved) { $preserved = "Unexpected file preserved at removed path: $rel" }
+                    continue
+                }
+                [IO.File]::Move($bak, $dst)
+            } else {
+                $dstState = Probe-FileState $dst
+                if ($dstState -ne 'file' -or (Sha256-File $dst) -ne $removedHashes[$rel]) {
+                    throw "Backup removed file missing and original file could not be verified: $rel"
                 }
             }
         }
@@ -3480,6 +3726,7 @@ $replacedFiles = New-Object 'System.Collections.Generic.List[string]'
 $replacedFileHashes = @{}
 $replacedNewFileHashes = @{}
 $addedFileHashes = @{}
+$removedFileHashes = @{}
 $extractedHashes = @{}
 $lock = $null
 $lockAcquired = $false
@@ -3564,6 +3811,7 @@ function Serialize-Journal([string] $phase) {
         replaced_new_file_hashes = $replacedNewFileHashes
         added_file_hashes = $addedFileHashes
     }
+    if ($removedFileHashes.Count -gt 0) { $obj.removed_file_hashes = $removedFileHashes }
     $json = $obj | ConvertTo-Json -Depth 4 -Compress
     $limit = if ($phase -eq 'rollback_required') { 4194304 } else { 4194304 - 64 }
     if ([Text.Encoding]::UTF8.GetByteCount($json) -gt $limit) {
@@ -3744,10 +3992,23 @@ try {
                 $replacedHashes[$rk] = ([string]$rp.Value).ToLowerInvariant()
             }
         }
-        if ($addedProps.Count -eq 0 -and $replacedList.Count -eq 0) {
+        $removedHashes = @{}
+        $legacyAllow = @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6OpenGL.dll','Qt6OpenGLWidgets.dll','platforms/qwindows.dll','translations/qtbase_ko.qm','qt.conf')
+        if ($null -ne $j.removed_file_hashes) {
+            foreach ($rp in $j.removed_file_hashes.PSObject.Properties) {
+                $rk = [string]$rp.Name
+                Check-RelPath $rk
+                if ($legacyAllow -cnotcontains $rk) { throw "Disallowed removed file entry in journal: $rk" }
+                if ($removedHashes.ContainsKey($rk) -or !([string]$rp.Value -match '^[0-9a-fA-F]{64}$')) {
+                    throw "Invalid removed SHA-256 hash in journal: $rk"
+                }
+                $removedHashes[$rk] = ([string]$rp.Value).ToLowerInvariant()
+            }
+        }
+        if ($addedProps.Count -eq 0 -and $replacedList.Count -eq 0 -and $removedHashes.Count -eq 0) {
             throw 'Update journal contains no file entries.'
         }
-        if (($addedProps.Count + $replacedList.Count) -gt 8192) {
+        if (($addedProps.Count + $replacedList.Count + $removedHashes.Count) -gt 8192) {
             throw 'Update journal exceeds maximum file count.'
         }
         if ($replacedHashes.Count -ne $replacedList.Count) {
@@ -3781,6 +4042,9 @@ try {
             if (!([string]$p.Value -match '^[0-9a-fA-F]{64}$')) { throw "Invalid SHA-256 hash in journal: $($p.Name)" }
             if (!$seen.Add([string]$p.Name)) { throw "Conflicting file entry in journal: $($p.Name)" }
         }
+        foreach ($rk in @($removedHashes.Keys)) {
+            if (!$seen.Add($rk)) { throw "Conflicting file entry in journal: $rk" }
+        }
         $work = Join-Path $app $j.work_name
         if (![IO.Directory]::Exists($work)) { throw 'Update work directory is missing.' }
         Check-Entry $work
@@ -3809,6 +4073,7 @@ try {
                 added_file_hashes = $addedMap
             }
             if ($replacedNewHashes.Count -gt 0) { $updatedJournal.replaced_new_file_hashes = $replacedNewHashes }
+            if ($removedHashes.Count -gt 0) { $updatedJournal.removed_file_hashes = $removedHashes }
             $updatedJson = $updatedJournal | ConvertTo-Json -Depth 4 -Compress
             if ([Text.Encoding]::UTF8.GetByteCount($updatedJson) -gt 4194304) {
                 throw 'Update journal exceeds size limit.'
@@ -3868,6 +4133,35 @@ try {
                 }
                 if ((Sha256-File $dst) -ne $replacedHashes[$rel]) {
                     throw "Backup missing and target file does not match original SHA-256: $rel"
+                }
+            }
+        }
+        foreach ($rel in @($removedHashes.Keys | Sort-Object)) {
+            Check-Ancestors $backup $rel
+            Check-Ancestors $app $rel
+            $nat = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $bak = Join-Path $backup $nat
+            $dst = Join-Path $app $nat
+            $bakState = Probe-FileState $bak
+            if ($bakState -eq 'dir') { throw "Unexpected directory in backup: $rel" }
+            if ($bakState -eq 'file') {
+                if ((Sha256-File $bak) -ne $removedHashes[$rel]) {
+                    throw "Backup removed file SHA-256 does not match original hash: $rel"
+                }
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+                Check-Ancestors $app $rel
+                $dstState = Probe-FileState $dst
+                if ($dstState -eq 'dir') { throw "Unexpected directory at removed restore target: $rel" }
+                if ($dstState -eq 'file') {
+                    if ((Sha256-File $dst) -eq $removedHashes[$rel]) { continue }
+                    if (!$preserved) { $preserved = "Unexpected file preserved at removed path: $rel" }
+                    continue
+                }
+                [IO.File]::Move($bak, $dst)
+            } else {
+                $dstState = Probe-FileState $dst
+                if ($dstState -ne 'file' -or (Sha256-File $dst) -ne $removedHashes[$rel]) {
+                    throw "Backup removed file missing and original file could not be verified: $rel"
                 }
             }
         }
@@ -4035,6 +4329,33 @@ try {
             }
         }
 
+        $expectedLower = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($rel in $sortedFiles) { [void]$expectedLower.Add($rel) }
+        $incomingDynamicQt = $expectedLower.Contains('Qt6Core.dll') -or $expectedLower.Contains('platforms/qwindows.dll')
+        if (!$incomingDynamicQt) {
+            foreach ($cand in @('Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6OpenGL.dll','Qt6OpenGLWidgets.dll','platforms/qwindows.dll','translations/qtbase_ko.qm')) {
+                if ($expectedLower.Contains($cand)) { continue }
+                Check-Ancestors $app $cand
+                $old = [IO.Path]::Combine($app, $cand.Replace('/', [IO.Path]::DirectorySeparatorChar))
+                if ((Probe-FileState $old) -eq 'file') {
+                    $removedFileHashes[$cand] = Sha256-File $old
+                }
+            }
+            if (!$expectedLower.Contains('qt.conf')) {
+                $oldConf = [IO.Path]::Combine($app, 'qt.conf')
+                if ((Probe-FileState $oldConf) -eq 'file' -and ([IO.FileInfo]::new($oldConf)).Length -le 64) {
+                    $rawConf = [IO.File]::ReadAllText($oldConf, [Text.Encoding]::ASCII)
+                    if ($rawConf -ceq "[Paths]`nPrefix=." -or $rawConf -ceq "[Paths]`nPrefix=.`n" -or
+                        $rawConf -ceq "[Paths]`r`nPrefix=." -or $rawConf -ceq "[Paths]`r`nPrefix=.`r`n") {
+                        $removedFileHashes['qt.conf'] = Sha256-File $oldConf
+                    }
+                }
+            }
+        }
+        if (($sortedFiles.Length + $removedFileHashes.Count) -gt 8192) {
+            throw 'Update journal exceeds maximum file count.'
+        }
+
         [void](Serialize-Journal 'replacing')
         [IO.Directory]::CreateDirectory($backup) | Out-Null
         Write-TransactionMarker
@@ -4046,6 +4367,15 @@ try {
             $native = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
             $old = [IO.Path]::Combine($app, $native)
             $bak = [IO.Path]::Combine($backup, $native)
+            [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($bak)) | Out-Null
+            Check-Entry $old
+            [IO.File]::Move($old, $bak)
+        }
+        foreach ($rel in @($removedFileHashes.Keys | Sort-Object)) {
+            $native = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $old = [IO.Path]::Combine($app, $native)
+            $bak = [IO.Path]::Combine($backup, $native)
+            Check-Ancestors $app $rel
             [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($bak)) | Out-Null
             Check-Entry $old
             [IO.File]::Move($old, $bak)
@@ -4162,6 +4492,39 @@ try {
             } catch {
                 $rollbackComplete = $false
                 $reason += '; could not restore backup: ' + $_.Exception.Message
+            }
+        }
+        foreach ($rel in @($removedFileHashes.Keys | Sort-Object)) {
+            $native = $rel.Replace('/', [IO.Path]::DirectorySeparatorChar)
+            $dst = [IO.Path]::Combine($app, $native)
+            $bak = [IO.Path]::Combine($backup, $native)
+            try {
+                Check-Ancestors $backup $rel
+                Check-Ancestors $app $rel
+                $bakState = Probe-FileState $bak
+                if ($bakState -eq 'dir') { throw "Unexpected directory in backup: $rel" }
+                if ($bakState -eq 'file') {
+                    if ((Sha256-File $bak) -ne $removedFileHashes[$rel]) {
+                        throw "Backup removed file SHA-256 does not match original hash: $rel"
+                    }
+                    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
+                    Check-Ancestors $app $rel
+                    $dstState = Probe-FileState $dst
+                    if ($dstState -eq 'dir') { throw "Unexpected directory at removed restore target: $rel" }
+                    if ($dstState -eq 'file') {
+                        if ((Sha256-File $dst) -eq $removedFileHashes[$rel]) { continue }
+                        throw "Unexpected file preserved at removed path: $rel"
+                    }
+                    [IO.File]::Move($bak, $dst)
+                } else {
+                    $dstState = Probe-FileState $dst
+                    if ($dstState -ne 'file' -or (Sha256-File $dst) -ne $removedFileHashes[$rel]) {
+                        throw "Backup removed file missing and original file could not be verified: $rel"
+                    }
+                }
+            } catch {
+                $rollbackComplete = $false
+                $reason += '; could not restore removed file: ' + $_.Exception.Message
             }
         }
     }
@@ -4760,6 +5123,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         assert!(recover_from_journal(&app, &data_update, &evil_journal, "test").is_err());
         assert_eq!(fs::read(outside.join("keep.txt")).unwrap(), b"keep");
@@ -4893,6 +5257,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         atomic_write_json(&data_update.join("journal.json"), &j2).unwrap();
         // inspect_journal_on_startup holds pending_boot in blocked state until confirm_healthy_startup() succeeds (M1).
@@ -5005,6 +5370,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::from([("new.dll".into(), "not-hex".into())]),
+            removed_file_hashes: HashMap::new(),
         };
         assert!(validate_journal(&bad_hash_journal).is_err());
 
@@ -5018,6 +5384,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         assert!(recover_from_journal(&app, &data_update, &missing_work_journal, "test").is_err());
 
@@ -5050,6 +5417,7 @@ mod tests {
                 replaced_new_file_hashes: HashMap::new(),
                 boot_attempted: false,
                 added_file_hashes: HashMap::from([("sublink/victim.dat".into(), victim_hash)]),
+                removed_file_hashes: HashMap::new(),
             };
             assert!(recover_from_journal(&app, &data_update, &sym_journal, "sym").is_err());
             assert_eq!(
@@ -5091,6 +5459,7 @@ mod tests {
                 )]),
                 boot_attempted: false,
                 added_file_hashes: HashMap::new(),
+                removed_file_hashes: HashMap::new(),
             };
             atomic_write_json(&data_update.join("journal.json"), &j).unwrap();
             assert_eq!(
@@ -5538,6 +5907,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         atomic_write_json(&data_update.join("journal.json"), &j_mismatch).unwrap();
         assert!(recover_from_journal(&app, &data_update, &j_mismatch, "test").is_err());
@@ -5555,6 +5925,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         assert!(validate_journal(&j_missing_hash).is_err());
         atomic_write_json(&data_update.join("journal.json"), &j_missing_hash).unwrap();
@@ -5576,6 +5947,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         atomic_write_json(
             &work.join("transaction.json"),
@@ -5618,6 +5990,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         atomic_write_json(&data_update.join("journal.json"), &j_boot).unwrap();
         let (pair, channel) = keypair();
@@ -5718,6 +6091,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         write_journal_atomic(&data_update.join("journal.json"), &journal).unwrap();
 
@@ -5814,6 +6188,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         write_journal_atomic(&data_update.join("journal.json"), &prev_journal).unwrap();
         let prev_journal_bytes = fs::read(data_update.join("journal.json")).unwrap();
@@ -5896,6 +6271,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: too_many,
+            removed_file_hashes: HashMap::new(),
         };
         assert!(validate_journal(&j_too_many).is_err());
         assert!(serialize_journal_checked(&j_too_many).is_err());
@@ -5921,6 +6297,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         assert!(validate_journal(&j_oversized).is_ok());
         assert!(serialize_journal_checked(&j_oversized).is_err());
@@ -5946,6 +6323,7 @@ mod tests {
             replaced_new_file_hashes: HashMap::new(),
             boot_attempted: false,
             added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::new(),
         };
         let bytes_replacing = serialize_journal_checked(&j_near).unwrap();
         assert!((bytes_replacing.len() as u64) <= JOURNAL_LIMIT - JOURNAL_PHASE_SLACK);
@@ -6208,5 +6586,265 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn m3_static_update_moves_allowlisted_legacy_qt_files_to_backup_and_cleans_on_confirm() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let root = app.join("userdata");
+        let data_update = root.join("data/update");
+        let work = app.join(".update-static-m3");
+        fs::create_dir_all(&data_update).unwrap();
+        fs::create_dir_all(app.join("platforms")).unwrap();
+        fs::create_dir_all(app.join("translations")).unwrap();
+        fs::create_dir_all(work.join("extracted")).unwrap();
+
+        // Populate a legacy dynamic-Qt Portable install plus user files & userdata.
+        fs::write(app.join("rusty-plumber.exe"), b"old-dynamic-exe").unwrap();
+        for &rel in LEGACY_DYNAMIC_QT_FILES {
+            fs::write(app.join(rel), format!("legacy:{rel}")).unwrap();
+        }
+        fs::write(app.join("qt.conf"), b"[Paths]\r\nPrefix=.\r\n").unwrap();
+        fs::write(app.join("custom.dll"), b"user-extra-dll").unwrap();
+        fs::write(app.join("platforms/user-keep.txt"), b"keep-platforms-dir").unwrap();
+        fs::write(root.join("settings.toml"), b"complete = true\n").unwrap();
+
+        // Incoming static-Qt release has NO Qt DLLs and NO qt.conf.
+        fs::write(work.join("extracted/rusty-plumber.exe"), b"new-static-exe").unwrap();
+        fs::write(work.join("extracted/THIRD_PARTY.md"), b"updated notices").unwrap();
+        let expected = vec!["rusty-plumber.exe".to_owned(), "THIRD_PARTY.md".to_owned()];
+
+        apply_staged_files(
+            &app,
+            ".update-static-m3",
+            &data_update,
+            CURRENT,
+            &expected,
+            "",
+        )
+        .unwrap();
+
+        let journal: UpdateJournal =
+            serde_json::from_slice(&fs::read(data_update.join("journal.json")).unwrap()).unwrap();
+        assert_eq!(journal.phase, "pending_boot");
+        assert_eq!(
+            journal.removed_file_hashes.len(),
+            LEGACY_DYNAMIC_QT_FILES.len() + 1
+        );
+        for &rel in LEGACY_DYNAMIC_QT_FILES {
+            assert!(!app.join(rel).exists(), "{rel} should be moved out of app");
+            assert!(
+                work.join("backup").join(rel).exists(),
+                "{rel} should be backed up"
+            );
+            assert_eq!(
+                journal.removed_file_hashes[rel],
+                hex(&Sha256::digest(format!("legacy:{rel}").as_bytes()))
+            );
+        }
+        assert!(!app.join("qt.conf").exists());
+        assert!(work.join("backup/qt.conf").exists());
+        // User files and userdata are completely untouched.
+        assert_eq!(fs::read(app.join("custom.dll")).unwrap(), b"user-extra-dll");
+        assert_eq!(
+            fs::read(app.join("platforms/user-keep.txt")).unwrap(),
+            b"keep-platforms-dir"
+        );
+        assert_eq!(
+            fs::read(root.join("settings.toml")).unwrap(),
+            b"complete = true\n"
+        );
+
+        // Confirming healthy GUI boot deletes backup/work and removes empty translations/ only.
+        assert_eq!(
+            confirm_journal_boot(&root, Some(&app), CURRENT).unwrap(),
+            BootConfirmation::Confirmed {
+                cleanup_warning: None
+            }
+        );
+        assert!(!work.exists());
+        assert!(!app.join("translations").exists());
+        assert!(app.join("platforms").exists());
+        assert_eq!(
+            fs::read(app.join("platforms/user-keep.txt")).unwrap(),
+            b"keep-platforms-dir"
+        );
+    }
+
+    #[test]
+    fn m3_custom_qt_conf_and_dynamic_update_do_not_remove_qt_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let data_update = app.join("userdata/data/update");
+        let work = app.join(".update-custom-conf");
+        fs::create_dir_all(&data_update).unwrap();
+        fs::create_dir_all(work.join("extracted")).unwrap();
+
+        fs::write(app.join("rusty-plumber.exe"), b"old-exe").unwrap();
+        fs::write(app.join("Qt6Core.dll"), b"old-core").unwrap();
+        fs::write(app.join("qt.conf"), b"[Paths]\nPrefix=custom\n").unwrap();
+        fs::write(work.join("extracted/rusty-plumber.exe"), b"new-static-exe").unwrap();
+
+        apply_staged_files(
+            &app,
+            ".update-custom-conf",
+            &data_update,
+            CURRENT,
+            &["rusty-plumber.exe".to_owned()],
+            "",
+        )
+        .unwrap();
+        let journal: UpdateJournal =
+            serde_json::from_slice(&fs::read(data_update.join("journal.json")).unwrap()).unwrap();
+        assert!(journal.removed_file_hashes.contains_key("Qt6Core.dll"));
+        assert!(!journal.removed_file_hashes.contains_key("qt.conf"));
+        assert_eq!(
+            fs::read(app.join("qt.conf")).unwrap(),
+            b"[Paths]\nPrefix=custom\n"
+        );
+
+        // Dynamic -> dynamic update (incoming has Qt6Core.dll) must NOT populate removed_file_hashes.
+        let app2 = dir.path().join("app2");
+        let data_update2 = app2.join("userdata/data/update");
+        let work2 = app2.join(".update-dyn");
+        fs::create_dir_all(&data_update2).unwrap();
+        fs::create_dir_all(app2.join("translations")).unwrap();
+        fs::create_dir_all(work2.join("extracted")).unwrap();
+        fs::write(app2.join("rusty-plumber.exe"), b"old").unwrap();
+        fs::write(app2.join("Qt6Core.dll"), b"old-core").unwrap();
+        fs::write(app2.join("translations/qtbase_ko.qm"), b"old-ko").unwrap();
+        fs::write(work2.join("extracted/rusty-plumber.exe"), b"new").unwrap();
+        fs::write(work2.join("extracted/Qt6Core.dll"), b"new-core").unwrap();
+        apply_staged_files(
+            &app2,
+            ".update-dyn",
+            &data_update2,
+            CURRENT,
+            &["rusty-plumber.exe".to_owned(), "Qt6Core.dll".to_owned()],
+            "",
+        )
+        .unwrap();
+        let j2: UpdateJournal =
+            serde_json::from_slice(&fs::read(data_update2.join("journal.json")).unwrap()).unwrap();
+        assert!(j2.removed_file_hashes.is_empty());
+        assert!(app2.join("translations/qtbase_ko.qm").exists());
+    }
+
+    #[test]
+    fn m3_rollback_restores_removed_legacy_qt_files_idempotently() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let data_update = app.join("userdata/data/update");
+        let work = app.join(".update-rb-m3");
+        fs::create_dir_all(&data_update).unwrap();
+        fs::create_dir_all(app.join("platforms")).unwrap();
+        fs::create_dir_all(work.join("extracted")).unwrap();
+
+        fs::write(app.join("rusty-plumber.exe"), b"old-dyn-exe").unwrap();
+        fs::write(app.join("Qt6Core.dll"), b"orig-core-dll").unwrap();
+        fs::write(app.join("platforms/qwindows.dll"), b"orig-qwin-dll").unwrap();
+        fs::write(app.join("qt.conf"), b"[Paths]\nPrefix=.\n").unwrap();
+        fs::write(work.join("extracted/rusty-plumber.exe"), b"new-static-exe").unwrap();
+
+        apply_staged_files(
+            &app,
+            ".update-rb-m3",
+            &data_update,
+            &next_version(1),
+            &["rusty-plumber.exe".to_owned()],
+            "",
+        )
+        .unwrap();
+        let journal: UpdateJournal =
+            serde_json::from_slice(&fs::read(data_update.join("journal.json")).unwrap()).unwrap();
+        assert_eq!(journal.removed_file_hashes.len(), 3);
+
+        // Simulate partial prior rollback: Qt6Core.dll already restored, rest still in backup.
+        fs::rename(work.join("backup/Qt6Core.dll"), app.join("Qt6Core.dll")).unwrap();
+        recover_from_journal(&app, &data_update, &journal, "simulated failure").unwrap();
+        assert_eq!(
+            fs::read(app.join("rusty-plumber.exe")).unwrap(),
+            b"old-dyn-exe"
+        );
+        assert_eq!(fs::read(app.join("Qt6Core.dll")).unwrap(), b"orig-core-dll");
+        assert_eq!(
+            fs::read(app.join("platforms/qwindows.dll")).unwrap(),
+            b"orig-qwin-dll"
+        );
+        assert_eq!(
+            fs::read(app.join("qt.conf")).unwrap(),
+            b"[Paths]\nPrefix=.\n"
+        );
+        assert!(!data_update.join("journal.json").exists());
+    }
+
+    #[test]
+    fn m3_rollback_preserves_unexpected_file_at_removed_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("app");
+        let data_update = app.join("userdata/data/update");
+        let work = app.join(".update-rb-conflict");
+        fs::create_dir_all(&data_update).unwrap();
+        fs::create_dir_all(work.join("extracted")).unwrap();
+
+        fs::write(app.join("rusty-plumber.exe"), b"old-exe").unwrap();
+        fs::write(app.join("Qt6Core.dll"), b"orig-core").unwrap();
+        fs::write(work.join("extracted/rusty-plumber.exe"), b"new-static").unwrap();
+        apply_staged_files(
+            &app,
+            ".update-rb-conflict",
+            &data_update,
+            &next_version(1),
+            &["rusty-plumber.exe".to_owned()],
+            "",
+        )
+        .unwrap();
+        let journal: UpdateJournal =
+            serde_json::from_slice(&fs::read(data_update.join("journal.json")).unwrap()).unwrap();
+
+        // User drops an unrelated file at Qt6Core.dll before rollback.
+        fs::write(app.join("Qt6Core.dll"), b"user-placed-file").unwrap();
+        let err = recover_from_journal(&app, &data_update, &journal, "conflict").unwrap_err();
+        assert!(err.to_string().contains("Qt6Core.dll"));
+        assert_eq!(
+            fs::read(app.join("Qt6Core.dll")).unwrap(),
+            b"user-placed-file"
+        );
+        assert_eq!(fs::read(app.join("rusty-plumber.exe")).unwrap(), b"old-exe");
+        assert!(data_update.join("journal.json").exists());
+    }
+
+    #[test]
+    fn m3_validate_journal_and_powershell_parity_for_removed_file_hashes() {
+        let valid_hash = "b".repeat(64);
+        let disallowed = UpdateJournal {
+            version: next_version(1),
+            previous_version: CURRENT.into(),
+            work_name: ".update-bad-rm".into(),
+            phase: "replacing".into(),
+            replaced_files: vec!["rusty-plumber.exe".into()],
+            replaced_file_hashes: HashMap::from([("rusty-plumber.exe".into(), valid_hash.clone())]),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
+            added_file_hashes: HashMap::new(),
+            removed_file_hashes: HashMap::from([("custom.dll".into(), valid_hash.clone())]),
+        };
+        assert!(validate_journal(&disallowed).is_err());
+
+        let conflicting = UpdateJournal {
+            removed_file_hashes: HashMap::from([("Qt6Core.dll".into(), valid_hash.clone())]),
+            added_file_hashes: HashMap::from([("qt6core.dll".into(), valid_hash)]),
+            ..disallowed
+        };
+        assert!(validate_journal(&conflicting).is_err());
+
+        // PowerShell parity checks (AST is also checked in l1_python_release_manifest_*).
+        assert!(WINDOWS_HELPER.contains(WINDOWS_RECOVERY_SCRIPT));
+        assert!(WINDOWS_HELPER.contains("removed_file_hashes"));
+        assert!(WINDOWS_HELPER.contains("$removedFileHashes"));
+        assert!(WINDOWS_HELPER.contains("translations/qtbase_ko.qm"));
+        assert!(WINDOWS_RECOVERY_SCRIPT.contains("removed_file_hashes"));
+        assert!(WINDOWS_RECOVERY_SCRIPT.contains("Disallowed removed file entry"));
     }
 }
