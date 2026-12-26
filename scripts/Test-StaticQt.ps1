@@ -51,7 +51,7 @@ $qtVersionLine = '(?m)^[ \t]*set[ \t]*\([ \t]*QT_REPO_MODULE_VERSION[ \t]+"6\.12
 
 function Get-QtDisabledFeatures([string] $Profile) {
     if ($Profile -eq 'minimal') {
-        return @('sql', 'printsupport', 'dbus', 'timezone_locale')
+        return @('sql', 'printsupport', 'dbus', 'timezone')
     }
     if ($Profile -eq 'standard') {
         return @('sql', 'printsupport', 'dbus')
@@ -242,16 +242,16 @@ if ($CheckParser) {
         CMAKE_HOME_DIRECTORY = 'C:\Qt\source'
         BUILD_SHARED_LIBS = 'OFF'
         CMAKE_MSVC_RUNTIME_LIBRARY = 'MultiThreadedDLL'
-        FEATURE_timezone_locale = 'OFF'
+        FEATURE_timezone = 'OFF'
     }
     $cache = @('CMAKE_INSTALL_PREFIX:PATH=C:/Qt/kit', 'CMAKE_HOME_DIRECTORY:INTERNAL=C:/Qt/source',
         'BUILD_SHARED_LIBS:BOOL=OFF', 'CMAKE_MSVC_RUNTIME_LIBRARY:UNINITIALIZED=MultiThreadedDLL',
-        'FEATURE_timezone_locale:BOOL=OFF') -join [Environment]::NewLine
+        'FEATURE_timezone:BOOL=OFF') -join [Environment]::NewLine
     Assert-QtCache $cache $expected
     foreach ($bad in $cache.Replace('/kit','/other'), $cache.Replace('/source','/build'),
         $cache.Replace('BUILD_SHARED_LIBS:BOOL=OFF','BUILD_SHARED_LIBS:BOOL=ON'),
-        $cache.Replace('FEATURE_timezone_locale:BOOL=OFF','FEATURE_timezone_locale:BOOL=ON'),
-        $cache.Replace("FEATURE_timezone_locale:BOOL=OFF",''),
+        $cache.Replace('FEATURE_timezone:BOOL=OFF','FEATURE_timezone:BOOL=ON'),
+        $cache.Replace("FEATURE_timezone:BOOL=OFF",''),
         $cache.Replace('MultiThreadedDLL','MultiThreaded'),
         ($cache + [Environment]::NewLine + $cache), '') {
         try { Assert-QtCache $bad $expected } catch { continue }
