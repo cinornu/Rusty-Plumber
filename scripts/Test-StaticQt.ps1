@@ -4,7 +4,8 @@ param(
     [string] $Qmake = $env:QMAKE,
     [switch] $CheckParser,
     [switch] $BuildQt,
-    [switch] $AcceptQtLicense
+    [switch] $AcceptQtLicense,
+    [switch] $MeasureSize
 )
 
 $ErrorActionPreference = 'Stop'
@@ -234,6 +235,7 @@ $oldPath = $env:PATH
 $oldPlatform = $env:QT_QPA_PLATFORM
 $oldPlugins = $env:QT_PLUGIN_PATH
 $oldQpa = $env:QT_QPA_PLATFORM_PLUGIN_PATH
+$oldOpt = $env:CARGO_PROFILE_RELEASE_OPT_LEVEL
 Push-Location "$PSScriptRoot/.."
 try {
     if ($env:VSCMD_ARG_TGT_ARCH -ne 'x64') {
@@ -277,6 +279,7 @@ try {
     }
     $env:QMAKE = (Get-Command $Qmake -CommandType Application).Source
     $env:PATH = "$(Split-Path $env:QMAKE);$toolPath"
+    $qtPath = $env:PATH
     $target = 'x86_64-pc-windows-msvc'
     $out = (New-Item -Force -ItemType Directory -Path target/static-qt).FullName
     $probe = Join-Path $out ([guid]::NewGuid().ToString())
@@ -301,40 +304,75 @@ QTPLUGIN = qwindows qoffscreen
 
     Write-Host "Qt link inputs: $libs"
     $flags = foreach ($lib in $libs) { '-C'; "link-arg=$lib" }
-    & cargo rustc --locked --release --target $target --target-dir $out --bin rusty-plumber -- @flags
-    if ($LASTEXITCODE) { throw 'CXX-Qt static link failed.' }
+    $variants = if ($MeasureSize) { '3', 's', 'z' } else { 'default' }
+    $buildPluginPath = $env:QT_PLUGIN_PATH
+    $buildQpaPath = $env:QT_QPA_PLATFORM_PLUGIN_PATH
+    $buildPlatform = $env:QT_QPA_PLATFORM
+    foreach ($variant in $variants) {
+        $buildOut = $out
+        $appProbe = $probe
+        $buildFlags = $flags
+        if ($MeasureSize) {
+            $env:PATH = $qtPath
+            $env:QT_PLUGIN_PATH = $buildPluginPath
+            $env:QT_QPA_PLATFORM_PLUGIN_PATH = $buildQpaPath
+            $env:QT_QPA_PLATFORM = $buildPlatform
+            $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = $variant
+            $appProbe = Join-Path $probe "opt-$variant"
+            New-Item -ItemType Directory -Path $appProbe | Out-Null
+            $buildOut = Join-Path $appProbe 'cargo'
+            $map = Join-Path $appProbe 'rusty-plumber.map'
+            $buildFlags += '-C', "link-arg=/MAP:$map"
+            Write-Host "Measuring release opt-level $variant"
+        }
+        & cargo rustc --locked --release --target $target --target-dir $buildOut --bin rusty-plumber -- @buildFlags
+        if ($LASTEXITCODE) { throw 'CXX-Qt static link failed.' }
 
-    $exe = Join-Path $probe 'rusty-plumber.exe'
-    Copy-Item -LiteralPath "$out/$target/release/rusty-plumber.exe" -Destination $exe
-    $dump = & dumpbin.exe /nologo /dependents $exe
-    if ($LASTEXITCODE) { throw 'dumpbin failed.' }
-    $imports = Test-Imports $dump
-    Write-Host "DLL imports: $imports"
-    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-    $env:QT_PLUGIN_PATH = $null
-    $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
-    $env:QT_QPA_PLATFORM = 'offscreen'
-    foreach ($option in '--verify-install','--self-test') {
-        $psi = [Diagnostics.ProcessStartInfo]::new($exe, $option)
-        $psi.WorkingDirectory = $probe
-        $psi.UseShellExecute = $false
-        $psi.CreateNoWindow = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $run = [Diagnostics.Process]::Start($psi)
-        $outTask = $run.StandardOutput.ReadToEndAsync()
-        $errTask = $run.StandardError.ReadToEndAsync()
-        $run.WaitForExit()
-        $stdout = $outTask.Result.Trim()
-        $stderr = $errTask.Result.Trim()
-        if ($run.ExitCode -ne 0) {
-            if ($stdout) { Write-Host "[$option stdout]`n$stdout" }
-            if ($stderr) { Write-Host "[$option stderr]`n$stderr" }
-            throw "$option failed ($($run.ExitCode))"
+        $exe = Join-Path $appProbe 'rusty-plumber.exe'
+        Copy-Item -LiteralPath "$buildOut/$target/release/rusty-plumber.exe" -Destination $exe
+        $dump = & dumpbin.exe /nologo /dependents $exe
+        if ($LASTEXITCODE) { throw 'dumpbin failed.' }
+        $imports = Test-Imports $dump
+        Write-Host "DLL imports: $imports"
+        $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+        $env:QT_PLUGIN_PATH = $null
+        $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
+        $env:QT_QPA_PLATFORM = 'offscreen'
+        foreach ($option in '--verify-install','--self-test') {
+            $psi = [Diagnostics.ProcessStartInfo]::new($exe, $option)
+            $psi.WorkingDirectory = $appProbe
+            $psi.UseShellExecute = $false
+            $psi.CreateNoWindow = $true
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $run = [Diagnostics.Process]::Start($psi)
+            $outTask = $run.StandardOutput.ReadToEndAsync()
+            $errTask = $run.StandardError.ReadToEndAsync()
+            $run.WaitForExit()
+            $stdout = $outTask.Result.Trim()
+            $stderr = $errTask.Result.Trim()
+            if ($run.ExitCode -ne 0) {
+                if ($stdout) { Write-Host "[$option stdout]`n$stdout" }
+                if ($stderr) { Write-Host "[$option stderr]`n$stderr" }
+                throw "$option failed ($($run.ExitCode))"
+            }
+            if ($MeasureSize -and $option -eq '--self-test') {
+                $bench = @(($stdout -split '\r?\n') + ($stderr -split '\r?\n') |
+                    Where-Object { $_ -match '^BENCH\b' })
+                $bench | Write-Host
+            }
+        }
+        if (Test-Path -LiteralPath "$appProbe/userdata") { throw 'Unexpected userdata in probe.' }
+        Write-Host "PASS static Qt probe: $exe ($((Get-Item $exe).Length) bytes)"
+        if ($MeasureSize) {
+            $report = & (Join-Path $PSScriptRoot 'Measure-StaticQt.ps1') -Exe $exe -Map $map -AllowMapFallback
+            $mapStatus = if ($report.PSObject.Properties['ModuleEstimatedBytes']) { 'ok' } else { 'unavailable' }
+            $report | Add-Member -NotePropertyMembers @{ OptLevel = $variant; Bench = $bench; MapStatus = $mapStatus }
+            $reportPath = Join-Path $appProbe 'footprint.json'
+            $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $reportPath
+            Write-Host "Footprint opt-$variant ($($report.FileBytes) file bytes): $reportPath"
         }
     }
-    if (Test-Path -LiteralPath "$probe/userdata") { throw 'Unexpected userdata in probe.' }
-    Write-Host "PASS static Qt probe: $exe ($((Get-Item $exe).Length) bytes)"
 } finally {
     Pop-Location
     $env:QMAKE = $oldQmake
@@ -342,4 +380,5 @@ QTPLUGIN = qwindows qoffscreen
     $env:QT_QPA_PLATFORM = $oldPlatform
     $env:QT_PLUGIN_PATH = $oldPlugins
     $env:QT_QPA_PLATFORM_PLUGIN_PATH = $oldQpa
+    if ($MeasureSize) { $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = $oldOpt }
 }

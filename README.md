@@ -94,6 +94,27 @@ pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -Qmake C:\Qt\rp-static-msvc2022_
 - Qt DLL 직접 의존이 없고 `--verify-install` 및 offscreen `--self-test`가 성공해야 통과한다. MSVC 런타임·시스템 DLL은 별도다. 깨끗한 Windows에서의 실제 창·입력·GPU, 실행 전후 AppData 변화, 업데이트 및 [대응 소스·고지](THIRD_PARTY.md#qt)는 별도 검증한다. 시험 EXE를 기존 앱에 덮어쓰거나 배포하지 않는다.
 - PowerShell 7에서 `pwsh -NoProfile -File scripts/Test-StaticQt.ps1 -CheckParser`로 링크 목록, DLL 판정, 소스 버전과 빌드 폴더 보호 조건을 합성 시험한다. Windows 빌드를 대신하지 않는다.
 
+#### 정적 EXE 용량 분석 (선택)
+
+기존 EXE는 실행하지 않고 PowerShell 7에서 검사한다. `-Exe`에는 실제 파일 경로를 지정한다. 같은 링크에서 생성된 MSVC MAP이 있을 때만 `-Map`을 추가한다.
+
+```powershell
+pwsh -NoProfile -File scripts/Measure-StaticQt.ps1 -CheckParser
+./scripts/Measure-StaticQt.ps1 -Exe .\rusty-plumber.exe | ConvertTo-Json -Depth 5
+./scripts/Measure-StaticQt.ps1 -Exe .\rusty-plumber.exe -Map .\rusty-plumber.map | ConvertTo-Json -Depth 5
+```
+
+Windows에서 동일한 정적 Qt 키트로 Cargo 릴리스 최적화 수준만 바꿔 비교하려면 다음 명령을 사용한다. 기존 전용 키트를 재사용하거나 준비하는 명령이며, 별도 키트는 `-BuildQt` 대신 `-Qmake`로 지정한다.
+
+```powershell
+pwsh -NoProfile -File scripts/Test-StaticQt.ps1 -BuildQt -MeasureSize
+```
+
+- 측정할 때만 `3`, `s`, `z` 세 빌드를 수행한다. 대상마다 Cargo 중간 파일이 생기므로 여유 공간을 확보한다. `target/static-qt/<실행 ID>/opt-3`, `opt-s`, `opt-z` 아래 EXE, MAP, `footprint.json`을 비교한다. MAP에는 로컬 경로와 심볼이 포함될 수 있어 공개 배포하지 않는다.
+- `FileBytes`는 실제 파일 크기, `RawBytes`는 각 섹션의 파일상 크기이며 메모리 사용량이 아니다. `ModuleEstimatedBytes`는 심볼 간격 기반 추정치의 합으로, 정렬·공유 코드·이름 없는 데이터에 영향을 받는다. 모듈 추정치나 내장 리소스를 섹션 크기에 다시 더하지 않는다. MAP과 EXE가 같은 빌드인지 사용자가 확인해야 한다.
+- `MapStatus`가 `ok`인 경우만 모듈 추정치를 비교한다. `unavailable`은 MAP 누락·분석 실패로, PE 크기만 기록하고 다음 빌드를 진행한다. EXE 분석 또는 자체 검사 실패는 중단한다.
+- DLL 의존성 검사·설치 확인·Qt 자체 검사와 `BENCH` 결과를 대조한다. 동일 소스와 도구로 한 번에 한 조건만 바꾼다. Qt 자체의 크기 최적화는 별도 빌드·설치 경로에서 같은 Qt 구성에 `-DFEATURE_optimize_size=ON`을 CMake 인수로 추가해 키트를 만든 뒤, 동일 Cargo 수준끼리 비교한다. 기존 키트는 덮어쓰지 않는다. 실행 전후 캐시 증가량과 실제 GPU 동작은 따로 확인한다.
+
 ### GitHub Actions에서 빌드 및 정식 릴리스 게시
 
 - **수동 검증 빌드 ([.github/workflows/windows.yml](.github/workflows/windows.yml))**: **Actions → Windows x64 → Run workflow**에서 `test` 또는 `release`와 단일 EXE 여부를 선택해 실행한다. Windows 2022와 [Qt 설치 액션](https://github.com/jurplel/install-qt-action)(Qt 6.12.1)을 사용하며 `test` 모드에서는 `RP_REQUIRE_MANIFEST_INTEROP=1`로 매니페스트 상호운용 검사를 강제한다. 실행 요약(Step Summary)에 ZIP/EXE 용량·SHA-256·상위 10개 DLL 크기가 기록되며 **Artifacts**에서 결과물을 내려받을 수 있다.
