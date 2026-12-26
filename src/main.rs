@@ -551,9 +551,11 @@ fn run() -> io::Result<i32> {
                 "Portable root must be valid Unicode",
             )
         })?;
-        let _ = RESOLVED_ROOT.set(root);
+        let _ = RESOLVED_ROOT.set(root.clone());
         let _ = CUSTOM_DATA_DIR.set(explicit);
-        Ok(ffi::run_ui(false, options.safe))
+        Ok(update::run_gui_startup(std::path::Path::new(&root), || {
+            ffi::run_ui(false, options.safe)
+        }))
     })();
     match result {
         Err(error) if !headless_error => {

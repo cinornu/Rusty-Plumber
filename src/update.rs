@@ -26,6 +26,7 @@ const EXPANDED_LIMIT: u64 = 1024 * 1024 * 1024;
 const STAGED_LIMIT: u64 = 8 * MANIFEST_LIMIT + 1024;
 const JOURNAL_LIMIT: u64 = 4 * 1024 * 1024;
 const JOURNAL_PHASE_SLACK: u64 = 64;
+const FAILED_VERSION_LIMIT: u64 = 4 * 1024;
 const MAX_PACKAGE_FILES: usize = 8_192;
 const NOTES_LIMIT: usize = 16 * 1024;
 const CHECK_INTERVAL: i64 = 86_400;
@@ -66,12 +67,16 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn now_unix() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
+fn unix_timestamp(at: SystemTime) -> io::Result<i64> {
+    at.duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|t| i64::try_from(t.as_secs()).ok())
-        .unwrap_or(0)
+        .filter(|&now| now > 0)
+        .ok_or_else(|| invalid("System clock cannot be trusted for updates"))
+}
+
+fn now_unix() -> io::Result<i64> {
+    unix_timestamp(SystemTime::now())
 }
 
 fn decode_hex<const N: usize>(bytes: &[u8]) -> Option<[u8; N]> {
@@ -340,6 +345,10 @@ struct UpdateJournal {
     phase: String, // "replacing" | "verifying" | "rollback_required" | "pending_boot"
     replaced_files: Vec<String>,
     replaced_file_hashes: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    replaced_new_file_hashes: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    boot_attempted: bool,
     added_file_hashes: HashMap<String, String>,
 }
 
@@ -424,7 +433,15 @@ fn validate_release(
             "Release manifest expires_at must be after published_at",
         ));
     }
-    if now > 0 && now >= expires {
+    if now <= 0 {
+        return Err(invalid("System clock cannot be trusted for updates"));
+    }
+    if published > now.saturating_add(FUTURE_CLOCK_SKEW_SECS) {
+        return Err(invalid(
+            "Release manifest published_at is too far in the future",
+        ));
+    }
+    if now >= expires {
         return Err(invalid("Release manifest has expired"));
     }
     let candidate =
@@ -758,9 +775,28 @@ fn write_last_error(dir: &Path, message: &str) {
     }
 }
 
-fn read_failed_version(dir: &Path) -> Option<FailedVersion> {
-    let bytes = read_limited(&dir.join("failed-version.json"), 4096).ok()?;
-    serde_json::from_slice(&bytes).ok()
+fn read_failed_version(dir: &Path) -> io::Result<Option<FailedVersion>> {
+    let bytes = match read_limited(&dir.join("failed-version.json"), FAILED_VERSION_LIMIT) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let record: FailedVersion = serde_json::from_slice(&bytes)?;
+    if parse_semver(&record.version).is_none() {
+        return Err(invalid("Invalid version in failed update record"));
+    }
+    Ok(Some(record))
+}
+
+fn check_failed_version(root: &Path, version: &str) -> io::Result<Option<FailedVersion>> {
+    update_dir(root)
+        .and_then(|dir| read_failed_version(&dir))
+        .map(|record| record.filter(|r| r.version == version))
+        .map_err(|e| {
+            invalid(&format!(
+                "Cannot read failed update record; automatic installation is disabled: {e}"
+            ))
+        })
 }
 
 fn write_failed_version(dir: &Path, version: &str, reason: &str) -> io::Result<()> {
@@ -769,11 +805,15 @@ fn write_failed_version(dir: &Path, version: &str, reason: &str) -> io::Result<(
         version: version.to_owned(),
         reason: reason.chars().take(512).collect(),
     };
-    atomic_write_json(&dir.join("failed-version.json"), &rec)
+    let bytes = serde_json::to_vec(&rec)?;
+    if bytes.len() as u64 > FAILED_VERSION_LIMIT {
+        return Err(invalid("Failed update record exceeds size limit"));
+    }
+    atomic_write_bytes(&dir.join("failed-version.json"), &bytes)
 }
 
 fn clear_failed_version_if_matches(dir: &Path, version: &str) {
-    if read_failed_version(dir).is_some_and(|f| f.version == version) {
+    if matches!(read_failed_version(dir), Ok(Some(f)) if f.version == version) {
         let p = dir.join("failed-version.json");
         if paths::check_entry(&p).is_ok() {
             let _ = fs::remove_file(p);
@@ -790,8 +830,12 @@ impl Drop for AppUpdateLock {
 }
 
 fn acquire_app_update_lock(app_dir: &Path) -> io::Result<AppUpdateLock> {
+    acquire_app_lock(app_dir, ".update-lock")
+}
+
+fn acquire_app_lock(app_dir: &Path, name: &str) -> io::Result<AppUpdateLock> {
     paths::check_directory(app_dir)?;
-    let lock_path = app_dir.join(".update-lock");
+    let lock_path = app_dir.join(name);
     paths::check_entry(&lock_path)?;
     let file = fs::OpenOptions::new()
         .read(true)
@@ -893,7 +937,10 @@ fn stage_release_committed(
     }
     let staged = parent.join("staged");
     if staged.symlink_metadata().is_ok() {
-        if read_staged(root, channel, now_unix(), true).is_err() {
+        if now_unix()
+            .and_then(|now| read_staged(root, channel, now, true))
+            .is_err()
+        {
             paths::check_directory(&staged)?;
             fs::remove_dir_all(&staged)?;
         } else {
@@ -1445,6 +1492,17 @@ fn validate_journal(journal: &UpdateJournal) -> io::Result<()> {
             ));
         }
     }
+    if !journal.replaced_new_file_hashes.is_empty()
+        && (journal.replaced_new_file_hashes.len() != journal.replaced_files.len()
+            || journal.replaced_new_file_hashes.iter().any(|(rel, hash)| {
+                !journal.replaced_file_hashes.contains_key(rel)
+                    || decode_hex::<32>(hash.as_bytes()).is_none()
+            }))
+    {
+        return Err(invalid(
+            "Missing or invalid new SHA-256 hashes for replaced files",
+        ));
+    }
     for (rel, hash) in &journal.added_file_hashes {
         validate_relative_file_path(rel)?;
         if decode_hex::<32>(hash.as_bytes()).is_none() {
@@ -1581,11 +1639,12 @@ fn inspect_journal_on_startup(
     }
     // Re-evaluate pending_boot vs recovery strictly INSIDE the lock so a concurrent helper
     // completing `verifying` -> `pending_boot` is never rolled back (High 1).
-    if journal.phase == "pending_boot"
-        && journal.version == current_version
-        && read_failed_version(&dir).is_none_or(|f| f.version != current_version)
-    {
-        return JournalStartup::PendingBoot;
+    if journal.phase == "pending_boot" && journal.version == current_version {
+        match check_failed_version(root, current_version) {
+            Ok(None) => return JournalStartup::PendingBoot,
+            Ok(Some(_)) => {}
+            Err(e) => return JournalStartup::Blocked(e.to_string()),
+        }
     }
     let recovered_msg = format!(
         "Recovered previous version after interrupted or failed update to v{}. Auto-reinstall of v{} is blocked.",
@@ -1608,16 +1667,22 @@ fn inspect_journal_on_startup(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum BootConfirmation {
+    NotPending,
+    Confirmed { cleanup_warning: Option<String> },
+}
+
 fn confirm_journal_boot(
     root: &Path,
     app_dir_override: Option<&Path>,
     current_version: &str,
-) -> io::Result<bool> {
+) -> io::Result<BootConfirmation> {
     let dir = update_dir(root)?;
     let journal_path = dir.join("journal.json");
     match journal_path.symlink_metadata() {
         Ok(_) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BootConfirmation::NotPending),
         Err(e) => return Err(e),
     }
     let app_dir = match app_dir_override {
@@ -1629,7 +1694,7 @@ fn confirm_journal_boot(
     let journal_path = dir.join("journal.json");
     match journal_path.symlink_metadata() {
         Ok(_) => paths::check_entry(&journal_path)?,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(BootConfirmation::NotPending),
         Err(e) => return Err(e),
     }
     let bytes = read_limited(&journal_path, JOURNAL_LIMIT)?;
@@ -1637,29 +1702,38 @@ fn confirm_journal_boot(
     validate_journal(&journal)?;
     if journal.phase != "pending_boot"
         || journal.version != current_version
-        || read_failed_version(&dir).is_some_and(|f| f.version == current_version)
+        || check_failed_version(root, current_version)?.is_some()
     {
-        return Ok(false);
+        return Ok(BootConfirmation::NotPending);
     }
-    let (_, work, backup) = resolve_journal_work_paths(&app_dir, &journal)?;
+    let (_, work, _) = resolve_journal_work_paths(&app_dir, &journal)?;
     // Remove journal BEFORE removing backup/work so a journal deletion failure never orphans a live journal (M2).
     paths::check_directory(&dir)?;
     paths::check_entry(&journal_path)?;
     fs::remove_file(&journal_path)?;
-    let recover_ps = dir.join("recover-update.ps1");
-    if recover_ps.symlink_metadata().is_ok() {
-        paths::check_entry(&recover_ps)?;
-        let _ = fs::remove_file(&recover_ps);
+    // The removed journal commits this boot. Cleanup cannot turn confirmation into rollback.
+    let mut cleanup_issue = None;
+    for path in [dir.join("recover-update.ps1"), dir.join("last-error.txt")] {
+        match paths::check_entry(&path).and_then(|()| fs::remove_file(&path)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => {
+                cleanup_issue.get_or_insert_with(|| format!("{}: {e}", path.display()));
+            }
+        }
     }
-    let last_err = dir.join("last-error.txt");
-    if last_err.symlink_metadata().is_ok() {
-        paths::check_entry(&last_err)?;
-        let _ = fs::remove_file(&last_err);
+    if let Err(e) = fs::remove_dir_all(&work)
+        && e.kind() != io::ErrorKind::NotFound
+    {
+        cleanup_issue.get_or_insert_with(|| format!("{}: {e}", work.display()));
     }
-    fs::remove_dir_all(&backup)?;
-    fs::remove_dir_all(&work)?;
     clear_failed_version_if_matches(&dir, current_version);
-    Ok(true)
+    let cleanup_warning = cleanup_issue.map(|issue| {
+        let warning = format!("Update installed successfully; leftover update files could not be cleaned up ({issue}).");
+        write_last_error(&dir, &warning);
+        warning
+    });
+    Ok(BootConfirmation::Confirmed { cleanup_warning })
 }
 
 #[cfg(any(not(windows), test))]
@@ -1713,10 +1787,10 @@ fn recover_from_journal_locked(
                 Ok(_) => {
                     paths::check_entry(&dst)?;
                     let actual = sha256_file(&dst)?;
-                    if actual.eq_ignore_ascii_case(expected_hash) {
-                        fs::remove_file(&dst)?;
+                    if !actual.eq_ignore_ascii_case(expected_hash) {
+                        return Err(invalid(&format!("Changed added file preserved: {rel}")));
                     }
-                    Ok(())
+                    fs::remove_file(&dst)
                 }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(e),
@@ -1752,8 +1826,24 @@ fn recover_from_journal_locked(
                     }
                     check_ancestors_under(&app, rel)?;
                     match dst.symlink_metadata() {
-                        Ok(_) => {
+                        Ok(meta) => {
                             paths::check_entry(&dst)?;
+                            if !meta.is_file() {
+                                return Err(invalid("Replaced file target is not a regular file"));
+                            }
+                            let actual = sha256_file(&dst)?;
+                            if actual.eq_ignore_ascii_case(orig_hash) {
+                                return Ok(());
+                            }
+                            if !journal
+                                .replaced_new_file_hashes
+                                .get(rel)
+                                .is_some_and(|hash| actual.eq_ignore_ascii_case(hash))
+                            {
+                                return Err(invalid(&format!(
+                                    "Changed or unverifiable replaced file preserved: {rel}"
+                                )));
+                            }
                             fs::remove_file(&dst)?;
                         }
                         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -1815,6 +1905,155 @@ fn recover_from_journal_locked(
     Ok(())
 }
 
+#[cfg(windows)]
+fn launch_recovery_helper(app_dir: &Path, dir: &Path, boot_work: Option<&str>) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // Windows cannot safely replace a running executable or its loaded DLLs. Stream the
+    // built-in script directly rather than executing the on-disk manual recovery copy.
+    let mut command = Command::new(system32()?.join("WindowsPowerShell/v1.0/powershell.exe"));
+    command
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))",
+        ])
+        .creation_flags(0x00000008 | 0x00000200)
+        .current_dir(app_dir)
+        .env("RP_UPDATE_DATA", dir)
+        .env("RP_UPDATE_WAIT_PID", std::process::id().to_string())
+        .env_remove("RP_UPDATE_BOOT_WORK")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(work) = boot_work {
+        command.env("RP_UPDATE_BOOT_WORK", work);
+    }
+    let mut child = command.spawn()?;
+    if let Err(error) = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(WINDOWS_RECOVERY_SCRIPT.as_bytes())
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(())
+}
+
+struct GuiBootAttempt {
+    _boot_lock: AppUpdateLock,
+    #[cfg(any(not(windows), test))]
+    journal: UpdateJournal,
+    was_attempted: bool,
+}
+
+fn begin_gui_boot(
+    app_dir: &Path,
+    dir: &Path,
+    current_version: &str,
+    start_watcher: impl FnOnce(&UpdateJournal) -> io::Result<()>,
+) -> io::Result<Option<GuiBootAttempt>> {
+    let _lock = acquire_app_update_lock(app_dir)?;
+    let journal_path = dir.join("journal.json");
+    let bytes = match read_limited(&journal_path, JOURNAL_LIMIT) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Ok(mut journal) = serde_json::from_slice::<UpdateJournal>(&bytes) else {
+        return Ok(None);
+    };
+    if journal.phase != "pending_boot" || journal.version != current_version {
+        return Ok(None);
+    }
+    resolve_journal_work_paths(app_dir, &journal)?;
+    // Separate from the transaction lock so Qt can still confirm after showing the window.
+    // A second process may recover a stale attempt, but cannot claim an in-flight attempt.
+    let boot_lock = acquire_app_lock(app_dir, ".update-boot-lock")?;
+    let was_attempted = journal.boot_attempted;
+    // Arm the watcher first: a process death after the durable write must be observable.
+    start_watcher(&journal)?;
+    if !was_attempted {
+        journal.boot_attempted = true;
+        write_journal_atomic(&journal_path, &journal)?;
+    }
+    Ok(Some(GuiBootAttempt {
+        _boot_lock: boot_lock,
+        #[cfg(any(not(windows), test))]
+        journal,
+        was_attempted,
+    }))
+}
+
+#[cfg(any(not(windows), test))]
+fn recover_unconfirmed_gui_boot(
+    app_dir: &Path,
+    dir: &Path,
+    attempt: &GuiBootAttempt,
+) -> io::Result<bool> {
+    let _lock = acquire_app_update_lock(app_dir)?;
+    let bytes = match read_limited(&dir.join("journal.json"), JOURNAL_LIMIT) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let journal: UpdateJournal = serde_json::from_slice(&bytes)?;
+    if journal.work_name != attempt.journal.work_name
+        || journal.version != attempt.journal.version
+        || journal.phase != "pending_boot"
+        || !journal.boot_attempted
+    {
+        return Ok(false);
+    }
+    let reason = format!(
+        "Recovered previous version after unconfirmed GUI startup of v{}.",
+        journal.version
+    );
+    if let Err(e) = recover_from_journal_locked(app_dir, dir, &attempt.journal, &reason) {
+        let message =
+            format!("Update recovery was incomplete: {e} (journal preserved for manual recovery)");
+        let _ = write_failed_version(dir, &journal.version, &message);
+        write_last_error(dir, &message);
+        return Err(e);
+    }
+    write_last_error(dir, &reason);
+    Ok(true)
+}
+
+/// Run before Qt constructs the application or loads settings, but never for headless probes.
+pub(crate) fn run_gui_startup(root: &Path, run_gui: impl FnOnce() -> i32) -> i32 {
+    let result = (|| -> io::Result<i32> {
+        if configured_channel().is_none() || !journal_exists(root) {
+            return Ok(run_gui());
+        }
+        let dir = update_dir(root)?;
+        let app_dir = resolve_app_dir_for_journal(root)?;
+        let Some(attempt) = begin_gui_boot(&app_dir, &dir, CURRENT, |_journal| {
+            #[cfg(windows)]
+            launch_recovery_helper(&app_dir, &dir, Some(&_journal.work_name))?;
+            Ok(())
+        })?
+        else {
+            return Ok(run_gui());
+        };
+        let status = if attempt.was_attempted { 1 } else { run_gui() };
+        // On Windows, the watcher waits for our process to exit before replacing loaded files.
+        #[cfg(not(windows))]
+        if recover_unconfirmed_gui_boot(&app_dir, &dir, &attempt)? {
+            return Ok(if status == 0 { 1 } else { status });
+        }
+        Ok(status)
+    })();
+    result.unwrap_or_else(|error| {
+        eprintln!("Rusty Plumber: update startup check failed: {error}");
+        1
+    })
+}
+
 pub(crate) fn recover_update_cli(root: &Path) -> io::Result<i32> {
     let dir = update_dir(root)?;
     let journal_path = dir.join("journal.json");
@@ -1833,35 +2072,7 @@ pub(crate) fn recover_update_cli(root: &Path) -> io::Result<i32> {
 
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
-        // On Windows, a running rusty-plumber.exe cannot safely delete/replace itself or its loaded DLLs.
-        // Stream the built-in verified recovery script directly via stdin (no unverified on-disk .ps1 execution).
-        let mut child = Command::new(system32()?.join("WindowsPowerShell/v1.0/powershell.exe"))
-            .args([
-                "-NoLogo",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "& ([ScriptBlock]::Create([Console]::In.ReadToEnd()))",
-            ])
-            .creation_flags(0x00000008 | 0x00000200)
-            .current_dir(&app_dir)
-            .env("RP_UPDATE_DATA", &dir)
-            .env("RP_UPDATE_WAIT_PID", std::process::id().to_string())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        if let Err(error) = child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(WINDOWS_RECOVERY_SCRIPT.as_bytes())
-        {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
+        launch_recovery_helper(&app_dir, &dir, None)?;
         eprintln!(
             "Rusty Plumber: delegated update recovery for v{} to built-in recovery helper.",
             journal.version
@@ -1889,6 +2100,7 @@ struct UpdateState {
     complete: bool,
     settings_readonly: bool,
     recovery_blocked: bool,
+    cleanup_warning: Option<String>,
     log_dir: String,
     phase: State,
     release: Option<Release>,
@@ -1918,16 +2130,20 @@ impl Drop for UpdateHub {
     }
 }
 
+fn configured_channel() -> Option<Channel> {
+    Channel::from_env(
+        option_env!("RP_UPDATE_MANIFEST_URL"),
+        option_env!("RP_UPDATE_PUBKEY_HEX"),
+        option_env!("RP_UPDATE_CHANNEL"),
+    )
+}
+
 pub fn new_update_hub(root: String) -> Box<UpdateHub> {
     let root_path = PathBuf::from(root);
     let can_install = detect_can_self_install(&root_path);
     Box::new(UpdateHub::new_with_install(
         root_path,
-        Channel::from_env(
-            option_env!("RP_UPDATE_MANIFEST_URL"),
-            option_env!("RP_UPDATE_PUBKEY_HEX"),
-            option_env!("RP_UPDATE_CHANNEL"),
-        ),
+        configured_channel(),
         can_install,
         Arc::new(CurlTransport),
     ))
@@ -1967,6 +2183,7 @@ impl UpdateHub {
             complete: false,
             settings_readonly: false,
             recovery_blocked: false,
+            cleanup_warning: None,
             log_dir: String::new(),
             phase: State::Idle,
             release: None,
@@ -1995,28 +2212,34 @@ impl UpdateHub {
                 }
             }
             if state.phase != State::Error {
-                match read_staged(&root, channel, now_unix(), true) {
+                match now_unix().and_then(|now| read_staged(&root, channel, now, true)) {
                     Ok(Some((release, origin, files))) => {
-                        let failed = update_dir(&root)
-                            .ok()
-                            .and_then(|d| read_failed_version(&d))
-                            .filter(|f| f.version == release.version);
-                        if let Some(failed_rec) = failed
-                            && origin == StageOrigin::Auto
-                        {
-                            // ④: Quarantine failed auto-staged update instead of restoring Staged.
-                            if let Ok(dir) = update_dir(&root) {
-                                let staged = dir.join("staged");
-                                if paths::check_directory(&staged).is_ok() {
-                                    let _ = fs::remove_dir_all(&staged);
+                        let failed = if origin == StageOrigin::Auto {
+                            check_failed_version(&root, &release.version)
+                        } else {
+                            Ok(None)
+                        };
+                        let blocked_detail = match failed {
+                            Ok(Some(failed_rec)) => {
+                                // Quarantine a known failed auto-stage; unreadable records leave it untouched.
+                                if let Ok(dir) = update_dir(&root) {
+                                    let staged = dir.join("staged");
+                                    if paths::check_directory(&staged).is_ok() {
+                                        let _ = fs::remove_dir_all(&staged);
+                                    }
                                 }
+                                Some(format!(
+                                    "Version v{} previously failed to install ({}); automatic re-install is blocked.",
+                                    failed_rec.version, failed_rec.reason
+                                ))
                             }
+                            Err(error) => Some(error.to_string()),
+                            Ok(None) => None,
+                        };
+                        if let Some(detail) = blocked_detail {
+                            state.detail = detail;
                             state.phase = State::Available;
                             state.release = Some(release);
-                            state.detail = format!(
-                                "Version v{} previously failed to install ({}); automatic re-install is blocked.",
-                                failed_rec.version, failed_rec.reason
-                            );
                         } else if can_self_install {
                             state.phase = State::Staged;
                             state.release = Some(release);
@@ -2069,14 +2292,15 @@ impl UpdateHub {
         }
         let mut state = self.state.lock().unwrap();
         match confirm_journal_boot(&self.root, self.app_dir_override.as_deref(), CURRENT) {
-            Ok(true) => {
+            Ok(BootConfirmation::Confirmed { cleanup_warning }) => {
                 state.recovery_blocked = false;
                 if state.phase == State::Error {
                     state.phase = State::Idle;
                     state.detail.clear();
                 }
+                state.cleanup_warning = cleanup_warning;
             }
-            Ok(false) => {
+            Ok(BootConfirmation::NotPending) => {
                 if journal_exists(&self.root) {
                     state.recovery_blocked = true;
                 } else if state.recovery_blocked {
@@ -2103,9 +2327,11 @@ impl UpdateHub {
         if mode > 2 || last_check < 0 || last_attempt < 0 {
             return;
         }
-        let now = now_unix();
+        let future_limit = now_unix()
+            .ok()
+            .map(|now| now.saturating_add(FUTURE_CLOCK_SKEW_SECS));
         let clamp = |ts: i64| -> i64 {
-            if now > 0 && ts > now.saturating_add(FUTURE_CLOCK_SKEW_SECS) {
+            if future_limit.is_some_and(|limit| ts > limit) {
                 0
             } else {
                 ts
@@ -2116,12 +2342,12 @@ impl UpdateHub {
         let mut state = self.state.lock().unwrap();
         let prev_mode = state.mode;
         state.mode = mode;
-        state.last_check = if state.last_check > now.saturating_add(FUTURE_CLOCK_SKEW_SECS) {
+        state.last_check = if clamp(state.last_check) == 0 {
             clamped_check
         } else {
             state.last_check.max(clamped_check)
         };
-        state.last_attempt = if state.last_attempt > now.saturating_add(FUTURE_CLOCK_SKEW_SECS) {
+        state.last_attempt = if clamp(state.last_attempt) == 0 {
             clamped_attempt
         } else {
             state.last_attempt.max(clamped_attempt)
@@ -2173,7 +2399,16 @@ impl UpdateHub {
     }
 
     pub fn check_now(&self, manual: bool, complete: bool) -> bool {
-        self.check_at(manual, complete, now_unix())
+        match now_unix() {
+            Ok(now) => self.check_at(manual, complete, now),
+            Err(error) => {
+                let mut state = self.state.lock().unwrap();
+                if !state.phase.busy() {
+                    record_error(&mut state, error);
+                }
+                false
+            }
+        }
     }
 
     fn check_at(&self, manual: bool, complete: bool, now: i64) -> bool {
@@ -2239,10 +2474,6 @@ impl UpdateHub {
                         current.last_check = now.max(current.last_check);
                         let has_package = release.package.is_some();
                         current.release = Some(release.clone());
-                        let blocked_failed = update_dir(&root)
-                            .ok()
-                            .and_then(|d| read_failed_version(&d))
-                            .filter(|f| f.version == release.version);
                         if !has_package {
                             current.phase = State::Available;
                             current.detail = NO_PLATFORM_PACKAGE.into();
@@ -2253,13 +2484,21 @@ impl UpdateHub {
                             current.detail = UNSUPPORTED_INSTALL.into();
                             return;
                         }
-                        if let Some(failed) = blocked_failed {
-                            current.phase = State::Available;
-                            current.detail = format!(
-                                "Version v{} previously failed to install ({}); automatic re-install is blocked.",
-                                failed.version, failed.reason
-                            );
-                            return;
+                        match check_failed_version(&root, &release.version) {
+                            Ok(None) => {}
+                            Ok(Some(failed)) => {
+                                current.phase = State::Available;
+                                current.detail = format!(
+                                    "Version v{} previously failed to install ({}); automatic re-install is blocked.",
+                                    failed.version, failed.reason
+                                );
+                                return;
+                            }
+                            Err(error) => {
+                                current.phase = State::Available;
+                                current.detail = error.to_string();
+                                return;
+                            }
                         }
                         if current.recovery_blocked || journal_exists(&root) {
                             current.recovery_blocked = true;
@@ -2465,7 +2704,11 @@ impl UpdateHub {
                 .map_or(0, |p| p.size),
             last_check: state.last_check,
             last_attempt: state.last_attempt,
-            detail: state.detail.clone(),
+            detail: match &state.cleanup_warning {
+                Some(warning) if state.detail.is_empty() => warning.clone(),
+                Some(warning) => format!("{}\n{warning}", state.detail),
+                None => state.detail.clone(),
+            },
         }
     }
 
@@ -2496,7 +2739,7 @@ impl UpdateHub {
         let result = (|| {
             let channel = self.channel.as_ref().ok_or_else(|| invalid(UNCONFIGURED))?;
             // Fast O(1) check on UI thread; full SHA-256 + ZIP re-verified by detached helper (M6).
-            let (release, origin, files) = read_staged(&self.root, channel, now_unix(), false)?
+            let (release, origin, files) = read_staged(&self.root, channel, now_unix()?, false)?
                 .ok_or_else(|| invalid("Staged update no longer exists"))?;
             let dir = update_dir(&self.root)?;
             // H2: Auto mode revoked before exit -> delete staged and refuse apply.
@@ -2509,7 +2752,7 @@ impl UpdateHub {
             }
             // ④: Failed version auto-reinstall guard on exit too.
             if origin == StageOrigin::Auto
-                && read_failed_version(&dir).is_some_and(|f| f.version == release.version)
+                && check_failed_version(&self.root, &release.version)?.is_some()
             {
                 let staged = dir.join("staged");
                 if paths::check_directory(&staged).is_ok() {
@@ -2673,6 +2916,7 @@ pub(crate) fn apply_staged_files(
 
     let mut replaced_files = Vec::new();
     let mut replaced_file_hashes = HashMap::new();
+    let mut replaced_new_file_hashes = HashMap::new();
     let mut added_file_hashes = HashMap::new();
     for rel in &expected_sorted {
         let old = app.join(rel);
@@ -2683,6 +2927,7 @@ pub(crate) fn apply_staged_files(
         match old.symlink_metadata() {
             Ok(meta) if meta.is_file() => {
                 replaced_file_hashes.insert(rel.clone(), sha256_file(&old)?);
+                replaced_new_file_hashes.insert(rel.clone(), extracted_hashes[rel].clone());
                 replaced_files.push(rel.clone());
             }
             Ok(_) => {
@@ -2704,6 +2949,8 @@ pub(crate) fn apply_staged_files(
         phase: "replacing".into(),
         replaced_files: replaced_files.clone(),
         replaced_file_hashes,
+        replaced_new_file_hashes,
+        boot_attempted: false,
         added_file_hashes,
     };
     let initial_journal_bytes = serialize_journal_checked(&journal)?;
@@ -2882,6 +3129,7 @@ fn launch_helper(
 
 #[cfg(any(windows, test))]
 const WINDOWS_RECOVERY_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
+$autoBootWork = $env:RP_UPDATE_BOOT_WORK
 if ($env:RP_UPDATE_WAIT_PID) {
     $caller = $null
     try {
@@ -2889,7 +3137,15 @@ if ($env:RP_UPDATE_WAIT_PID) {
     } catch [ArgumentException] {}
     if ($null -ne $caller) {
         try {
-            if (!$caller.WaitForExit(30000)) { throw 'Timed out waiting for Rusty Plumber process to exit.' }
+            if ($autoBootWork) {
+                # Stay armed across settings/account dialogs, but stop once the GUI confirms.
+                $pendingJournal = Join-Path $env:RP_UPDATE_DATA 'journal.json'
+                while (!$caller.WaitForExit(1000)) {
+                    if (![IO.File]::Exists($pendingJournal)) { exit 0 }
+                }
+            } elseif (!$caller.WaitForExit(30000)) {
+                throw 'Timed out waiting for Rusty Plumber process to exit.'
+            }
         } finally { $caller.Dispose() }
     }
 }
@@ -2959,7 +3215,7 @@ function Write-FileAtomic([string] $path, [string] $content) {
     [IO.File]::WriteAllText($tmp, $content, $utf8)
     if ([IO.File]::Exists($path)) {
         Check-Entry $path
-        [IO.File]::Replace($tmp, $path, $null)
+        [IO.File]::Replace($tmp, $path, [NullString]::Value)
     } else {
         [IO.File]::Move($tmp, $path)
     }
@@ -2986,8 +3242,17 @@ Check-Entry $dataDir
 Check-Entry $data
 $lockPath = Join-Path $app '.update-lock'
 if ((Probe-FileState $lockPath) -eq 'dir') { throw 'Update lock path is a directory.' }
-$lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+$lock = $null
+for ($i = 0; $null -eq $lock; $i++) {
+    try {
+        $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch [IO.IOException] {
+        if (!$autoBootWork -or $i -ge 20) { throw }
+        Start-Sleep -Milliseconds 100
+    }
+}
 $noJournal = $false
+$matchedAutoBoot = $false
 try {
     $journalFile = Join-Path $data 'journal.json'
     $jState = Probe-FileState $journalFile
@@ -2998,6 +3263,10 @@ try {
         if ($jState -ne 'file') { throw 'Update journal path is not a regular file.' }
         if ((Get-Item -LiteralPath $journalFile).Length -gt 4194304) { throw 'Update journal exceeds size limit.' }
         $j = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
+        if ($autoBootWork) {
+            if ($j.work_name -cne $autoBootWork -or $j.phase -cne 'pending_boot' -or $j.boot_attempted -ne $true) { exit 0 }
+            $matchedAutoBoot = $true
+        }
         if (!$j.work_name -or $j.work_name -notmatch '^\.update-[A-Za-z0-9._-]{1,56}$') { throw 'Invalid work_name in journal.' }
         if (!$j.version -or $j.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid version in journal.' }
         if (!$j.previous_version -or $j.previous_version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid previous_version in journal.' }
@@ -3037,6 +3306,20 @@ try {
                 throw "Missing or invalid original SHA-256 hash in journal: $relStr"
             }
         }
+        $replacedNewHashes = @{}
+        if ($null -ne $j.replaced_new_file_hashes) {
+            foreach ($rp in $j.replaced_new_file_hashes.PSObject.Properties) {
+                $rk = [string]$rp.Name
+                if ($replacedNewHashes.ContainsKey($rk) -or !$replacedHashes.ContainsKey($rk) -or
+                    !([string]$rp.Value -match '^[0-9a-fA-F]{64}$')) {
+                    throw "Invalid new SHA-256 hash in journal: $rk"
+                }
+                $replacedNewHashes[$rk] = [string]$rp.Value
+            }
+            if ($replacedNewHashes.Count -ne 0 -and $replacedNewHashes.Count -ne $replacedList.Count) {
+                throw 'Missing new SHA-256 hashes for replaced files.'
+            }
+        }
         foreach ($p in $addedProps) {
             Check-RelPath ([string]$p.Name)
             if (!([string]$p.Value -match '^[0-9a-fA-F]{64}$')) { throw "Invalid SHA-256 hash in journal: $($p.Name)" }
@@ -3069,12 +3352,14 @@ try {
                 replaced_file_hashes = $replacedHashes
                 added_file_hashes = $addedMap
             }
+            if ($replacedNewHashes.Count -gt 0) { $updatedJournal.replaced_new_file_hashes = $replacedNewHashes }
             $updatedJson = $updatedJournal | ConvertTo-Json -Depth 4 -Compress
             if ([Text.Encoding]::UTF8.GetByteCount($updatedJson) -gt 4194304) {
                 throw 'Update journal exceeds size limit.'
             }
             Write-FileAtomic $journalFile $updatedJson
         }
+        $preserved = $null
         foreach ($p in $addedProps) {
             $rel = [string]$p.Name
             Check-Ancestors $app $rel
@@ -3083,7 +3368,11 @@ try {
             if ($dstState -eq 'dir') { throw "Unexpected directory at added file target: $rel" }
             if ($dstState -eq 'file') {
                 $actual = Sha256-File $dst
-                if ($actual -eq ([string]$p.Value).ToLowerInvariant()) { [IO.File]::Delete($dst) }
+                if ($actual -ne [string]$p.Value) {
+                    if (!$preserved) { $preserved = "Changed added file preserved: $rel" }
+                    continue
+                }
+                [IO.File]::Delete($dst)
             }
         }
         foreach ($relObj in $replacedList) {
@@ -3103,7 +3392,15 @@ try {
                 Check-Ancestors $app $rel
                 $dstState = Probe-FileState $dst
                 if ($dstState -eq 'dir') { throw "Unexpected directory at target: $rel" }
-                if ($dstState -eq 'file') { [IO.File]::Delete($dst) }
+                if ($dstState -eq 'file') {
+                    $actual = Sha256-File $dst
+                    if ($actual -eq $replacedHashes[$rel]) { continue }
+                    if (!$replacedNewHashes.ContainsKey($rel) -or $actual -ne $replacedNewHashes[$rel]) {
+                        if (!$preserved) { $preserved = "Changed or unverifiable replaced file preserved: $rel" }
+                        continue
+                    }
+                    [IO.File]::Delete($dst)
+                }
                 [IO.File]::Move($bak, $dst)
             } else {
                 $dstState = Probe-FileState $dst
@@ -3118,14 +3415,21 @@ try {
                 }
             }
         }
-        $reason = "Manually recovered previous version via recover-update.ps1 after failed update to v$($j.version)."
-        $failedObj = [ordered]@{ version = [string]$j.version; reason = $reason } | ConvertTo-Json
+        if ($preserved) { throw $preserved }
+        $reason = if ($autoBootWork) {
+            "Recovered previous version after unconfirmed GUI startup of v$($j.version)."
+        } else {
+            "Manually recovered previous version via recover-update.ps1 after failed update to v$($j.version)."
+        }
+        $failedObj = [ordered]@{ version = [string]$j.version; reason = $reason } | ConvertTo-Json -Compress
+        if ([Text.Encoding]::UTF8.GetByteCount($failedObj) -gt 4096) { throw 'Failed update record exceeds size limit.' }
         Write-FileAtomic (Join-Path $data 'failed-version.json') $failedObj
         try {
             Write-FileAtomic (Join-Path $data 'last-error.txt') $reason
         } catch {}
         Check-Entry $journalFile
         [IO.File]::Delete($journalFile)
+        $matchedAutoBoot = $false
         try {
             $stage = Join-Path $data 'staged'
             if ([IO.Directory]::Exists($stage)) {
@@ -3139,6 +3443,15 @@ try {
         }
         Write-Host 'Recovered previous version successfully.'
     }
+} catch {
+    if ($matchedAutoBoot) {
+        try {
+            $reason = 'Update recovery was incomplete: ' + $_.Exception.Message + ' (journal preserved for manual recovery)'
+            $shortReason = [regex]::Match($reason, '(?s)^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|.){0,512}').Value
+            Write-FileAtomic (Join-Path $data 'last-error.txt') $shortReason
+        } catch {}
+    }
+    throw
 } finally { $lock.Dispose() }
 if ($noJournal) { exit 0 }"#;
 
@@ -3165,6 +3478,7 @@ $verifiedListFile = [IO.Path]::Combine($work, 'verified-files.txt')
 $markerFile = [IO.Path]::Combine($work, 'transaction.json')
 $replacedFiles = New-Object 'System.Collections.Generic.List[string]'
 $replacedFileHashes = @{}
+$replacedNewFileHashes = @{}
 $addedFileHashes = @{}
 $extractedHashes = @{}
 $lock = $null
@@ -3234,7 +3548,7 @@ function Write-FileAtomic([string] $path, [string] $content) {
     [IO.File]::WriteAllText($tmp, $content, $utf8)
     if ([IO.File]::Exists($path)) {
         Check-Entry $path
-        [IO.File]::Replace($tmp, $path, $null)
+        [IO.File]::Replace($tmp, $path, [NullString]::Value)
     } else {
         [IO.File]::Move($tmp, $path)
     }
@@ -3247,6 +3561,7 @@ function Serialize-Journal([string] $phase) {
         phase = $phase
         replaced_files = @($replacedFiles)
         replaced_file_hashes = $replacedFileHashes
+        replaced_new_file_hashes = $replacedNewFileHashes
         added_file_hashes = $addedFileHashes
     }
     $json = $obj | ConvertTo-Json -Depth 4 -Compress
@@ -3270,6 +3585,7 @@ function Write-TransactionMarker() {
 function Write-RecoveryScript() {
     $script = @'
 $ErrorActionPreference = 'Stop'
+$autoBootWork = $env:RP_UPDATE_BOOT_WORK
 if ($env:RP_UPDATE_WAIT_PID) {
     $caller = $null
     try {
@@ -3277,7 +3593,15 @@ if ($env:RP_UPDATE_WAIT_PID) {
     } catch [ArgumentException] {}
     if ($null -ne $caller) {
         try {
-            if (!$caller.WaitForExit(30000)) { throw 'Timed out waiting for Rusty Plumber process to exit.' }
+            if ($autoBootWork) {
+                # Stay armed across settings/account dialogs, but stop once the GUI confirms.
+                $pendingJournal = Join-Path $env:RP_UPDATE_DATA 'journal.json'
+                while (!$caller.WaitForExit(1000)) {
+                    if (![IO.File]::Exists($pendingJournal)) { exit 0 }
+                }
+            } elseif (!$caller.WaitForExit(30000)) {
+                throw 'Timed out waiting for Rusty Plumber process to exit.'
+            }
         } finally { $caller.Dispose() }
     }
 }
@@ -3347,7 +3671,7 @@ function Write-FileAtomic([string] $path, [string] $content) {
     [IO.File]::WriteAllText($tmp, $content, $utf8)
     if ([IO.File]::Exists($path)) {
         Check-Entry $path
-        [IO.File]::Replace($tmp, $path, $null)
+        [IO.File]::Replace($tmp, $path, [NullString]::Value)
     } else {
         [IO.File]::Move($tmp, $path)
     }
@@ -3374,8 +3698,17 @@ Check-Entry $dataDir
 Check-Entry $data
 $lockPath = Join-Path $app '.update-lock'
 if ((Probe-FileState $lockPath) -eq 'dir') { throw 'Update lock path is a directory.' }
-$lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+$lock = $null
+for ($i = 0; $null -eq $lock; $i++) {
+    try {
+        $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
+    } catch [IO.IOException] {
+        if (!$autoBootWork -or $i -ge 20) { throw }
+        Start-Sleep -Milliseconds 100
+    }
+}
 $noJournal = $false
+$matchedAutoBoot = $false
 try {
     $journalFile = Join-Path $data 'journal.json'
     $jState = Probe-FileState $journalFile
@@ -3386,6 +3719,10 @@ try {
         if ($jState -ne 'file') { throw 'Update journal path is not a regular file.' }
         if ((Get-Item -LiteralPath $journalFile).Length -gt 4194304) { throw 'Update journal exceeds size limit.' }
         $j = Get-Content -LiteralPath $journalFile -Raw | ConvertFrom-Json
+        if ($autoBootWork) {
+            if ($j.work_name -cne $autoBootWork -or $j.phase -cne 'pending_boot' -or $j.boot_attempted -ne $true) { exit 0 }
+            $matchedAutoBoot = $true
+        }
         if (!$j.work_name -or $j.work_name -notmatch '^\.update-[A-Za-z0-9._-]{1,56}$') { throw 'Invalid work_name in journal.' }
         if (!$j.version -or $j.version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid version in journal.' }
         if (!$j.previous_version -or $j.previous_version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid previous_version in journal.' }
@@ -3425,6 +3762,20 @@ try {
                 throw "Missing or invalid original SHA-256 hash in journal: $relStr"
             }
         }
+        $replacedNewHashes = @{}
+        if ($null -ne $j.replaced_new_file_hashes) {
+            foreach ($rp in $j.replaced_new_file_hashes.PSObject.Properties) {
+                $rk = [string]$rp.Name
+                if ($replacedNewHashes.ContainsKey($rk) -or !$replacedHashes.ContainsKey($rk) -or
+                    !([string]$rp.Value -match '^[0-9a-fA-F]{64}$')) {
+                    throw "Invalid new SHA-256 hash in journal: $rk"
+                }
+                $replacedNewHashes[$rk] = [string]$rp.Value
+            }
+            if ($replacedNewHashes.Count -ne 0 -and $replacedNewHashes.Count -ne $replacedList.Count) {
+                throw 'Missing new SHA-256 hashes for replaced files.'
+            }
+        }
         foreach ($p in $addedProps) {
             Check-RelPath ([string]$p.Name)
             if (!([string]$p.Value -match '^[0-9a-fA-F]{64}$')) { throw "Invalid SHA-256 hash in journal: $($p.Name)" }
@@ -3457,12 +3808,14 @@ try {
                 replaced_file_hashes = $replacedHashes
                 added_file_hashes = $addedMap
             }
+            if ($replacedNewHashes.Count -gt 0) { $updatedJournal.replaced_new_file_hashes = $replacedNewHashes }
             $updatedJson = $updatedJournal | ConvertTo-Json -Depth 4 -Compress
             if ([Text.Encoding]::UTF8.GetByteCount($updatedJson) -gt 4194304) {
                 throw 'Update journal exceeds size limit.'
             }
             Write-FileAtomic $journalFile $updatedJson
         }
+        $preserved = $null
         foreach ($p in $addedProps) {
             $rel = [string]$p.Name
             Check-Ancestors $app $rel
@@ -3471,7 +3824,11 @@ try {
             if ($dstState -eq 'dir') { throw "Unexpected directory at added file target: $rel" }
             if ($dstState -eq 'file') {
                 $actual = Sha256-File $dst
-                if ($actual -eq ([string]$p.Value).ToLowerInvariant()) { [IO.File]::Delete($dst) }
+                if ($actual -ne [string]$p.Value) {
+                    if (!$preserved) { $preserved = "Changed added file preserved: $rel" }
+                    continue
+                }
+                [IO.File]::Delete($dst)
             }
         }
         foreach ($relObj in $replacedList) {
@@ -3491,7 +3848,15 @@ try {
                 Check-Ancestors $app $rel
                 $dstState = Probe-FileState $dst
                 if ($dstState -eq 'dir') { throw "Unexpected directory at target: $rel" }
-                if ($dstState -eq 'file') { [IO.File]::Delete($dst) }
+                if ($dstState -eq 'file') {
+                    $actual = Sha256-File $dst
+                    if ($actual -eq $replacedHashes[$rel]) { continue }
+                    if (!$replacedNewHashes.ContainsKey($rel) -or $actual -ne $replacedNewHashes[$rel]) {
+                        if (!$preserved) { $preserved = "Changed or unverifiable replaced file preserved: $rel" }
+                        continue
+                    }
+                    [IO.File]::Delete($dst)
+                }
                 [IO.File]::Move($bak, $dst)
             } else {
                 $dstState = Probe-FileState $dst
@@ -3506,14 +3871,21 @@ try {
                 }
             }
         }
-        $reason = "Manually recovered previous version via recover-update.ps1 after failed update to v$($j.version)."
-        $failedObj = [ordered]@{ version = [string]$j.version; reason = $reason } | ConvertTo-Json
+        if ($preserved) { throw $preserved }
+        $reason = if ($autoBootWork) {
+            "Recovered previous version after unconfirmed GUI startup of v$($j.version)."
+        } else {
+            "Manually recovered previous version via recover-update.ps1 after failed update to v$($j.version)."
+        }
+        $failedObj = [ordered]@{ version = [string]$j.version; reason = $reason } | ConvertTo-Json -Compress
+        if ([Text.Encoding]::UTF8.GetByteCount($failedObj) -gt 4096) { throw 'Failed update record exceeds size limit.' }
         Write-FileAtomic (Join-Path $data 'failed-version.json') $failedObj
         try {
             Write-FileAtomic (Join-Path $data 'last-error.txt') $reason
         } catch {}
         Check-Entry $journalFile
         [IO.File]::Delete($journalFile)
+        $matchedAutoBoot = $false
         try {
             $stage = Join-Path $data 'staged'
             if ([IO.Directory]::Exists($stage)) {
@@ -3527,6 +3899,15 @@ try {
         }
         Write-Host 'Recovered previous version successfully.'
     }
+} catch {
+    if ($matchedAutoBoot) {
+        try {
+            $reason = 'Update recovery was incomplete: ' + $_.Exception.Message + ' (journal preserved for manual recovery)'
+            $shortReason = [regex]::Match($reason, '(?s)^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|.){0,512}').Value
+            Write-FileAtomic (Join-Path $data 'last-error.txt') $shortReason
+        } catch {}
+    }
+    throw
 } finally { $lock.Dispose() }
 if ($noJournal) { exit 0 }
 '@
@@ -3647,6 +4028,7 @@ try {
             if ($oldState -eq 'dir') { throw 'Refusing to overwrite directory with file.' }
             if ($oldState -eq 'file') {
                 $replacedFileHashes[$rel] = Sha256-File $old
+                $replacedNewFileHashes[$rel] = $extractedHashes[$rel]
                 $replacedFiles.Add($rel)
             } else {
                 $addedFileHashes[$rel] = $extractedHashes[$rel]
@@ -3735,9 +4117,10 @@ try {
                 $dstState = Probe-FileState $dst
                 if ($dstState -eq 'dir') { throw "Unexpected directory at added target: $rel" }
                 if ($dstState -eq 'file') {
-                    if ((Sha256-File $dst) -eq $addedFileHashes[$rel]) {
-                        [IO.File]::Delete($dst)
+                    if ((Sha256-File $dst) -ne $addedFileHashes[$rel]) {
+                        throw "Changed added file preserved: $rel"
                     }
+                    [IO.File]::Delete($dst)
                 }
             } catch {
                 $rollbackComplete = $false
@@ -3761,7 +4144,14 @@ try {
                     [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($dst)) | Out-Null
                     $dstState = Probe-FileState $dst
                     if ($dstState -eq 'dir') { throw "Unexpected directory at target: $rel" }
-                    if ($dstState -eq 'file') { [IO.File]::Delete($dst) }
+                    if ($dstState -eq 'file') {
+                        $actual = Sha256-File $dst
+                        if ($actual -eq $replacedFileHashes[$rel]) { continue }
+                        if (!$replacedNewFileHashes.ContainsKey($rel) -or $actual -ne $replacedNewFileHashes[$rel]) {
+                            throw "Changed or unverifiable replaced file preserved: $rel"
+                        }
+                        [IO.File]::Delete($dst)
+                    }
                     [IO.File]::Move($bak, $dst)
                 } else {
                     $dstState = Probe-FileState $dst
@@ -3778,7 +4168,10 @@ try {
     $failedRecorded = $false
     try {
         Check-Entry $data
-        $failedObj = [ordered]@{ version = $newVersion; reason = $reason } | ConvertTo-Json
+        # Match Rust's 512 Unicode scalar cap and its serialized byte limit.
+        $shortReason = [regex]::Match($reason, '(?s)^(?:[\uD800-\uDBFF][\uDC00-\uDFFF]|.){0,512}').Value
+        $failedObj = [ordered]@{ version = $newVersion; reason = $shortReason } | ConvertTo-Json -Compress
+        if ([Text.Encoding]::UTF8.GetByteCount($failedObj) -gt 4096) { throw 'Failed update record exceeds size limit.' }
         Write-FileAtomic $failedFile $failedObj
         $failedRecorded = $true
     } catch {
@@ -4106,7 +4499,7 @@ mod tests {
         transport.set(format!("{}.sig", channel.manifest_url), sig);
         transport.set(&url, zip.clone());
 
-        let base_now = now_unix().max(1_700_000_000);
+        let base_now = now_unix().unwrap().max(1_700_000_000);
         let hub = UpdateHub::new_with_install(
             dir.path().to_path_buf(),
             Some(channel.clone()),
@@ -4364,6 +4757,8 @@ mod tests {
             phase: "replacing".into(),
             replaced_files: vec![],
             replaced_file_hashes: HashMap::new(),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         assert!(recover_from_journal(&app, &data_update, &evil_journal, "test").is_err());
@@ -4414,7 +4809,7 @@ mod tests {
         // hash-checked rollback MUST NOT delete the unrelated file!
         fs::write(app.join("new-helper.dat"), b"unrelated-user-content").unwrap();
         let recovered_msg = inspect_journal_on_startup(&userdata, Some(&app), CURRENT);
-        assert!(matches!(recovered_msg, JournalStartup::Recovered(_)));
+        assert!(matches!(recovered_msg, JournalStartup::Blocked(_)));
         assert_eq!(
             fs::read(app.join("rusty-plumber")).unwrap(),
             b"old-bin-current"
@@ -4423,7 +4818,22 @@ mod tests {
             fs::read(app.join("new-helper.dat")).unwrap(),
             b"unrelated-user-content"
         );
-        assert_eq!(read_failed_version(&data_update).unwrap().version, v_next);
+        assert_eq!(
+            read_failed_version(&data_update).unwrap().unwrap().version,
+            v_next
+        );
+
+        assert!(data_update.join("journal.json").exists());
+        // Simulate manual resolution of the conflict, then finish recovering before testing staging.
+        fs::rename(
+            app.join("new-helper.dat"),
+            dir.path().join("saved-user-content"),
+        )
+        .unwrap();
+        assert!(matches!(
+            inspect_journal_on_startup(&userdata, Some(&app), CURRENT),
+            JournalStartup::Recovered(_)
+        ));
 
         // ④: Failed auto-staged update on disk is quarantined at startup instead of restored as Staged!
         let (pair, channel) = keypair();
@@ -4480,6 +4890,8 @@ mod tests {
                 "rusty-plumber".into(),
                 hex(&Sha256::digest(b"old-bin-current")),
             )]),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         atomic_write_json(&data_update.join("journal.json"), &j2).unwrap();
@@ -4491,7 +4903,12 @@ mod tests {
         assert!(data_update.join("journal.json").exists());
         assert!(app.join(work_name2).exists());
         // confirm_journal_boot cleans up after GUI opens!
-        assert!(confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap());
+        assert_eq!(
+            confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap(),
+            BootConfirmation::Confirmed {
+                cleanup_warning: None
+            }
+        );
         assert!(!data_update.join("journal.json").exists());
         assert!(!app.join(work_name2).exists());
     }
@@ -4585,6 +5002,8 @@ mod tests {
             phase: "replacing".into(),
             replaced_files: vec!["rusty-plumber".into()],
             replaced_file_hashes: HashMap::new(),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::from([("new.dll".into(), "not-hex".into())]),
         };
         assert!(validate_journal(&bad_hash_journal).is_err());
@@ -4596,6 +5015,8 @@ mod tests {
             phase: "replacing".into(),
             replaced_files: vec!["rusty-plumber".into()],
             replaced_file_hashes: HashMap::new(),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         assert!(recover_from_journal(&app, &data_update, &missing_work_journal, "test").is_err());
@@ -4626,6 +5047,8 @@ mod tests {
                 phase: "rollback_required".into(),
                 replaced_files: vec![],
                 replaced_file_hashes: HashMap::new(),
+                replaced_new_file_hashes: HashMap::new(),
+                boot_attempted: false,
                 added_file_hashes: HashMap::from([("sublink/victim.dat".into(), victim_hash)]),
             };
             assert!(recover_from_journal(&app, &data_update, &sym_journal, "sym").is_err());
@@ -4640,6 +5063,7 @@ mod tests {
         // H3: `verifying` and `rollback_required` journals are NEVER confirmed as healthy boot!
         for phase in ["verifying", "rollback_required"] {
             let wn = format!(".update-{phase}");
+            fs::write(app.join("rusty-plumber"), b"new-bin").unwrap();
             fs::create_dir_all(app.join(&wn).join("backup")).unwrap();
             fs::write(app.join(&wn).join("backup/rusty-plumber"), b"old-bin").unwrap();
             atomic_write_json(
@@ -4661,10 +5085,18 @@ mod tests {
                     "rusty-plumber".into(),
                     hex(&Sha256::digest(b"old-bin")),
                 )]),
+                replaced_new_file_hashes: HashMap::from([(
+                    "rusty-plumber".into(),
+                    hex(&Sha256::digest(b"new-bin")),
+                )]),
+                boot_attempted: false,
                 added_file_hashes: HashMap::new(),
             };
             atomic_write_json(&data_update.join("journal.json"), &j).unwrap();
-            assert!(!confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap());
+            assert_eq!(
+                confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap(),
+                BootConfirmation::NotPending
+            );
             assert!(data_update.join("journal.json").exists());
             assert!(matches!(
                 inspect_journal_on_startup(&userdata, Some(&app), CURRENT),
@@ -4687,8 +5119,8 @@ mod tests {
         assert_eq!(st.state, State::Error as u8);
         assert!(st.detail.contains("Corrupt update journal"));
         assert!(!st.can_self_install);
-        assert!(!hub.check_at(false, true, now_unix()));
-        assert!(!hub.check_at(true, true, now_unix()));
+        assert!(!hub.check_at(false, true, now_unix().unwrap()));
+        assert!(!hub.check_at(true, true, now_unix().unwrap()));
         assert!(!hub.download_update());
         assert!(!hub.cancel_staged_update());
         assert!(!hub.launch_staged_update_on_exit());
@@ -4716,14 +5148,14 @@ mod tests {
         let hub = UpdateHub::new_with_install(dir.path().to_path_buf(), Some(channel), true, slow);
 
         // M5 / ⑧: future timestamps clamped to 0.
-        let future = now_unix() + 10_000_000;
+        let future = now_unix().unwrap() + 10_000_000;
         hub.set_config(1, future, future);
         assert_eq!(hub.status().last_check, 0);
         assert_eq!(hub.status().last_attempt, 0);
 
         // ⑦: Start slow download, cancel, immediately start a fresh download -> old cancelled worker
         // MUST NOT delete the new worker's staged update!
-        assert!(hub.check_at(true, true, now_unix()));
+        assert!(hub.check_at(true, true, now_unix().unwrap()));
         let st = wait_idle(&hub);
         assert_eq!(st.state, State::Available as u8);
         assert!(hub.download_update());
@@ -4966,7 +5398,7 @@ mod tests {
                 manifest: fs::read_to_string(&manifest_path).unwrap(),
                 signature: hex(&fs::read(&sig_path).unwrap()),
             };
-            let rel = validate_release(&channel, signed, CURRENT, TARGET, now_unix())
+            let rel = validate_release(&channel, signed, CURRENT, TARGET, now_unix().unwrap())
                 .unwrap()
                 .unwrap();
             assert_eq!(rel.version, v_next);
@@ -5103,6 +5535,8 @@ mod tests {
             phase: "rollback_required".into(),
             replaced_files: vec!["rusty-plumber".into()],
             replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash.clone())]),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         atomic_write_json(&data_update.join("journal.json"), &j_mismatch).unwrap();
@@ -5118,6 +5552,8 @@ mod tests {
             phase: "rollback_required".into(),
             replaced_files: vec!["rusty-plumber".into()],
             replaced_file_hashes: HashMap::new(),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         assert!(validate_journal(&j_missing_hash).is_err());
@@ -5137,6 +5573,8 @@ mod tests {
             phase: "pending_boot".into(),
             replaced_files: vec!["rusty-plumber".into()],
             replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash.clone())]),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         atomic_write_json(
@@ -5160,7 +5598,10 @@ mod tests {
         let persisted_j: UpdateJournal =
             serde_json::from_slice(&fs::read(data_update.join("journal.json")).unwrap()).unwrap();
         assert_eq!(persisted_j.phase, "rollback_required");
-        assert!(!confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap());
+        assert_eq!(
+            confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap(),
+            BootConfirmation::NotPending
+        );
         assert!(work.exists());
         let _ = fs::remove_file(work.join("backup/rusty-plumber"));
 
@@ -5174,6 +5615,8 @@ mod tests {
             phase: "pending_boot".into(),
             replaced_files: vec!["rusty-plumber".into()],
             replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash.clone())]),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         atomic_write_json(&data_update.join("journal.json"), &j_boot).unwrap();
@@ -5187,13 +5630,13 @@ mod tests {
             transport.clone(),
         );
         assert!(hub.status().recovery_blocked);
-        assert!(!hub.check_at(true, true, now_unix()));
+        assert!(!hub.check_at(true, true, now_unix().unwrap()));
         assert_eq!(transport.calls(), 0);
         hub.confirm_healthy_startup();
         let after = hub.status();
         assert!(after.recovery_blocked);
         assert_eq!(after.state, State::Error as u8);
-        assert!(!hub.check_at(true, true, now_unix()));
+        assert!(!hub.check_at(true, true, now_unix().unwrap()));
         assert!(!hub.download_update());
         assert!(data_update.join("journal.json").exists());
 
@@ -5213,7 +5656,7 @@ mod tests {
         let hub_mid =
             UpdateHub::new_with_install(root_mid.clone(), Some(channel.clone()), true, slow);
         hub_mid.set_config(2, 0, 0);
-        assert!(hub_mid.check_at(true, true, now_unix()));
+        assert!(hub_mid.check_at(true, true, now_unix().unwrap()));
         // Inject a journal while manifest fetch is in flight.
         fs::write(mid_update.join("journal.json"), b"{pending}").unwrap();
         let mid_st = wait_idle(&hub_mid);
@@ -5272,6 +5715,8 @@ mod tests {
             phase: "pending_boot".into(),
             replaced_files: vec!["rusty-plumber".into()],
             replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash)]),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         write_journal_atomic(&data_update.join("journal.json"), &journal).unwrap();
@@ -5288,7 +5733,10 @@ mod tests {
         drop(held_lock);
 
         // Once lock is released, confirm_journal_boot re-reads journal under lock and MUST NOT delete backup.
-        assert!(!confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap());
+        assert_eq!(
+            confirm_journal_boot(&userdata, Some(&app), CURRENT).unwrap(),
+            BootConfirmation::NotPending
+        );
         assert!(data_update.join("journal.json").exists());
         assert!(work.join("backup/rusty-plumber").exists());
         assert_eq!(
@@ -5363,6 +5811,8 @@ mod tests {
             phase: "rollback_required".into(),
             replaced_files: vec!["rusty-plumber".into()],
             replaced_file_hashes: HashMap::from([("rusty-plumber".into(), orig_hash)]),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         write_journal_atomic(&data_update.join("journal.json"), &prev_journal).unwrap();
@@ -5443,6 +5893,8 @@ mod tests {
             phase: "replacing".into(),
             replaced_files: Vec::new(),
             replaced_file_hashes: HashMap::new(),
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: too_many,
         };
         assert!(validate_journal(&j_too_many).is_err());
@@ -5466,6 +5918,8 @@ mod tests {
             phase: "replacing".into(),
             replaced_files: oversized_files,
             replaced_file_hashes: oversized_hashes,
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         assert!(validate_journal(&j_oversized).is_ok());
@@ -5489,6 +5943,8 @@ mod tests {
             phase: "replacing".into(),
             replaced_files: near_files,
             replaced_file_hashes: near_hashes,
+            replaced_new_file_hashes: HashMap::new(),
+            boot_attempted: false,
             added_file_hashes: HashMap::new(),
         };
         let bytes_replacing = serialize_journal_checked(&j_near).unwrap();
@@ -5541,5 +5997,216 @@ mod tests {
         assert!(WINDOWS_RECOVERY_SCRIPT.contains("4194304"));
         assert!(WINDOWS_RECOVERY_SCRIPT.contains("8192"));
         assert!(WINDOWS_RECOVERY_SCRIPT.contains("ConvertTo-Json -Depth 4 -Compress"));
+    }
+    fn audit1_install(work_name: &str, app: &Path, data_update: &Path) {
+        let extract = app.join(work_name).join("extracted");
+        fs::create_dir_all(&extract).unwrap();
+        fs::create_dir_all(data_update).unwrap();
+        fs::write(app.join("client.bin"), b"known original").unwrap();
+        fs::write(extract.join("client.bin"), b"known replacement").unwrap();
+        fs::write(extract.join("helper.bin"), b"known addition").unwrap();
+        apply_staged_files(
+            app,
+            work_name,
+            data_update,
+            CURRENT,
+            &["client.bin".into(), "helper.bin".into()],
+            "",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn audit1_h1_unconfirmed_gui_boot_recovers_and_healthy_boot_does_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path();
+        let root = app.join("userdata");
+        let dir = root.join("data/update");
+
+        audit1_install(".update-unconfirmed", app, &dir);
+        let attempt = begin_gui_boot(app, &dir, CURRENT, |journal| {
+            assert!(!journal.boot_attempted);
+            Ok(())
+        })
+        .unwrap()
+        .unwrap();
+        assert!(!attempt.was_attempted);
+        assert!(begin_gui_boot(app, &dir, CURRENT, |_| Ok(())).is_err());
+        let stored: UpdateJournal =
+            serde_json::from_slice(&fs::read(dir.join("journal.json")).unwrap()).unwrap();
+        assert!(stored.boot_attempted);
+        // Simulate death before the GUI returns: the next start must not try to confirm again.
+        drop(attempt);
+        let retry = begin_gui_boot(app, &dir, CURRENT, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert!(retry.was_attempted);
+        assert!(recover_unconfirmed_gui_boot(app, &dir, &retry).unwrap());
+        assert_eq!(fs::read(app.join("client.bin")).unwrap(), b"known original");
+        assert!(!app.join("helper.bin").exists());
+        assert!(!dir.join("journal.json").exists());
+        drop(retry);
+
+        fs::remove_file(dir.join("failed-version.json")).unwrap();
+        audit1_install(".update-healthy", app, &dir);
+        let healthy = begin_gui_boot(app, &dir, CURRENT, |_| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            confirm_journal_boot(&root, Some(app), CURRENT).unwrap(),
+            BootConfirmation::Confirmed {
+                cleanup_warning: None
+            }
+        );
+        assert!(!recover_unconfirmed_gui_boot(app, &dir, &healthy).unwrap());
+        assert_eq!(
+            fs::read(app.join("client.bin")).unwrap(),
+            b"known replacement"
+        );
+        assert!(WINDOWS_RECOVERY_SCRIPT.contains("$j.boot_attempted -ne $true"));
+        assert!(WINDOWS_RECOVERY_SCRIPT.contains("while (!$caller.WaitForExit(1000))"));
+    }
+
+    #[test]
+    fn audit1_h2_changed_added_and_replaced_targets_leave_rollback_incomplete() {
+        for changed in ["client.bin", "helper.bin"] {
+            let temp = tempfile::tempdir().unwrap();
+            let app = temp.path();
+            let dir = app.join("userdata/data/update");
+            audit1_install(".update-conflict", app, &dir);
+            let journal_path = dir.join("journal.json");
+            let journal: UpdateJournal =
+                serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+            assert_eq!(
+                journal.replaced_new_file_hashes["client.bin"],
+                hex(&Sha256::digest(b"known replacement"))
+            );
+            fs::write(app.join(changed), b"user content").unwrap();
+            let err = recover_from_journal(app, &dir, &journal, "test conflict").unwrap_err();
+            assert!(err.to_string().contains(changed));
+            assert_eq!(fs::read(app.join(changed)).unwrap(), b"user content");
+            let saved: UpdateJournal =
+                serde_json::from_slice(&fs::read(&journal_path).unwrap()).unwrap();
+            assert_eq!(saved.phase, "rollback_required");
+            if changed == "client.bin" {
+                assert_eq!(
+                    fs::read(app.join(".update-conflict/backup/client.bin")).unwrap(),
+                    b"known original"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn audit1_m1_corrupt_failed_record_blocks_automatic_staging() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = update_dir(root).unwrap();
+        assert!(read_failed_version(&dir).unwrap().is_none());
+        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir(dir.join("failed-version.json")).unwrap();
+        assert!(read_failed_version(&dir).is_err());
+        fs::remove_dir(dir.join("failed-version.json")).unwrap();
+        let version = next_version(1);
+        let reason = "\u{0001}😀".repeat(2048);
+        write_failed_version(&dir, &version, &reason).unwrap();
+        assert!(
+            fs::metadata(dir.join("failed-version.json")).unwrap().len() <= FAILED_VERSION_LIMIT
+        );
+        assert_eq!(
+            read_failed_version(&dir)
+                .unwrap()
+                .unwrap()
+                .reason
+                .chars()
+                .count(),
+            512
+        );
+        fs::write(dir.join("failed-version.json"), "{corrupt").unwrap();
+
+        let transport = MockTransport::new();
+        let (pair, channel) = keypair();
+        let zip = sample_zip_for_target();
+        let manifest = make_manifest_for(&version, TARGET.os, &zip);
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+        transport.set(&channel.manifest_url, raw);
+        transport.set(format!("{}.sig", channel.manifest_url), sig);
+        transport.set(&manifest.packages[0].url, zip);
+        let hub =
+            UpdateHub::new_with_install(root.to_path_buf(), Some(channel), true, transport.clone());
+        hub.set_config(2, 0, 0);
+        assert!(hub.check_updates(true, true));
+        let state = wait_idle(&hub);
+        assert_eq!(state.state, State::Available as u8);
+        assert!(state.detail.contains("automatic installation is disabled"));
+        assert_eq!(transport.calls(), 2);
+        assert!(!dir.join("staged").exists());
+        assert_eq!(
+            fs::read(dir.join("failed-version.json")).unwrap(),
+            b"{corrupt"
+        );
+        assert!(WINDOWS_HELPER.contains("UTF8.GetByteCount($failedObj) -gt 4096"));
+    }
+
+    #[test]
+    fn audit1_m2_confirmed_install_with_cleanup_failure_is_not_recovery_blocked() {
+        let temp = tempfile::tempdir().unwrap();
+        let app = temp.path();
+        let root = app.join("userdata");
+        let dir = root.join("data/update");
+        audit1_install(".update-cleanup", app, &dir);
+        // An unexpected directory cannot be deleted by the auxiliary-file cleanup.
+        fs::create_dir(dir.join("recover-update.ps1")).unwrap();
+        let (_, channel) = keypair();
+        let hub = UpdateHub::new_with_app_dir(
+            root,
+            Some(app.to_path_buf()),
+            Some(channel),
+            true,
+            MockTransport::new(),
+        );
+        hub.confirm_healthy_startup();
+        assert!(!dir.join("journal.json").exists());
+        assert!(!hub.state.lock().unwrap().recovery_blocked);
+        let status = hub.status();
+        assert_eq!(status.state, State::Idle as u8);
+        assert!(status.detail.contains("installed successfully"));
+        assert!(status.detail.contains("could not be cleaned up"));
+        assert!(!status.detail.contains("manual recovery"));
+        // Background checks can update detail independently without clearing the cleanup warning.
+        hub.state.lock().unwrap().detail = "Checking for updates".into();
+        assert!(hub.status().detail.contains("could not be cleaned up"));
+    }
+
+    #[test]
+    fn audit1_l1_manifest_rejects_untrusted_clock_and_excessive_future_publication() {
+        assert!(unix_timestamp(UNIX_EPOCH - std::time::Duration::from_secs(1)).is_err());
+        assert!(unix_timestamp(UNIX_EPOCH).is_err());
+        let (pair, channel) = keypair();
+        let manifest = make_manifest_for(&next_version(1), TARGET.os, &sample_zip_for_target());
+        let published = parse_utc_timestamp(&manifest.published_at).unwrap();
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+        let validate_at = |now| {
+            validate_release(
+                &channel,
+                SignedManifest {
+                    manifest: String::from_utf8(raw.clone()).unwrap(),
+                    signature: hex(&sig),
+                },
+                CURRENT,
+                TARGET,
+                now,
+            )
+        };
+        assert!(matches!(validate_at(0), Err(e) if e.to_string().contains("System clock")));
+        assert!(matches!(
+            validate_at(published - FUTURE_CLOCK_SKEW_SECS - 1),
+            Err(e) if e.to_string().contains("published_at")
+        ));
+        assert!(
+            validate_at(published - FUTURE_CLOCK_SKEW_SECS)
+                .unwrap()
+                .is_some()
+        );
     }
 }
