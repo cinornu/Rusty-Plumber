@@ -97,6 +97,164 @@ pub(crate) fn check_entry(path: &Path) -> io::Result<()> {
     }
 }
 
+fn checked_mcp_path(path: &Path) -> io::Result<PathBuf> {
+    check_syntax(path)?;
+    let path = std::path::absolute(path)?;
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    check_directory(parent)?;
+    check_entry(&path)?;
+    Ok(path)
+}
+
+pub(crate) fn check_mcp_config_path(path: &str) -> bool {
+    checked_mcp_path(Path::new(path)).is_ok()
+}
+
+pub(crate) fn write_mcp_config(path: &str, json: &str) -> io::Result<()> {
+    use io::Write;
+    let path = checked_mcp_path(Path::new(path))?;
+    let mut temp = private_mcp_temp(path.parent().unwrap())?;
+    temp.write_all(json.as_bytes())?;
+    checked_mcp_path(&path)?;
+    crate::storage::publish(temp, &path, false)
+}
+
+#[cfg(not(windows))]
+fn private_mcp_temp(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.as_file()
+        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    Ok(temp)
+}
+
+#[cfg(windows)]
+fn private_mcp_temp(parent: &Path) -> io::Result<tempfile::NamedTempFile> {
+    use std::{
+        ffi::c_void,
+        os::windows::{ffi::OsStrExt, io::FromRawHandle},
+        ptr,
+    };
+    type Handle = *mut c_void;
+    #[repr(C)]
+    struct SecurityAttributes {
+        length: u32,
+        descriptor: *mut c_void,
+        inherit: i32,
+    }
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> i32;
+        fn GetTokenInformation(
+            token: Handle,
+            class: u32,
+            data: *mut c_void,
+            size: u32,
+            needed: *mut u32,
+        ) -> i32;
+        fn ConvertSidToStringSidW(sid: Handle, string: *mut *mut u16) -> i32;
+        fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            string: *const u16,
+            revision: u32,
+            descriptor: *mut Handle,
+            size: *mut u32,
+        ) -> i32;
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> Handle;
+        fn LocalFree(memory: Handle) -> Handle;
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *const SecurityAttributes,
+            disposition: u32,
+            flags: u32,
+            template: Handle,
+        ) -> Handle;
+    }
+    use std::os::windows::io::{AsRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE},
+        Storage::FileSystem::{
+            CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        },
+    };
+
+    unsafe {
+        let mut token = ptr::null_mut();
+        if OpenProcessToken(GetCurrentProcess(), 0x0008, &mut token) == 0 {
+            // TOKEN_QUERY
+            return Err(io::Error::last_os_error());
+        }
+        let token = OwnedHandle::from_raw_handle(token);
+        let mut needed = 0;
+        GetTokenInformation(token.as_raw_handle(), 1, ptr::null_mut(), 0, &mut needed); // TokenUser
+        if needed == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // TOKEN_USER begins with a SID pointer and requires pointer alignment.
+        let mut user = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+        if GetTokenInformation(
+            token.as_raw_handle(),
+            1,
+            user.as_mut_ptr().cast(),
+            needed,
+            &mut needed,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let mut sid = ptr::null_mut();
+        if ConvertSidToStringSidW(user[0] as Handle, &mut sid) == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut len = 0;
+        while *sid.add(len) != 0 {
+            len += 1;
+        }
+        let sid_text = String::from_utf16_lossy(std::slice::from_raw_parts(sid, len));
+        LocalFree(sid.cast());
+        let sddl: Vec<u16> = format!("D:P(A;;GA;;;{sid_text})\0")
+            .encode_utf16()
+            .collect();
+        let mut descriptor = ptr::null_mut();
+        if ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            ptr::null_mut(),
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let attrs = SecurityAttributes {
+            length: size_of::<SecurityAttributes>() as u32,
+            descriptor,
+            inherit: 0,
+        };
+        let result = tempfile::Builder::new().make_in(parent, |path| {
+            let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+            let handle = CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                &attrs,
+                CREATE_NEW,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut(),
+            );
+            if handle == INVALID_HANDLE_VALUE {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(fs::File::from_raw_handle(handle))
+        });
+        LocalFree(descriptor);
+        result
+    }
+}
+
 pub(crate) fn data_dir(root: &Path) -> PathBuf {
     root.join("data")
 }
@@ -162,6 +320,37 @@ pub(crate) fn ai_socket_dir(root: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_config_rejects_linked_ancestors_and_replaces_with_private_file() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("real/sub");
+        fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("mcp.json");
+        fs::write(&target, "old config").unwrap();
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).unwrap();
+        symlink(root.path().join("real"), root.path().join("link")).unwrap();
+
+        let alias = root.path().join("link/sub/mcp.json");
+        let alias = alias.to_str().unwrap();
+        assert!(!check_mcp_config_path(alias));
+        assert!(write_mcp_config(alias, "must not write").is_err());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "old config");
+
+        let temporary = private_mcp_temp(&dir).unwrap();
+        assert_eq!(
+            temporary.as_file().metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        write_mcp_config(target.to_str().unwrap(), "new config").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "new config");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 
     #[test]
     fn userdata_layout_separates_settings_data_and_logs() {

@@ -1811,6 +1811,23 @@ inline bool Window::check() {
         if (!secret->text().isEmpty() || body->toPlainText() != sampleKey || !submit->isEnabled() ||
             eye->isChecked() || !eye->isEnabled() || body->placeholderText().contains("한글 key"))
             return uiCheckFailed(__LINE__);
+        auto *keyAccess = QAccessible::queryAccessibleInterface(body);
+        if (!keyAccess || keyAccess->textInterface() || keyAccess->editableTextInterface() ||
+            keyAccess->valueInterface() || !keyAccess->text(QAccessible::Value).isEmpty())
+            return uiCheckFailed(__LINE__);
+        if (QGuiApplication::platformName() == "offscreen") {
+            // A UTF-8 byte limit must also apply to the editor's standard paste path.
+            QApplication::clipboard()->setText(QString(KeyBody::maxPasteBytes / 2 + 1, QChar(0x00e9)));
+            body->selectAll();
+            body->paste();
+            if (body->toPlainText() != sampleKey)
+                return uiCheckFailed(__LINE__);
+            QApplication::clipboard()->setText(sampleKey);
+            body->paste();
+            if (body->toPlainText() != sampleKey)
+                return uiCheckFailed(__LINE__);
+            QApplication::clipboard()->clear();
+        }
         const auto masked = body->grab().toImage();
         if (QGuiApplication::platformName() == "offscreen") {
             body->selectAll();
@@ -2724,6 +2741,31 @@ inline bool Window::check() {
             session.finishWrite();
             if (session.outputFailed)
                 return uiCheckFailed(__LINE__);
+            bool confirmedReset = false;
+            dialogs.inspect = [&](QDialog *d) {
+                for (auto *button : d->findChildren<QPushButton *>()) {
+                    if (button->text() == UiText::tr("Change master password")) {
+                        dialogs.inspect = [&](QDialog *masterDialog) {
+                            auto *reset = masterDialog->findChild<QPushButton *>("resetMaster");
+                            auto *yes = masterDialog->findChild<QPushButton *>("resetYes");
+                            if (reset && yes) {
+                                reset->click();
+                                yes->click();
+                                confirmedReset = true;
+                            } else {
+                                masterDialog->reject();
+                            }
+                        };
+                        button->click();
+                        break;
+                    }
+                }
+                d->reject();
+            };
+            access.manage(&main);
+            if (!confirmedReset || access.vault->initialized() || session.ai->status().locked ||
+                !vaultBtn->isHidden())
+                return uiCheckFailed(__LINE__);
             access.accessChanged = {};
             session.config["workspace_mode"] = 0;
             session.reconfigure(true);
@@ -2816,6 +2858,65 @@ inline bool Window::check() {
         if (!lockedDialogOk || !unlockCallbackHit)
             return uiCheckFailed(__LINE__);
         desk.ai->set_screen_locked(false);
+        {
+            QTemporaryDir lockSandbox;
+            if (!lockSandbox.isValid())
+                return uiCheckFailed(__LINE__);
+            Accounts lockAccess(lockSandbox.path(), 0);
+            lockAccess.lockedHook = [&] { desk.ai->set_locked(true); };
+
+            bool enableCalled = false;
+            bool confirmationClosed = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto *toggle = d->findChild<QPushButton *>("aiToggleServer");
+                if (!toggle) {
+                    d->reject();
+                    return;
+                }
+                dialogs.inspect = [&](QDialog *nested) {
+                    auto *confirm = qobject_cast<QMessageBox *>(nested);
+                    lockAccess.lock();
+                    confirmationClosed = confirm && confirm->property("aiDialog").toBool() &&
+                                         !confirm->isVisible();
+                    // Even an accepted return after locking cannot enable the API.
+                    nested->done(QMessageBox::Yes);
+                };
+                toggle->click();
+            };
+            manageAiSharing(this, *desk.ai, false, {}, {}, false, [&](bool) {
+                enableCalled = true;
+                return true;
+            });
+            desk.ai->set_locked(false);
+            if (!confirmationClosed || enableCalled)
+                return uiCheckFailed(__LINE__);
+
+            const auto path = lockSandbox.filePath("must-not-save.json");
+            bool pickerClosed = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto *include = d->findChild<QCheckBox *>("aiMcpIncludeCode");
+                auto *save = d->findChild<QPushButton *>("aiMcpSaveFile");
+                if (!include || !save) {
+                    d->reject();
+                    return;
+                }
+                include->setChecked(true);
+                dialogs.inspect = [&](QDialog *nested) {
+                    auto *picker = qobject_cast<QFileDialog *>(nested);
+                    if (picker)
+                        picker->selectFile(path);
+                    lockAccess.lock();
+                    pickerClosed = picker && picker->property("aiDialog").toBool() &&
+                                   !picker->isVisible();
+                    nested->done(QDialog::Accepted);
+                };
+                save->click();
+            };
+            configureMcpJson(this, *desk.ai, desk.root, false);
+            desk.ai->set_locked(false);
+            if (!pickerClosed || QFileInfo::exists(path))
+                return uiCheckFailed(__LINE__);
+        }
         {
             // MCP JSON generation, merge preservation, validation, file save & symlink rejection.
             const auto customEntry =
@@ -3257,6 +3358,26 @@ inline bool Window::check() {
                         d->reject();
                         return;
                     }
+                    // Changing the output scope must restart the (shortened test) cooldown.
+                    auto *lines = d->findChild<QSpinBox *>("aiRecentLines");
+                    if (!lines) {
+                        d->reject();
+                        return;
+                    }
+                    lines->stepUp();
+                    preview->setPlainText(QStringLiteral("different safe line"));
+                    if (approveBtn->isEnabled() ||
+                        !hint->text().contains(QStringLiteral("후 승인 가능"))) {
+                        d->reject();
+                        return;
+                    }
+                    waitEnable.restart();
+                    while (!approveBtn->isEnabled() && waitEnable.elapsed() < 1200)
+                        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+                    if (!approveBtn->isEnabled()) {
+                        d->reject();
+                        return;
+                    }
                     // M5: control/escape sequence disables approve
                     preview->setPlainText(QStringLiteral("\x1b[31mred\x1b[0m"));
                     if (approveBtn->isEnabled() || !warn->isVisible()) {
@@ -3274,6 +3395,33 @@ inline bool Window::check() {
                 };
                 reviewAiRequest(this, *desk.ai, req, {testPage}, testPage, {}, 250);
                 const auto deniedRes = fut.get();
+                if (dialogOk && !deniedRes["ok"].toBool()) {
+                    auto failFuture = requestSnapshot(31);
+                    const auto failReq = waitPending();
+                    bool warningOk = false;
+                    if (!failReq.request_id.empty()) {
+                        desk.ai->invalidate_session(testPage->core->state().id);
+                        dialogs.inspect = [&](QDialog *d) {
+                            auto *preview = d->findChild<QPlainTextEdit *>("aiPreviewText");
+                            auto *approve = d->findChild<QPushButton *>("aiApprove");
+                            auto *watch = d->findChild<QTimer *>(QString(), Qt::FindDirectChildrenOnly);
+                            if (!preview || !approve || !watch) {
+                                d->reject();
+                                return;
+                            }
+                            preview->setPlainText("test output");
+                            dialogs.inspect = [&, watch](QDialog *nested) {
+                                auto *warning = qobject_cast<QMessageBox *>(nested);
+                                warningOk = warning && warning->property("aiDialog").toBool() &&
+                                            !watch->isActive();
+                                nested->accept();
+                            };
+                            approve->click();
+                        };
+                        reviewAiRequest(this, *desk.ai, failReq, {testPage}, testPage, {}, 0);
+                    }
+                    dialogOk = warningOk && !failFuture.get()["ok"].toBool();
+                }
                 delete testPage;
                 if (!dialogOk || deniedRes["ok"].toBool()) {
                     ::close(fd);

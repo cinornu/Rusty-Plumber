@@ -147,6 +147,8 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
             lock();
             if (!vault->reset_accounts())
                 failure(parent);
+            else if (accessChanged)
+                accessChanged();
         });
         connect(&box, &QDialogButtonBox::rejected, &d, &QDialog::reject);
         connect(&box, &QDialogButtonBox::accepted, &d, [&] {
@@ -349,11 +351,21 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         if (accessChanged)
             accessChanged();
         for (auto widget : QApplication::topLevelWidgets()) {
-            if (auto dialog = qobject_cast<QDialog *>(widget);
-                dialog && (dialog->property("accountDialog").toBool() ||
-                           dialog->property("aiApprovalDialog").toBool() ||
-                           dialog->property("aiDialog").toBool()))
+            auto *dialog = qobject_cast<QDialog *>(widget);
+            if (!dialog)
+                continue;
+            if (dialog->property("accountDialog").toBool() ||
+                dialog->property("aiApprovalDialog").toBool()) {
                 dialog->reject();
+                continue;
+            }
+            // QFileDialog can create its own modal overwrite confirmation.
+            for (QWidget *owner = dialog; owner; owner = owner->parentWidget()) {
+                if (owner->property("aiDialog").toBool()) {
+                    dialog->reject();
+                    break;
+                }
+            }
         }
     }
     void startupLogin() {

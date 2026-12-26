@@ -8,7 +8,6 @@
 #include <QJsonParseError>
 #include <QPlainTextEdit>
 #include <QRegularExpression>
-#include <QSaveFile>
 #include <functional>
 
 inline bool isValidMcpServerKey(const QString &key) {
@@ -87,9 +86,26 @@ inline bool mergeMcpConfigJson(const QString &existingText, const QString &serve
     return true;
 }
 
+inline QString chooseMcpConfigFile(QDialog &parent, const QString &title,
+                                   const QString &suggested, bool save) {
+    QFileDialog dialog(&parent);
+    // Use Qt widgets so locking can reject the picker and its overwrite prompt.
+    dialog.setOptions(QFileDialog::DontUseNativeDialog | QFileDialog::DontResolveSymlinks);
+    dialog.setProperty("aiDialog", true);
+    dialog.setWindowTitle(title);
+    dialog.setNameFilter(UiText::tr("JSON files (*.json);;All files (*)"));
+    dialog.setAcceptMode(save ? QFileDialog::AcceptSave : QFileDialog::AcceptOpen);
+    dialog.setFileMode(save ? QFileDialog::AnyFile : QFileDialog::ExistingFile);
+    if (QFileInfo(suggested).isDir())
+        dialog.setDirectory(suggested);
+    else
+        dialog.selectFile(suggested);
+    return dialog.exec() == QDialog::Accepted ? dialog.selectedFiles().value(0) : QString();
+}
+
 inline bool loadMcpConfigFile(const QString &path, QString &textOut, QString &errorOut) {
     const QFileInfo fi(path);
-    if (fi.isSymLink() || QFileInfo(fi.absolutePath()).isSymLink()) {
+    if (!check_mcp_config_path(rs(path))) {
         errorOut = UiText::tr("Refusing to read through a symbolic link.");
         return false;
     }
@@ -118,31 +134,13 @@ inline bool loadMcpConfigFile(const QString &path, QString &textOut, QString &er
 }
 
 inline bool saveMcpConfigFile(const QString &path, const QString &jsonText, QString &errorOut) {
-    const QFileInfo fi(path);
-    if (fi.isSymLink() || QFileInfo(fi.absolutePath()).isSymLink()) {
+    if (!check_mcp_config_path(rs(path))) {
         errorOut = UiText::tr("Refusing to write through a symbolic link.");
         return false;
     }
-    QSaveFile out(path);
-    if (!out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-        errorOut = UiText::tr("Could not write to the configuration file.");
-        return false;
-    }
-    const QByteArray bytes = jsonText.toUtf8();
-    if (out.write(bytes) != bytes.size()) {
-        out.cancelWriting();
-        errorOut = UiText::tr("Could not save the configuration file.");
-        return false;
-    }
-#ifndef Q_OS_WIN
-    if (!out.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner)) {
-        out.cancelWriting();
-        errorOut = UiText::tr("Could not set private permissions on the configuration file.");
-        return false;
-    }
-#endif
-    if (!out.commit()) {
-        out.cancelWriting();
+    try {
+        write_mcp_config(rs(path), rs(jsonText));
+    } catch (const std::exception &) {
         errorOut = UiText::tr("Could not save the configuration file.");
         return false;
     }
@@ -452,10 +450,9 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
         }
     });
     QObject::connect(&loadBtn, &QPushButton::clicked, &d, [&] {
-        const QString path = QFileDialog::getOpenFileName(
-            &d, UiText::tr("Load MCP config JSON"), lastFilePath,
-            UiText::tr("JSON files (*.json);;All files (*)"));
-        if (path.isEmpty())
+        const QString path = chooseMcpConfigFile(
+            d, UiText::tr("Load MCP config JSON"), lastFilePath, false);
+        if (!d.isVisible() || hub.status().locked || path.isEmpty())
             return;
         QString text;
         QString err;
@@ -528,6 +525,12 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
             UiText::tr("Applied MCP JSON settings for \"%1\".").arg(parsedKey));
     });
     QObject::connect(&saveBtn, &QPushButton::clicked, &d, [&] {
+        const QString suggested =
+            lastFilePath.isEmpty() ? QStringLiteral("mcp-config.json") : lastFilePath;
+        const QString path = chooseMcpConfigFile(
+            d, UiText::tr("Save MCP config JSON"), suggested, true);
+        if (!d.isVisible() || hub.status().locked || path.isEmpty())
+            return;
         QString merged;
         QString err;
         if (!mergeMcpConfigJson(inputEdit.toPlainText(), serverKeyEdit.text(), currentEntry(),
@@ -535,13 +538,6 @@ inline void configureMcpJson(QWidget *parent, AiHub &hub, const QString &dataDir
             statusLabel.setText(err);
             return;
         }
-        const QString suggested =
-            lastFilePath.isEmpty() ? QStringLiteral("mcp-config.json") : lastFilePath;
-        const QString path = QFileDialog::getSaveFileName(
-            &d, UiText::tr("Save MCP config JSON"), suggested,
-            UiText::tr("JSON files (*.json);;All files (*)"));
-        if (path.isEmpty())
-            return;
         if (saveMcpConfigFile(path, merged, err)) {
             lastFilePath = path;
             inputEdit.setPlainText(merged);
@@ -757,14 +753,17 @@ inline void manageAiSharing(QWidget *parent, AiHub &hub, bool configEnabled = tr
             return;
         const bool wantEnable = !configEnabled;
         if (wantEnable) {
-            if (QMessageBox::question(
-                    &d, UiText::tr("AI read-only API"),
-                    UiText::tr("Enable the AI read-only output API? Paired local tools can request a "
-                               "one-time copy of selected or recent terminal output after your "
-                               "approval. External/cloud sharing requires separate consent."),
-                    QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes) {
+            QMessageBox confirm(
+                QMessageBox::Question, UiText::tr("AI read-only API"),
+                UiText::tr("Enable the AI read-only output API? Paired local tools can request a "
+                           "one-time copy of selected or recent terminal output after your "
+                           "approval. External/cloud sharing requires separate consent."),
+                QMessageBox::Yes | QMessageBox::No, &d);
+            confirm.setProperty("aiDialog", true);
+            confirm.setDefaultButton(QMessageBox::No);
+            const int answer = confirm.exec();
+            if (!d.isVisible() || hub.status().locked || answer != QMessageBox::Yes)
                 return;
-            }
         }
         if (setApiEnabled(wantEnable))
             configEnabled = wantEnable;
@@ -953,24 +952,29 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
         return sameTarget(entry->id, st.id) && st.phase == entry->phase;
     };
 
-    auto updateMetaAndButtons = [&] {
-        const auto text = editor.toPlainText();
-        const auto bytes = text.toUtf8().size();
-        const auto check = ai_sanitize_text(rs(text), 500);
-        const bool previewMismatch = check.truncated || (qs(check.text) != text);
+    bool previewTruncated = false;
+    bool previewMismatch = false;
+    bool hasText = false;
+    auto updateMetaAndButtons = [&](bool previewChanged) {
+        if (previewChanged) {
+            const auto text = editor.toPlainText();
+            const auto bytes = text.toUtf8().size();
+            const auto check = ai_sanitize_text(rs(text), 500);
+            previewTruncated = check.truncated;
+            previewMismatch = previewTruncated || (qs(check.text) != text);
+            hasText = !text.trimmed().isEmpty();
 
-        QStringList parts;
-        parts << UiText::tr("%1 lines").arg(check.lines);
-        parts << UiText::tr("%1 bytes").arg(bytes);
-        if (initialTruncated || check.truncated)
-            parts << UiText::tr("Truncated");
-        if (check.sensitive_hint)
-            parts << UiText::tr("Possible sensitive data detected");
-        metaLabel.setText(parts.join(QStringLiteral(" · ")));
+            QStringList parts;
+            parts << UiText::tr("%1 lines").arg(check.lines);
+            parts << UiText::tr("%1 bytes").arg(bytes);
+            if (initialTruncated || previewTruncated)
+                parts << UiText::tr("Truncated");
+            if (check.sensitive_hint)
+                parts << UiText::tr("Possible sensitive data detected");
+            metaLabel.setText(parts.join(QStringLiteral(" · ")));
+        }
 
-        const auto *entry = currentEntry();
-        const bool targetValid = targetStillValid(entry);
-        const bool hasText = !text.trimmed().isEmpty();
+        const bool targetValid = targetStillValid(currentEntry());
         const qint64 remMs = remainingApproveMs();
         const bool cooldownDone = remMs == 0;
         const int remSecs = int((remMs + 999) / 1000);
@@ -984,7 +988,7 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
         bool canCleanup = false;
         if (!targetValid) {
             warning = UiText::tr("The selected session closed, locked, or changed. Approval is disabled.");
-        } else if (check.truncated) {
+        } else if (previewTruncated) {
             warning = UiText::tr("Edited text exceeds the 500-line or 64 KiB limit. Shorten or apply cleanup before approving.");
             canCleanup = true;
         } else if (previewMismatch) {
@@ -1010,14 +1014,15 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
             editor.clear();
         }
         populating = false;
-        updateMetaAndButtons();
+        approveTimer.restart();
+        updateMetaAndButtons(true);
     };
 
     QObject::connect(&targetCombo, &QComboBox::currentIndexChanged, &d, reloadOutput);
     QObject::connect(&linesSpin, &QSpinBox::valueChanged, &d, reloadOutput);
     QObject::connect(&editor, &QPlainTextEdit::textChanged, &d, [&] {
         if (!populating)
-            updateMetaAndButtons();
+            updateMetaAndButtons(true);
     });
     QObject::connect(&applySanitizedBtn, &QPushButton::clicked, &d, [&] {
         const auto text = editor.toPlainText();
@@ -1027,8 +1032,9 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
         populating = true;
         editor.setPlainText(qs(check.text));
         populating = false;
-        updateMetaAndButtons();
+        updateMetaAndButtons(true);
     });
+    QTimer watchTimer(&d);
     QObject::connect(&approveBtn, &QPushButton::clicked, &d, [&] {
         const auto *entry = currentEntry();
         const auto text = editor.toPlainText();
@@ -1037,7 +1043,7 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
         if (hub.status().locked || !hub.has_pending(req.request_id) ||
             !targetStillValid(entry) || previewMismatch || text.trimmed().isEmpty() ||
             remainingApproveMs() > 0) {
-            updateMetaAndButtons();
+            updateMetaAndButtons(true);
             return;
         }
         if (hub.approve(req.request_id, entry->id, rs(text), true, initialTruncated,
@@ -1045,23 +1051,26 @@ inline void reviewAiRequest(QWidget *parent, AiHub &hub, const AiPending &req,
             approved = true;
             d.accept();
         } else {
-            QMessageBox::warning(
-                &d, UiText::tr("AI sharing"),
+            watchTimer.stop();
+            QMessageBox warning(
+                QMessageBox::Warning, UiText::tr("AI sharing"),
                 UiText::tr("Could not approve this request because the session closed, "
-                           "locked, or expired."));
+                           "locked, or expired."),
+                QMessageBox::Ok, &d);
+            warning.setProperty("aiDialog", true);
+            warning.exec();
             d.reject();
         }
     });
     QObject::connect(&denyBtn, &QPushButton::clicked, &d, &QDialog::reject);
 
-    QTimer watchTimer(&d);
     watchTimer.setInterval(100);
     QObject::connect(&watchTimer, &QTimer::timeout, &d, [&] {
         if (!hub.has_pending(req.request_id) || hub.status().locked) {
             d.reject();
             return;
         }
-        updateMetaAndButtons();
+        updateMetaAndButtons(false);
     });
     watchTimer.start();
 

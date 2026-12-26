@@ -1,12 +1,19 @@
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
+    future::Future,
     io::{self, BufRead, Write},
     path::{Path, PathBuf},
+    pin::Pin,
     time::Duration,
 };
-use tokio::io::{AsyncWriteExt, BufReader};
+use tokio::{
+    io::{AsyncWriteExt, BufReader},
+    sync::{Mutex, mpsc},
+};
 use zeroize::Zeroizing;
 
+const MAX_QUEUED_TOOLS: usize = 16;
 const MAX_STDIO_LINE_BYTES: usize = 64 * 1024;
 // 64 KiB payload worst-case JSON escaping (e.g. quotes/backslashes 2x -> 128 KiB) plus envelope.
 const MAX_IPC_RESP_BYTES: usize = 256 * 1024;
@@ -80,28 +87,74 @@ pub fn run_stdio(root: Option<&Path>) -> io::Result<i32> {
     let cfg = McpConfig::from_env(&root);
     let stdin = io::stdin();
     let stdout = io::stdout();
-    Ok(match handle_mcp_stream(stdin.lock(), stdout.lock(), &cfg) {
-        Ok(()) => 0,
-        Err(_) => 1,
-    })
+    Ok(
+        match handle_mcp_stream(io::BufReader::new(stdin), stdout.lock(), &cfg) {
+            Ok(()) => 0,
+            Err(_) => 1,
+        },
+    )
 }
 
-pub fn handle_mcp_stream<R: BufRead, W: Write>(
+pub fn handle_mcp_stream<R: BufRead + Send + 'static, W: Write>(
     mut reader: R,
-    mut writer: W,
+    writer: W,
     cfg: &McpConfig,
 ) -> io::Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    let mut paired: Option<PairedSession> = None;
-    let mut raw = Vec::with_capacity(1024);
-    loop {
-        raw.clear();
-        let n = read_bounded_sync(&mut reader, &mut raw, MAX_STDIO_LINE_BYTES)?;
-        if n == 0 {
-            break;
+    let (tx, rx) = mpsc::channel(MAX_QUEUED_TOOLS);
+    std::thread::Builder::new().spawn(move || {
+        loop {
+            let mut raw = Vec::with_capacity(1024);
+            match read_bounded_sync(&mut reader, &mut raw, MAX_STDIO_LINE_BYTES) {
+                Ok(0) => break,
+                Ok(_) => {
+                    if tx.blocking_send(Ok(raw)).is_err() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    let _ = tx.blocking_send(Err(err));
+                    break;
+                }
+            }
         }
+    })?;
+    rt.block_on(dispatch_mcp_stream(rx, writer, cfg))
+}
+
+async fn dispatch_mcp_stream<W: Write>(
+    mut input: mpsc::Receiver<io::Result<Vec<u8>>>,
+    mut writer: W,
+    cfg: &McpConfig,
+) -> io::Result<()> {
+    type ToolCall<'a> = (Value, Pin<Box<dyn Future<Output = Value> + 'a>>);
+    let paired = Mutex::new(None);
+    let mut active: Option<ToolCall<'_>> = None;
+    let mut queued = VecDeque::<(Value, Value)>::new();
+    loop {
+        if active.is_none()
+            && let Some((id, params)) = queued.pop_front()
+        {
+            active = Some((
+                id.clone(),
+                Box::pin(handle_tool_call(id, params, cfg, &paired)),
+            ));
+        }
+        let raw = tokio::select! {
+            biased;
+            reply = async { active.as_mut().unwrap().1.as_mut().await }, if active.is_some() => {
+                active = None;
+                write_json(&mut writer, &reply)?;
+                continue;
+            }
+            next = input.recv() => match next {
+                Some(raw) => raw?,
+                // Dropping the active future closes its IPC stream and cancels the approval.
+                None => break,
+            },
+        };
         let Ok(text) = std::str::from_utf8(&raw) else {
             write_json(
                 &mut writer,
@@ -135,11 +188,20 @@ pub fn handle_mcp_stream<R: BufRead, W: Write>(
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
 
-        if id.is_none() {
-            // JSON-RPC notification (e.g., notifications/initialized): no response.
-            continue;
-        }
-        let id = id.unwrap();
+        let Some(id) = id else {
+            if method == "notifications/cancelled"
+                && let Some(id) = params.get("requestId")
+            {
+                if active
+                    .as_ref()
+                    .is_some_and(|(active_id, _)| active_id == id)
+                {
+                    active = None;
+                }
+                queued.retain(|(queued_id, _)| queued_id != id);
+            }
+            continue; // JSON-RPC notifications have no response.
+        };
         let reply = match method {
             "initialize" => {
                 let requested = params
@@ -205,7 +267,15 @@ pub fn handle_mcp_stream<R: BufRead, W: Write>(
                     }]
                 }
             }),
-            "tools/call" => handle_tool_call(id, params, cfg, &rt, &mut paired),
+            "tools/call" if queued.len() < MAX_QUEUED_TOOLS => {
+                queued.push_back((id, params));
+                continue;
+            }
+            "tools/call" => json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "error": { "code": -32000, "message": "Too many pending tool calls" }
+            }),
             _ => json!({
                 "jsonrpc": "2.0",
                 "id": id,
@@ -217,12 +287,11 @@ pub fn handle_mcp_stream<R: BufRead, W: Write>(
     Ok(())
 }
 
-fn handle_tool_call(
+async fn handle_tool_call(
     id: Value,
     params: Value,
     cfg: &McpConfig,
-    rt: &tokio::runtime::Runtime,
-    paired: &mut Option<PairedSession>,
+    paired: &Mutex<Option<PairedSession>>,
 ) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     if name != "read_approved_terminal_output" {
@@ -323,7 +392,8 @@ fn handle_tool_call(
         });
     }
 
-    match rt.block_on(fetch_approved_snapshot(cfg, paired, scope, lines, purpose)) {
+    let mut paired = paired.lock().await;
+    match fetch_approved_snapshot(cfg, &mut paired, scope, lines, purpose).await {
         Ok(snapshot) => {
             let text = snapshot
                 .get("text")
@@ -676,6 +746,34 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[cfg(unix)]
+    fn open_test_stdio(
+        cfg: McpConfig,
+    ) -> (
+        io::BufReader<std::os::unix::net::UnixStream>,
+        std::thread::JoinHandle<()>,
+    ) {
+        use std::os::unix::net::UnixStream;
+        let (client, server) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        let worker = std::thread::spawn(move || {
+            let input = io::BufReader::new(server.try_clone().unwrap());
+            handle_mcp_stream(input, server, &cfg).unwrap();
+        });
+        (io::BufReader::new(client), worker)
+    }
+
+    #[cfg(unix)]
+    fn read_test_replies(client: &mut impl BufRead, count: usize) -> String {
+        let mut output = String::new();
+        for _ in 0..count {
+            assert_ne!(client.read_line(&mut output).unwrap(), 0);
+        }
+        output
+    }
+
+    #[cfg(unix)]
     #[test]
     fn t28_mcp_stdio_roundtrip_and_disconnect_safety() {
         let dir = tempfile::tempdir().unwrap();
@@ -706,12 +804,8 @@ mod tests {
         .join("\n")
             + "\n";
 
-        let cfg_clone = cfg.clone();
-        let handle = std::thread::spawn(move || {
-            let mut out = Vec::new();
-            handle_mcp_stream(io::Cursor::new(input.into_bytes()), &mut out, &cfg_clone).unwrap();
-            String::from_utf8(out).unwrap()
-        });
+        let (mut client, handle) = open_test_stdio(cfg.clone());
+        client.get_mut().write_all(input.as_bytes()).unwrap();
 
         // Approve both calls (id 6 and id 7) and verify pairing is reused (paired_clients stays 1).
         for body in ["cargo build ok\nwarning: sample", "second call reused"] {
@@ -739,7 +833,9 @@ mod tests {
             ));
         }
 
-        let output = handle.join().unwrap();
+        let output = read_test_replies(&mut client, 7);
+        drop(client);
+        handle.join().unwrap();
         let replies: Vec<Value> = output
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -780,10 +876,74 @@ mod tests {
         })
         .to_string()
             + "\n";
-        let mut out2 = Vec::new();
-        handle_mcp_stream(io::Cursor::new(call_offline.into_bytes()), &mut out2, &cfg).unwrap();
-        let err_reply: Value = serde_json::from_slice(&out2).unwrap();
+        let (mut client, handle) = open_test_stdio(cfg);
+        client.get_mut().write_all(call_offline.as_bytes()).unwrap();
+        let out2 = read_test_replies(&mut client, 1);
+        drop(client);
+        handle.join().unwrap();
+        let err_reply: Value = serde_json::from_str(&out2).unwrap();
         assert_eq!(err_reply["result"]["isError"], true);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mcp_stdio_ping_and_matching_cancel_during_approval_and_eof() {
+        use std::net::Shutdown;
+        let dir = tempfile::tempdir().unwrap();
+        let mut hub = crate::ai::new_ai_hub(dir.path().to_str().unwrap().to_owned());
+        assert!(hub.set_enabled(true));
+        let (mut client, worker) = open_test_stdio(McpConfig {
+            endpoint: hub.status().endpoint,
+            pairing_code: Zeroizing::new(hub.pairing_code()),
+            client_name: "MCP stdio test".into(),
+            destination: "external".into(),
+            destination_detail: "MCP stdio test".into(),
+        });
+        let wait_against_deadline = |predicate: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !predicate() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        for id in ["cancel-me", "eof-me"] {
+            writeln!(
+                client.get_mut(),
+                "{}",
+                json!({"jsonrpc":"2.0", "id":id, "method":"tools/call",
+                       "params":{"name":"read_approved_terminal_output"}})
+            )
+            .unwrap();
+            wait_against_deadline(&|| !hub.next_pending().request_id.is_empty());
+            let pending_id = hub.next_pending().request_id;
+            writeln!(
+                client.get_mut(),
+                "{}
+{}",
+                json!({"jsonrpc":"2.0", "method":"notifications/cancelled",
+                       "params":{"requestId":99}}),
+                json!({"jsonrpc":"2.0", "id":9, "method":"ping"})
+            )
+            .unwrap();
+            let reply: Value = serde_json::from_str(&read_test_replies(&mut client, 1)).unwrap();
+            assert_eq!(reply, json!({"jsonrpc":"2.0", "id":9, "result":{}}));
+            assert!(hub.has_pending(pending_id.clone()));
+
+            if id == "cancel-me" {
+                writeln!(
+                    client.get_mut(),
+                    "{}",
+                    json!({"jsonrpc":"2.0", "method":"notifications/cancelled",
+                           "params":{"requestId":id}})
+                )
+                .unwrap();
+            } else {
+                client.get_mut().shutdown(Shutdown::Write).unwrap();
+                assert_eq!(client.read_line(&mut String::new()).unwrap(), 0);
+            }
+            wait_against_deadline(&|| !hub.has_pending(pending_id.clone()));
+        }
+        worker.join().unwrap();
     }
 
     #[test]
@@ -921,18 +1081,8 @@ mod tests {
         })
         .to_string()
             + "\n";
-        let cfg_t = McpConfig {
-            endpoint: cfg.endpoint.clone(),
-            pairing_code: cfg.pairing_code.clone(),
-            client_name: cfg.client_name.clone(),
-            destination: cfg.destination.clone(),
-            destination_detail: cfg.destination_detail.clone(),
-        };
-        let handle = std::thread::spawn(move || {
-            let mut out = Vec::new();
-            handle_mcp_stream(io::Cursor::new(call.into_bytes()), &mut out, &cfg_t).unwrap();
-            String::from_utf8(out).unwrap()
-        });
+        let (mut client, handle) = open_test_stdio(cfg);
+        client.get_mut().write_all(call.as_bytes()).unwrap();
 
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         let pending = loop {
@@ -957,7 +1107,9 @@ mod tests {
             true
         ));
 
-        let output = handle.join().unwrap();
+        let output = read_test_replies(&mut client, 1);
+        drop(client);
+        handle.join().unwrap();
         let reply: Value = serde_json::from_str(output.trim()).unwrap();
         assert!(reply["result"].get("isError").is_none());
         assert_eq!(reply["result"]["content"][0]["text"], payload);

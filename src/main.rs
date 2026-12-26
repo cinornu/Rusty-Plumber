@@ -9,6 +9,7 @@ mod monitor;
 mod paths;
 use ai::{AiHub, new_ai_hub, sanitize_and_cap as ai_sanitize_text};
 use book::{Book, open_book};
+use paths::{check_mcp_config_path, write_mcp_config};
 use std::{
     io,
     path::{Path, PathBuf},
@@ -408,6 +409,8 @@ mod ffi {
         fn deny(self: &AiHub, request_id: String);
         fn status(self: &AiHub) -> AiStatus;
         fn ai_sanitize_text(raw: &str, max_lines: u32) -> AiExtract;
+        fn check_mcp_config_path(path: &str) -> bool;
+        fn write_mcp_config(path: &str, json: &str) -> Result<()>;
         type Recovery;
         fn open_recovery(root: String) -> Result<Box<Recovery>>;
         fn read_workspace(self: &Recovery) -> Result<String>;

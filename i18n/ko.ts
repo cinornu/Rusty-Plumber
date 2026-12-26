@@ -2204,16 +2204,8 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
         <translation>심볼릭 링크 경로에는 파일을 저장하지 않습니다.</translation>
     </message>
     <message>
-        <source>Could not write to the configuration file.</source>
-        <translation>설정 파일에 쓸 수 없습니다.</translation>
-    </message>
-    <message>
         <source>Could not save the configuration file.</source>
         <translation>설정 파일을 저장하지 못했습니다.</translation>
-    </message>
-    <message>
-        <source>Could not set private permissions on the configuration file.</source>
-        <translation>설정 파일에 개인 전용 권한을 지정하지 못했습니다.</translation>
     </message>
     <message>
         <source>External / Cloud (always asks consent)</source>
