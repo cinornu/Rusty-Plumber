@@ -1,7 +1,7 @@
 ﻿#requires -Version 7.0
 <#
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1
-    pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release -SingleExe
+    pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release -StaticQt
     pwsh -NoProfile -File .\scripts\Invoke-WindowsBuild.ps1 release -StaticQt -StaticCrt
     같은 폴더의 build-windows.ps1이 실제 빌드를 담당한다.
@@ -12,7 +12,6 @@ param(
     [ValidateSet('test', 'release')]
     [string] $Mode = 'test',
     [string] $Qmake = 'C:\Qt\6.12.1\msvc2022_64\bin\qmake.exe',
-    [switch] $SingleExe,
     [switch] $StaticQt,
     [switch] $StaticCrt,
     [switch] $AllowMissingQtTranslations
@@ -20,9 +19,6 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-if ($StaticQt -and $SingleExe) {
-    throw '-StaticQt와 -SingleExe는 함께 사용할 수 없습니다.'
-}
 if ($AllowMissingQtTranslations -and !$StaticQt) {
     throw '-AllowMissingQtTranslations는 -StaticQt와 함께 사용해야 합니다.'
 }
@@ -95,7 +91,7 @@ try {
     # 같은 PowerShell에서 원본을 한 번만 호출한다. 원본의 throw는 아래 catch로 전달된다.
     # Cargo 진행 출력과 Write-Host의 생성 기록을 한 줄씩 보관해 실패해도 로그를 남긴다.
     $PSNativeCommandUseErrorActionPreference = $false
-    & $builder -Mode $Mode -Qmake $Qmake -SingleExe:$SingleExe -StaticQt:$StaticQt -StaticCrt:$StaticCrt -AllowMissingQtTranslations:$AllowMissingQtTranslations *>&1 |
+    & $builder -Mode $Mode -Qmake $Qmake -StaticQt:$StaticQt -StaticCrt:$StaticCrt -AllowMissingQtTranslations:$AllowMissingQtTranslations *>&1 |
         ForEach-Object {
             $line = [string]$_ -replace '\x1b\[[0-9;]*m', ''
             if ($_ -is [Management.Automation.WarningRecord]) { $line = "WARNING: $line" }
@@ -107,7 +103,6 @@ try {
     $action = '빌드 출력의 Created 경로와 패키지 필수 파일을 확인한다.'
     # 이전 실행에서 남은 파일을 이번 빌드 결과로 오인하지 않도록 한다.
     $files = @($zip)
-    if ($SingleExe) { $files += [IO.Path]::ChangeExtension($zip, '.exe') }
     foreach ($file in $files) {
         if ($messages -notcontains "Created $file") { throw "생성 기록 없음 $file" }
     }
@@ -180,11 +175,10 @@ try {
     Pop-Location
 }
 
-$details += $messages -match 'test result:|\.\.\. ignored|warning|경고|Skipping |Manifest interop |Verify install passed|Portable ZIP validated|DLL count|  DLL |Single EXE .* passed|Static Qt DLL imports|Qt Korean translations|Update channel ' |
+$details += $messages -match 'test result:|\.\.\. ignored|warning|경고|Skipping |Manifest interop |Verify install passed|Portable ZIP validated|DLL count|  DLL |Static Qt DLL imports|Qt Korean translations|Update channel ' |
     Select-Object -Unique
 $result = if ($status) { '실패' } else { '성공' }
 $heading = "## $started Windows x64 $Mode $result"
-if ($SingleExe) { $heading += ' (SingleExe)' }
 if ($StaticQt) { $heading += if ($StaticCrt) { ' (StaticQt/MT)' } else { ' (StaticQt/MD)' } }
 $entry = @('', $heading, '', '```text') + $details + @('```')
 $entry | Write-Host

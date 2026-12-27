@@ -5,7 +5,6 @@ param(
     [ValidateSet('test', 'release')]
     [string] $Mode,
     [string] $Qmake = $env:QMAKE,
-    [switch] $SingleExe,
     [switch] $StaticQt,
     [switch] $StaticCrt,
     [switch] $AllowMissingQtTranslations,
@@ -16,12 +15,9 @@ $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-function Assert-BuildOptions([string] $BuildMode, [bool] $UseSingleExe, [bool] $UseStaticQt, [bool] $AllowMissingTrans, [bool] $UseStaticCrt = $false) {
+function Assert-BuildOptions([string] $BuildMode, [bool] $UseStaticQt, [bool] $AllowMissingTrans, [bool] $UseStaticCrt = $false) {
     if (!$BuildMode) {
         throw 'Specify -Mode test or release.'
-    }
-    if ($UseStaticQt -and $UseSingleExe) {
-        throw '-StaticQt and -SingleExe are mutually exclusive; static Qt already builds a single-EXE Portable ZIP without a launcher.'
     }
     if ($AllowMissingTrans -and !$UseStaticQt) {
         throw '-AllowMissingQtTranslations is only valid with -StaticQt.'
@@ -395,88 +391,18 @@ function Report-ManifestInteropTools() {
     }
 }
 
-function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler, [string] $AppVersion) {
-    $work = Join-Path $Stage 'single-exe'
-    $manifest = Join-Path $work 'files.sha256'
-    $launcher = Join-Path $work 'launcher.exe'
-    $output = [IO.Path]::ChangeExtension($Package, '.exe')
-    $oldTestRoot = $env:RP_PACKAGE_TEST_ROOT
-    $beforePath = $env:PATH
-    $beforePlugins = $env:QT_PLUGIN_PATH
-    $beforePlatformPlugins = $env:QT_QPA_PLATFORM_PLUGIN_PATH
-    $stagedRows = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | ForEach-Object {
-        [pscustomobject]@{
-            Rel = [IO.Path]::GetRelativePath($Stage, $_.FullName).Replace('\','/')
-            File = $_
-        }
-    })
-    [Array]::Sort($stagedRows, [Comparison[object]]{
-        param($a, $b)
-        [StringComparer]::Ordinal.Compare($a.Rel, $b.Rel)
-    })
-    $entries = foreach ($row in $stagedRows) {
-        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $row.File.FullName).Hash
-        "$digest $($row.Rel)"
-    }
-    New-Item -ItemType Directory -Path $work | Out-Null
-    Set-Content -LiteralPath $manifest -Value $entries -Encoding utf8NoBOM
-    $key = (Get-FileHash -Algorithm SHA256 -LiteralPath $manifest).Hash
-    Copy-Item -LiteralPath $Package -Destination "$work/package.zip"
-    $compression = Get-Item -Path "$env:SystemRoot/Microsoft.NET/assembly/GAC_MSIL/System.IO.Compression/v4.0_*/System.IO.Compression.dll" -ErrorAction SilentlyContinue |
-        Select-Object -First 1 -ExpandProperty FullName
-    if (!$compression) { $compression = 'System.IO.Compression.dll' }
-    # .NET Framework의 csc.exe가 혼합된 경로 구분자를 잘못 해석하므로 Windows 경로로 통일한다.
-    $source = Join-Path $PSScriptRoot 'windows-launcher.cs'
-    $icon = Join-Path $root 'assets\rusty-plumber.ico'
-    Push-Location -LiteralPath $work
-    try {
-        Invoke-Checked $Compiler @('/nologo','/target:winexe','/platform:x64','/optimize+',
-            '/codepage:65001',"/reference:$compression",'/out:launcher.exe',
-            '/resource:package.zip,package.zip','/resource:files.sha256,files.sha256',
-            "/win32icon:$icon",$source)
-        $env:RP_PACKAGE_TEST_ROOT = Join-Path $work 'cache'
-        $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-        $env:QT_PLUGIN_PATH = $null
-        $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
-        $cached = Join-Path $env:RP_PACKAGE_TEST_ROOT "$key/rusty-plumber.exe"
-        foreach ($pass in 'extract','reuse') {
-            Invoke-VerifyInstall $launcher $work $AppVersion
-            if ($pass -eq 'extract') {
-                $stamp = [datetime]::UtcNow.Date.AddDays(-1)
-                [IO.File]::SetLastWriteTimeUtc($cached, $stamp)
-            } elseif ([IO.File]::GetLastWriteTimeUtc($cached) -ne $stamp) {
-                throw 'Single EXE cache was not reused.'
-            }
-            Write-Host "Single EXE $pass passed"
-        }
-        Write-Host 'Single EXE verify-install passed'
-        if (Test-Path -LiteralPath (Join-Path $work 'userdata')) {
-            throw 'Single EXE verification unexpectedly created userdata directory.'
-        }
-        [IO.File]::Move($launcher, $output, $true)
-        Write-Host "Created $output"
-    } finally {
-        $env:RP_PACKAGE_TEST_ROOT = $oldTestRoot
-        $env:PATH = $beforePath
-        $env:QT_PLUGIN_PATH = $beforePlugins
-        $env:QT_QPA_PLATFORM_PLUGIN_PATH = $beforePlatformPlugins
-        Pop-Location
-    }
-}
-
 if ($CheckParser) {
-    Assert-BuildOptions 'release' $false $true $false $false
-    Assert-BuildOptions 'release' $false $true $false $true
-    Assert-BuildOptions 'release' $false $true $true $true
-    Assert-BuildOptions 'test' $true $false $false $false
+    Assert-BuildOptions 'release' $true $false $false
+    Assert-BuildOptions 'release' $true $false $true
+    Assert-BuildOptions 'release' $true $true $true
+    Assert-BuildOptions 'test' $false $false $false
     foreach ($badOpt in @(
-        @('release', $true, $true, $false, $false),
-        @('release', $false, $false, $true, $false),
-        @('release', $false, $false, $false, $true),
-        @('', $false, $true, $false, $false)
+        @('release', $false, $true, $false),
+        @('release', $false, $false, $true),
+        @('', $true, $false, $false)
     )) {
         $rejected = $false
-        try { Assert-BuildOptions $badOpt[0] $badOpt[1] $badOpt[2] $badOpt[3] $badOpt[4] } catch { $rejected = $true }
+        try { Assert-BuildOptions $badOpt[0] $badOpt[1] $badOpt[2] $badOpt[3] } catch { $rejected = $true }
         if (!$rejected) { throw "Invalid build option combination accepted: $($badOpt -join ',')" }
     }
     if (!(Test-StaticQtConfig "QT_CONFIG += release \`n static # ok")) { throw 'Static qconfig.pri rejected.' }
@@ -551,16 +477,10 @@ $stage = $null
 $probe = $null
 Push-Location -LiteralPath $root
 try {
-    Assert-BuildOptions $Mode $SingleExe.IsPresent $StaticQt.IsPresent $AllowMissingQtTranslations.IsPresent $StaticCrt.IsPresent
+    Assert-BuildOptions $Mode $StaticQt.IsPresent $AllowMissingQtTranslations.IsPresent $StaticCrt.IsPresent
     if (!$IsWindows) { throw 'Use the x64 Native Tools Command Prompt on Windows.' }
     $appVersion = Get-PackageVersion (Join-Path $root 'Cargo.toml')
     Test-UpdateChannelEnv
-    if ($SingleExe) {
-        $compiler = Join-Path $env:SystemRoot 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-        if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
-            throw 'Single EXE requires .NET Framework 4.8 x64 with csc.exe.'
-        }
-    }
     $reqTools = @('cl.exe', 'rc.exe', 'cargo.exe', 'rustc.exe')
     if ($StaticQt) { $reqTools += 'dumpbin.exe' }
     foreach ($tool in $reqTools) {
@@ -769,7 +689,6 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         )
         New-ValidatedPortableZip $stage $zip $requiredZipFiles
         Write-Host "Created $zip"
-        if ($SingleExe) { New-SingleExe $zip $stage $compiler $appVersion }
     }
 } finally {
     $env:PATH = $oldPath

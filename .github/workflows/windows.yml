@@ -20,10 +20,6 @@ on:
         options: [mt, md]
         default: mt
         required: true
-      single_exe:
-        description: "Also build a self-extracting C# EXE (dynamic mode only)"
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -37,17 +33,12 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Validate workflow inputs
+      - name: Configure static Qt prefix
         id: cfg
         shell: pwsh
         env:
-          QT_MODE: ${{ inputs.qt_mode }}
           CRT_MODE: ${{ inputs.crt_mode }}
-          SINGLE_EXE: ${{ inputs.single_exe }}
         run: |
-          if ($env:QT_MODE -eq 'static' -and $env:SINGLE_EXE -eq 'true') {
-            throw 'single_exe is only supported when qt_mode=dynamic; static mode already produces a 0-DLL single-EXE Portable ZIP.'
-          }
           $prefix = if ($env:CRT_MODE -eq 'mt') { 'C:\Qt\rp-static-min-mt-msvc2022_64' } else { 'C:\Qt\rp-static-min-msvc2022_64' }
           Add-Content -Path $env:GITHUB_OUTPUT -Value "prefix=$prefix"
 
@@ -107,18 +98,12 @@ jobs:
           version: '6.12.1'
           arch: win64_msvc2022_64
 
-      - name: Test launcher cache recovery (dynamic SingleExe only)
-        if: inputs.qt_mode == 'dynamic' && inputs.single_exe
-        shell: pwsh
-        run: ./scripts/test-windows-launcher.ps1
-
       - name: Build and verify Windows package
         shell: pwsh
         env:
           BUILD_MODE: ${{ inputs.mode }}
           QT_MODE: ${{ inputs.qt_mode }}
           CRT_MODE: ${{ inputs.crt_mode }}
-          SINGLE_EXE: ${{ inputs.single_exe }}
           STATIC_PREFIX: ${{ steps.cfg.outputs.prefix }}
           RP_REQUIRE_MANIFEST_INTEROP: ${{ inputs.mode == 'test' && '1' || '' }}
         run: |
@@ -137,8 +122,7 @@ jobs:
             & pwsh -NoProfile -File scripts\build-windows.ps1 $env:BUILD_MODE -Qmake $qmake -StaticQt -StaticCrt:$staticCrt
           } else {
             $qmake = Join-Path $env:QT_ROOT_DIR 'bin\qmake.exe'
-            $single = ($env:SINGLE_EXE -eq 'true')
-            & pwsh -NoProfile -File scripts\build-windows.ps1 $env:BUILD_MODE -Qmake $qmake -SingleExe:$single
+            & pwsh -NoProfile -File scripts\build-windows.ps1 $env:BUILD_MODE -Qmake $qmake
           }
           if ($LASTEXITCODE -ne 0) { throw "Windows build failed ($LASTEXITCODE)" }
 
@@ -148,7 +132,6 @@ jobs:
           BUILD_MODE: ${{ inputs.mode }}
           QT_MODE: ${{ inputs.qt_mode }}
           CRT_MODE: ${{ inputs.crt_mode }}
-          SINGLE_EXE: ${{ inputs.single_exe }}
         run: |
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $zipPath = if ($env:QT_MODE -eq 'static') {
@@ -171,13 +154,6 @@ jobs:
             "- **ZIP**: ``$($zipInfo.Name)`` — $($zipInfo.Length) bytes ($([Math]::Round($zipInfo.Length / 1MB, 2)) MiB), expanded $expanded bytes ($([Math]::Round($expanded / 1MB, 2)) MiB), $($entries.Count) files, $($dlls.Count) DLLs",
             "- **ZIP SHA-256**: ``$zipHash``"
           )
-          if ($env:QT_MODE -eq 'dynamic' -and $env:SINGLE_EXE -eq 'true') {
-            $exePath = "target/rusty-plumber-windows-x64-$env:BUILD_MODE.exe"
-            $exeInfo = Get-Item -LiteralPath $exePath
-            $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exePath).Hash.ToLowerInvariant()
-            $lines += "- **Single EXE**: ``$($exeInfo.Name)`` — $($exeInfo.Length) bytes ($([Math]::Round($exeInfo.Length / 1MB, 2)) MiB)"
-            $lines += "- **EXE SHA-256**: ``$exeHash``"
-          }
           if ($dlls.Count -gt 0) {
             $lines += ""
             $lines += "| DLL | Uncompressed | Compressed |"
@@ -201,13 +177,5 @@ jobs:
         with:
           name: rusty-plumber-windows-x64-${{ inputs.mode }}
           path: target/rusty-plumber-windows-x64-${{ inputs.mode }}.zip
-          if-no-files-found: error
-          compression-level: 0
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: inputs.qt_mode == 'dynamic' && inputs.single_exe
-        with:
-          name: rusty-plumber-windows-x64-${{ inputs.mode }}-exe
-          path: target/rusty-plumber-windows-x64-${{ inputs.mode }}.exe
           if-no-files-found: error
           compression-level: 0
