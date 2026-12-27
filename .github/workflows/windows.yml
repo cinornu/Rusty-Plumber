@@ -57,7 +57,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.cfg.outputs.prefix }}
-          key: qt-6.12.1-msvc2022-x64-static-min-${{ inputs.crt_mode }}-v1-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
+          key: qt-6.12.1-msvc2022-x64-static-min-${{ inputs.crt_mode }}-v2-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
 
       - name: Require static Qt cache hit
         if: inputs.qt_mode == 'static' && steps.qt-cache.outputs.cache-hit != 'true'
@@ -66,6 +66,39 @@ jobs:
           CRT_MODE: ${{ inputs.crt_mode }}
         run: |
           throw "Static Qt cache miss (crt_mode=$env:CRT_MODE). Run the 'Qt Static Cache (Windows x64)' workflow (qt-static-cache.yml) first with crt_mode=$env:CRT_MODE."
+
+      - name: Verify cached static Qt kit manifest integrity
+        if: inputs.qt_mode == 'static'
+        shell: pwsh
+        env:
+          QT_PREFIX: ${{ steps.cfg.outputs.prefix }}
+          CRT_MODE: ${{ inputs.crt_mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestPath = Join-Path $env:QT_PREFIX 'qt-static-manifest.sha256'
+          if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            throw "Missing static Qt integrity manifest: $manifestPath"
+          }
+          $linkAttr = [IO.FileAttributes]::ReparsePoint
+          if (([IO.File]::GetAttributes($manifestPath) -band $linkAttr) -ne 0) {
+            throw "Reparse point rejected: $manifestPath"
+          }
+          $verified = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($line in (Get-Content -LiteralPath $manifestPath)) {
+            if ($line -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9._/-]+)$') { throw "Malformed manifest line: $line" }
+            $expectedHash = $Matches[1]
+            $rel = $Matches[2]
+            if ($rel.StartsWith('/') -or $rel.Contains('..')) { throw "Unsafe manifest path: $rel" }
+            $p = Join-Path $env:QT_PREFIX ($rel.Replace('/', '\'))
+            if (!(Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing manifest target: $p" }
+            if (([IO.File]::GetAttributes($p) -band $linkAttr) -ne 0) { throw "Reparse point rejected: $p" }
+            $actualHash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -cne $expectedHash) { throw "Static Qt kit SHA-256 mismatch for $rel" }
+            [void]$verified.Add($rel)
+          }
+          foreach ($req in @('bin/qmake.exe', '.rp-qt-installed', 'translations/qtbase_ko.qm', 'qt-static-build-info.txt')) {
+            if (!$verified.Contains($req)) { throw "Required static Qt kit file missing from manifest: $req" }
+          }
 
       - name: Install dynamic Qt 6.12.1
         if: inputs.qt_mode == 'dynamic'

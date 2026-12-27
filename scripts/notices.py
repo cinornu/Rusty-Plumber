@@ -79,34 +79,45 @@ if options.archive:
                           '[source.vendored]\ndirectory = "vendor"\n', encoding="utf-8")
         archive = stage / "rusty-plumber-source.tar.gz"
         with tarfile.open(archive, "w:gz", compresslevel=4) as tar:
-            def add(path, name):
-                path = Path(path)
-                if ("AGENTS" in Path(name).parts or path.name == "AGENTS.md"
-                        or any(part.is_symlink() for part in (path, *path.parents))
-                        or (path != vendor and not path.is_file())):
-                    raise SystemExit("제외 대상: " + name)
-                tar.add(path, "rusty-plumber/" + name, filter=anonymous)
+            def check_not_private(rel_name):
+                parts = Path(rel_name).parts
+                if parts and parts[0] == "rusty-plumber":
+                    parts = parts[1:]
+                if parts and parts[0] == "vendor":
+                    return
+                if any(
+                    part in ("AGENTS", ".openclaw", ".local-tools", ".git")
+                    or part.startswith("AGENTS.")
+                    for part in parts
+                ):
+                    raise SystemExit("제외 대상: " + rel_name)
 
             def anonymous(info):
+                check_not_private(info.name)
+                if info.issym() or info.islnk():
+                    raise SystemExit("심볼릭/하드 링크 제외: " + info.name)
                 info.uid = info.gid = 0
                 info.uname = info.gname = ""
                 return info
 
-            for name in ("Cargo.lock", "Cargo.toml", "build.rs", "LICENSE", "README.md", "USAGE.md",
-                         "THIRD_PARTY.md", "AI_API.md", "assets/ICON.md", "scripts/build-windows.ps1",
-                         "scripts/Invoke-WindowsBuild.ps1", "scripts/Clear-WindowsCache.ps1",
-                         "scripts/Test-StaticQt.ps1", "scripts/Measure-StaticQt.ps1",
-                         "scripts/windows-launcher.cs", "scripts/test-windows-launcher.ps1",
-                         ".github/workflows/windows.yml", ".github/workflows/release.yml",
-                         "assets/Pretendard/PretendardVariable.ttf",
-                         "assets/NerdFonts/SymbolsNerdFontMono-Regular.ttf"):
-                add(name, name)
-            for pattern in ("src/**/*.rs", "ui/*.h", "ui/*.cpp", "i18n/*.h", "i18n/*.qm", "i18n/*.ts",
-                            "scripts/*.sh", "scripts/notices.py", "scripts/release-manifest.py",
-                            "assets/app.*", "assets/rusty-plumber.*",
-                            "assets/workspace.qss", "assets/licenses/*.txt"):
-                for path in sorted(Path(".").glob(pattern)):
-                    add(path, path.as_posix())
+            def add(path, name):
+                path = Path(path)
+                check_not_private(name)
+                if (any(part.is_symlink() for part in (path, *path.parents))
+                        or (path != vendor and not path.is_file())):
+                    raise SystemExit("제외 대상: " + name)
+                if path == vendor:
+                    for dirpath, dirnames, filenames in os.walk(vendor, followlinks=False):
+                        for entry in (*dirnames, *filenames):
+                            full = Path(dirpath) / entry
+                            rel = full.relative_to(stage).as_posix()
+                            if full.is_symlink():
+                                raise SystemExit("vendor 심볼릭 링크 제외: " + rel)
+                tar.add(path, "rusty-plumber/" + name, filter=anonymous)
+
+            tracked = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+            for raw in sorted(p.decode("utf-8") for p in tracked if p):
+                add(raw, raw)
             add(config, ".cargo/config.toml")
             add(vendor, "vendor")
         archive.replace(root / "target" / archive.name)

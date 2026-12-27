@@ -54,7 +54,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.kit.outputs.prefix }}
-          key: qt-6.12.1-msvc2022-x64-static-min-${{ steps.kit.outputs.crt_mode }}-v1-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
+          key: qt-6.12.1-msvc2022-x64-static-min-${{ steps.kit.outputs.crt_mode }}-v2-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
 
       - name: Install Qt 6.12.1 translations reference (cache miss only)
         if: steps.qt-cache.outputs.cache-hit != 'true'
@@ -132,6 +132,32 @@ jobs:
           )
           Set-Content -LiteralPath (Join-Path $env:PREFIX 'qt-static-build-info.txt') -Value $info -Encoding utf8
 
+          # Record SHA-256 manifest of critical kit executables, libs, plugins, translations, and metadata (O4-M5).
+          $manifestTargets = [System.Collections.Generic.List[string]]::new()
+          foreach ($rel in @('bin/qmake.exe', 'bin/moc.exe', 'bin/rcc.exe', 'bin/lupdate.exe', 'bin/lrelease.exe', 'translations/qtbase_ko.qm', '.rp-qt-installed', 'qt-static-build-info.txt')) {
+            $full = Join-Path $env:PREFIX ($rel.Replace('/', '\'))
+            if (Test-Path -LiteralPath $full -PathType Leaf) {
+              $manifestTargets.Add($rel)
+            }
+          }
+          foreach ($sub in @('lib', 'plugins\platforms')) {
+            $dir = Join-Path $env:PREFIX $sub
+            if (Test-Path -LiteralPath $dir -PathType Container) {
+              foreach ($f in (Get-ChildItem -LiteralPath $dir -File -Filter '*.lib')) {
+                $rel = [IO.Path]::GetRelativePath($env:PREFIX, $f.FullName).Replace('\', '/')
+                $manifestTargets.Add($rel)
+              }
+            }
+          }
+          $sortedTargets = @($manifestTargets)
+          [Array]::Sort($sortedTargets, [StringComparer]::Ordinal)
+          $manifestLines = foreach ($rel in $sortedTargets) {
+            $full = Join-Path $env:PREFIX ($rel.Replace('/', '\'))
+            $h = (Get-FileHash -LiteralPath $full -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $rel"
+          }
+          Set-Content -LiteralPath (Join-Path $env:PREFIX 'qt-static-manifest.sha256') -Value $manifestLines -Encoding utf8NoBOM
+
       - name: Verify cached static Qt kit integrity
         shell: pwsh
         env:
@@ -140,12 +166,33 @@ jobs:
           CACHE_HIT: ${{ steps.qt-cache.outputs.cache-hit }}
         run: |
           $ErrorActionPreference = 'Stop'
-          foreach ($rel in 'bin\qmake.exe', '.rp-qt-installed', 'translations\qtbase_ko.qm', 'qt-static-build-info.txt') {
-            $p = Join-Path $env:PREFIX $rel
-            if (!(Test-Path -LiteralPath $p -PathType Leaf)) {
-              throw "Missing expected static Qt kit file: $p"
-            }
+          $manifestPath = Join-Path $env:PREFIX 'qt-static-manifest.sha256'
+          if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            throw "Missing static Qt integrity manifest: $manifestPath"
           }
+          $linkAttr = [IO.FileAttributes]::ReparsePoint
+          if (([IO.File]::GetAttributes($manifestPath) -band $linkAttr) -ne 0) {
+            throw "Reparse point rejected for manifest: $manifestPath"
+          }
+          $verified = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($line in (Get-Content -LiteralPath $manifestPath)) {
+            if ($line -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9._/-]+)$') {
+              throw "Malformed manifest line: $line"
+            }
+            $expectedHash = $Matches[1]
+            $rel = $Matches[2]
+            if ($rel.StartsWith('/') -or $rel.Contains('..')) { throw "Unsafe manifest path: $rel" }
+            $p = Join-Path $env:PREFIX ($rel.Replace('/', '\'))
+            if (!(Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing manifest target: $p" }
+            if (([IO.File]::GetAttributes($p) -band $linkAttr) -ne 0) { throw "Reparse point rejected: $p" }
+            $actualHash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -cne $expectedHash) { throw "Static Qt kit SHA-256 mismatch for $rel" }
+            [void]$verified.Add($rel)
+          }
+          foreach ($req in @('bin/qmake.exe', '.rp-qt-installed', 'translations/qtbase_ko.qm', 'qt-static-build-info.txt')) {
+            if (!$verified.Contains($req)) { throw "Required static Qt kit file missing from manifest: $req" }
+          }
+          $manifestSha = (Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()
           $ver = (& (Join-Path $env:PREFIX 'bin\qmake.exe') -query QT_VERSION).Trim()
           if ($ver -ne '6.12.1') { throw "Unexpected cached Qt version: $ver" }
           $marker = (Get-Content -LiteralPath (Join-Path $env:PREFIX '.rp-qt-installed') -Raw).Trim()
@@ -156,5 +203,6 @@ jobs:
             "- **Status**: $status",
             "- **Prefix**: ``$env:PREFIX``",
             "- **Fingerprint**: ``$marker``",
-            "- **Qt Version**: ``$ver``"
+            "- **Qt Version**: ``$ver``",
+            "- **Manifest Entries**: $($verified.Count) (SHA-256 ``$manifestSha``)"
           ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append

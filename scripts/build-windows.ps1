@@ -404,10 +404,19 @@ function New-SingleExe([string] $Package, [string] $Stage, [string] $Compiler, [
     $beforePath = $env:PATH
     $beforePlugins = $env:QT_PLUGIN_PATH
     $beforePlatformPlugins = $env:QT_QPA_PLATFORM_PLUGIN_PATH
-    $entries = Get-ChildItem -LiteralPath $Stage -Recurse -File | Sort-Object FullName | ForEach-Object {
-        $relative = [IO.Path]::GetRelativePath($Stage, $_.FullName).Replace('\','/')
-        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash
-        "$digest $relative"
+    $stagedRows = @(Get-ChildItem -LiteralPath $Stage -Recurse -File | ForEach-Object {
+        [pscustomobject]@{
+            Rel = [IO.Path]::GetRelativePath($Stage, $_.FullName).Replace('\','/')
+            File = $_
+        }
+    })
+    [Array]::Sort($stagedRows, [Comparison[object]]{
+        param($a, $b)
+        [StringComparer]::Ordinal.Compare($a.Rel, $b.Rel)
+    })
+    $entries = foreach ($row in $stagedRows) {
+        $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $row.File.FullName).Hash
+        "$digest $($row.Rel)"
     }
     New-Item -ItemType Directory -Path $work | Out-Null
     Set-Content -LiteralPath $manifest -Value $entries -Encoding utf8NoBOM

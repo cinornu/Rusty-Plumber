@@ -251,7 +251,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ needs.prepare.outputs.qt_prefix }}
-          key: qt-6.12.1-msvc2022-x64-static-min-${{ needs.prepare.outputs.crt_mode }}-v1-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
+          key: qt-6.12.1-msvc2022-x64-static-min-${{ needs.prepare.outputs.crt_mode }}-v2-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
       - name: Require static Qt cache hit
         if: steps.qt-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -259,6 +259,41 @@ jobs:
           CRT_MODE: ${{ needs.prepare.outputs.crt_mode }}
         run: |
           throw "Static Qt cache miss (crt_mode=$env:CRT_MODE). Run 'Qt Static Cache (Windows x64)' (qt-static-cache.yml) first with crt_mode=$env:CRT_MODE."
+      - name: Verify cached static Qt kit manifest integrity
+        shell: pwsh
+        env:
+          QT_PREFIX: ${{ needs.prepare.outputs.qt_prefix }}
+          CRT_MODE: ${{ needs.prepare.outputs.crt_mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestPath = Join-Path $env:QT_PREFIX 'qt-static-manifest.sha256'
+          if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            throw "Missing static Qt integrity manifest: $manifestPath"
+          }
+          $linkAttr = [IO.FileAttributes]::ReparsePoint
+          if (([IO.File]::GetAttributes($manifestPath) -band $linkAttr) -ne 0) {
+            throw "Reparse point rejected: $manifestPath"
+          }
+          $verified = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($line in (Get-Content -LiteralPath $manifestPath)) {
+            if ($line -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9._/-]+)$') { throw "Malformed manifest line: $line" }
+            $expectedHash = $Matches[1]
+            $rel = $Matches[2]
+            if ($rel.StartsWith('/') -or $rel.Contains('..')) { throw "Unsafe manifest path: $rel" }
+            $p = Join-Path $env:QT_PREFIX ($rel.Replace('/', '\'))
+            if (!(Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing manifest target: $p" }
+            if (([IO.File]::GetAttributes($p) -band $linkAttr) -ne 0) { throw "Reparse point rejected: $p" }
+            $actualHash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -cne $expectedHash) { throw "Static Qt kit SHA-256 mismatch for $rel" }
+            [void]$verified.Add($rel)
+          }
+          foreach ($req in @('bin/qmake.exe', '.rp-qt-installed', 'translations/qtbase_ko.qm', 'qt-static-build-info.txt')) {
+            if (!$verified.Contains($req)) { throw "Required static Qt kit file missing from manifest: $req" }
+          }
+          $infoText = Get-Content -LiteralPath (Join-Path $env:QT_PREFIX 'qt-static-build-info.txt') -Raw
+          if ($infoText -notmatch '(?m)^qt_version: 6\.12\.1\r?$') { throw 'Cached Qt build info version mismatch.' }
+          $expectedCrt = if ($env:CRT_MODE -eq 'mt') { 'MultiThreaded (/MT' } else { 'MultiThreadedDLL (/MD)' }
+          if (!$infoText.Contains($expectedCrt)) { throw "Cached Qt build info CRT mismatch for $env:CRT_MODE." }
       - name: Run Windows static Qt test build and verification
         shell: pwsh
         env:
@@ -293,7 +328,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ needs.prepare.outputs.qt_prefix }}
-          key: qt-6.12.1-msvc2022-x64-static-min-${{ needs.prepare.outputs.crt_mode }}-v1-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
+          key: qt-6.12.1-msvc2022-x64-static-min-${{ needs.prepare.outputs.crt_mode }}-v2-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
       - name: Require static Qt cache hit
         if: steps.qt-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -301,6 +336,41 @@ jobs:
           CRT_MODE: ${{ needs.prepare.outputs.crt_mode }}
         run: |
           throw "Static Qt cache miss (crt_mode=$env:CRT_MODE). Run 'Qt Static Cache (Windows x64)' (qt-static-cache.yml) first with crt_mode=$env:CRT_MODE."
+      - name: Verify cached static Qt kit manifest integrity
+        shell: pwsh
+        env:
+          QT_PREFIX: ${{ needs.prepare.outputs.qt_prefix }}
+          CRT_MODE: ${{ needs.prepare.outputs.crt_mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $manifestPath = Join-Path $env:QT_PREFIX 'qt-static-manifest.sha256'
+          if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+            throw "Missing static Qt integrity manifest: $manifestPath"
+          }
+          $linkAttr = [IO.FileAttributes]::ReparsePoint
+          if (([IO.File]::GetAttributes($manifestPath) -band $linkAttr) -ne 0) {
+            throw "Reparse point rejected: $manifestPath"
+          }
+          $verified = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+          foreach ($line in (Get-Content -LiteralPath $manifestPath)) {
+            if ($line -notmatch '^([0-9a-f]{64})  ([A-Za-z0-9._/-]+)$') { throw "Malformed manifest line: $line" }
+            $expectedHash = $Matches[1]
+            $rel = $Matches[2]
+            if ($rel.StartsWith('/') -or $rel.Contains('..')) { throw "Unsafe manifest path: $rel" }
+            $p = Join-Path $env:QT_PREFIX ($rel.Replace('/', '\'))
+            if (!(Test-Path -LiteralPath $p -PathType Leaf)) { throw "Missing manifest target: $p" }
+            if (([IO.File]::GetAttributes($p) -band $linkAttr) -ne 0) { throw "Reparse point rejected: $p" }
+            $actualHash = (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualHash -cne $expectedHash) { throw "Static Qt kit SHA-256 mismatch for $rel" }
+            [void]$verified.Add($rel)
+          }
+          foreach ($req in @('bin/qmake.exe', '.rp-qt-installed', 'translations/qtbase_ko.qm', 'qt-static-build-info.txt')) {
+            if (!$verified.Contains($req)) { throw "Required static Qt kit file missing from manifest: $req" }
+          }
+          $infoText = Get-Content -LiteralPath (Join-Path $env:QT_PREFIX 'qt-static-build-info.txt') -Raw
+          if ($infoText -notmatch '(?m)^qt_version: 6\.12\.1\r?$') { throw 'Cached Qt build info version mismatch.' }
+          $expectedCrt = if ($env:CRT_MODE -eq 'mt') { 'MultiThreaded (/MT' } else { 'MultiThreadedDLL (/MD)' }
+          if (!$infoText.Contains($expectedCrt)) { throw "Cached Qt build info CRT mismatch for $env:CRT_MODE." }
       - name: Build Windows static 0-DLL release Portable ZIP
         shell: pwsh
         env:
@@ -444,10 +514,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      # Fetch only the reviewed signing tool from the protected default branch.
+      # Fetch only the reviewed signing tool from the exact verified release commit (O4-M6).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ github.sha }}
           sparse-checkout: scripts/release-manifest.py
           sparse-checkout-cone-mode: false
           persist-credentials: false

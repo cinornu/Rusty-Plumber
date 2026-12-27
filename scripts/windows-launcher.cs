@@ -85,6 +85,21 @@ public static class WindowsLauncher
 
     public static string Prepare(string cache, Stream manifest, Stream payload)
     {
+        FileStream packageLock = null;
+        try
+        {
+            return PrepareLocked(cache, manifest, payload, out packageLock);
+        }
+        finally
+        {
+            if (packageLock != null)
+                packageLock.Dispose();
+        }
+    }
+
+    static string PrepareLocked(string cache, Stream manifest, Stream payload, out FileStream packageLock)
+    {
+        packageLock = null;
         string key = Digest(manifest);
         manifest.Position = 0;
         var files = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -104,11 +119,16 @@ public static class WindowsLauncher
         if (IsLink(parent))
             throw new IOException("Unexpected cache link.");
         var root = Path.Combine(parent.FullName, key);
-        using (LockPackage(root + ".lock"))
+        var heldLock = LockPackage(root + ".lock");
+        try
         {
             if (Directory.Exists(root) && Matches(root, files))
+            {
+                packageLock = heldLock;
                 return root;
+            }
             string stage = Path.Combine(parent.FullName, Guid.NewGuid().ToString("N") + ".tmp");
+            string invalid = stage + ".invalid";
             Directory.CreateDirectory(stage);
             try
             {
@@ -129,15 +149,23 @@ public static class WindowsLauncher
                 if (!Matches(stage, files))
                     throw new InvalidDataException("Package verification failed.");
                 if (Directory.Exists(root))
-                    Directory.Move(root, stage + ".invalid");
+                    Directory.Move(root, invalid);
                 Directory.Move(stage, root);
+                packageLock = heldLock;
                 return root;
             }
             finally
             {
                 if (Directory.Exists(stage))
-                    Directory.Delete(stage, true);
+                    try { Directory.Delete(stage, true); } catch { }
+                if (Directory.Exists(invalid))
+                    try { Directory.Delete(invalid, true); } catch { }
             }
+        }
+        catch
+        {
+            heldLock.Dispose();
+            throw;
         }
     }
 
@@ -243,35 +271,48 @@ public static class WindowsLauncher
             }
             var assembly = Assembly.GetExecutingAssembly();
             string folder;
+            FileStream packageLock = null;
             using (var manifest = assembly.GetManifestResourceStream("files.sha256"))
             using (var payload = assembly.GetManifestResourceStream("package.zip"))
-                folder = Prepare(cache, manifest, payload);
-            var arguments = String.Join(" ", Array.ConvertAll(args, QuoteArgument));
-            var start = new ProcessStartInfo(Path.Combine(folder, Application), arguments);
-            start.UseShellExecute = false;
-            // Preserve the caller's base for relative --data-dir and RP_PORTABLE_ROOT values.
-            start.WorkingDirectory = Environment.CurrentDirectory;
-            start.EnvironmentVariables["QT_PLUGIN_PATH"] = folder;
-            start.EnvironmentVariables.Remove("QT_QPA_PLATFORM_PLUGIN_PATH");
-            if (!test && !verifyInstall && String.IsNullOrEmpty(start.EnvironmentVariables["RP_PORTABLE_ROOT"]))
+                folder = PrepareLocked(cache, manifest, payload, out packageLock);
+            Process child;
+            try
             {
-                string exeDir = !String.IsNullOrEmpty(assembly.Location)
-                    ? Path.GetDirectoryName(assembly.Location) : AppDomain.CurrentDomain.BaseDirectory;
-                if (!String.IsNullOrEmpty(exeDir))
-                    start.EnvironmentVariables["RP_PORTABLE_ROOT"] = exeDir;
-            }
+                var arguments = String.Join(" ", Array.ConvertAll(args, QuoteArgument));
+                var start = new ProcessStartInfo(Path.Combine(folder, Application), arguments);
+                start.UseShellExecute = false;
+                // Preserve the caller's base for relative --data-dir and RP_PORTABLE_ROOT values.
+                start.WorkingDirectory = Environment.CurrentDirectory;
+                start.EnvironmentVariables["QT_PLUGIN_PATH"] = folder;
+                start.EnvironmentVariables.Remove("QT_QPA_PLATFORM_PLUGIN_PATH");
+                if (!test && !verifyInstall && String.IsNullOrEmpty(start.EnvironmentVariables["RP_PORTABLE_ROOT"]))
+                {
+                    string exeDir = !String.IsNullOrEmpty(assembly.Location)
+                        ? Path.GetDirectoryName(assembly.Location) : AppDomain.CurrentDomain.BaseDirectory;
+                    if (!String.IsNullOrEmpty(exeDir))
+                        start.EnvironmentVariables["RP_PORTABLE_ROOT"] = exeDir;
+                }
 
-            // Redirecting stderr for --mcp makes .NET pass STARTF_USESTDHANDLES while
-            // leaving stdin/stdout pipes inherited unchanged. --verify-install forwards
-            // both stdout and stderr so callers can inspect the reported version string.
-            bool forwardStdout = verifyInstall && !mcp;
-            bool forwardStderr = mcp || verifyInstall || recoverUpdate;
-            start.RedirectStandardOutput = forwardStdout;
-            start.RedirectStandardError = forwardStderr;
-            using (var child = Process.Start(start))
+                // Redirecting stderr for --mcp makes .NET pass STARTF_USESTDHANDLES while
+                // leaving stdin/stdout pipes inherited unchanged. --verify-install forwards
+                // both stdout and stderr so callers can inspect the reported version string.
+                bool forwardStdout = verifyInstall && !mcp;
+                bool forwardStderr = mcp || verifyInstall || recoverUpdate;
+                start.RedirectStandardOutput = forwardStdout;
+                start.RedirectStandardError = forwardStderr;
+                child = Process.Start(start);
+            }
+            finally
+            {
+                if (packageLock != null)
+                    packageLock.Dispose();
+            }
+            using (child)
             {
                 if (!test && !mcp && !verifyInstall && !recoverUpdate)
                     return 0;
+                bool forwardStdout = verifyInstall && !mcp;
+                bool forwardStderr = mcp || verifyInstall || recoverUpdate;
                 var stdout = forwardStdout ? ForwardStream(child.StandardOutput.BaseStream, true) : null;
                 var stderr = forwardStderr ? ForwardStream(child.StandardError.BaseStream, false) : null;
                 child.WaitForExit();

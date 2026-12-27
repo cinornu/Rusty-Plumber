@@ -16,9 +16,18 @@ function Prepare-Package {
 
 function New-CacheFixture([string] $version) {
     Set-Content -LiteralPath "$source/rusty-plumber.exe" -Value $version
-    $lines = Get-ChildItem -LiteralPath $source -File -Recurse | Sort-Object FullName | ForEach-Object {
-        $name = [IO.Path]::GetRelativePath($source, $_.FullName).Replace('\','/')
-        "$((Get-FileHash -LiteralPath $_.FullName).Hash) $name"
+    $rows = @(Get-ChildItem -LiteralPath $source -File -Recurse | ForEach-Object {
+        [pscustomobject]@{
+            Rel = [IO.Path]::GetRelativePath($source, $_.FullName).Replace('\','/')
+            File = $_
+        }
+    })
+    [Array]::Sort($rows, [Comparison[object]]{
+        param($a, $b)
+        [StringComparer]::Ordinal.Compare($a.Rel, $b.Rel)
+    })
+    $lines = foreach ($row in $rows) {
+        "$((Get-FileHash -LiteralPath $row.File.FullName).Hash) $($row.Rel)"
     }
     [IO.File]::WriteAllText($manifest, ($lines -join "`r`n") + "`r`n")
     Compress-Archive -Path "$source/*" -DestinationPath $zip -Force

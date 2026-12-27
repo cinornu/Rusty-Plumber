@@ -30,13 +30,22 @@ function Clear-PackageCache {
             })) {
                 continue
             }
-            $files = @($items | Where-Object { !$_.PSIsContainer } | Sort-Object FullName)
+            $fileRows = @($items | Where-Object { !$_.PSIsContainer } | ForEach-Object {
+                [pscustomobject]@{
+                    Rel = [IO.Path]::GetRelativePath($build.FullName, $_.FullName).Replace('\','/')
+                    File = $_
+                }
+            })
+            [Array]::Sort($fileRows, [Comparison[object]]{
+                param($a, $b)
+                [StringComparer]::Ordinal.Compare($a.Rel, $b.Rel)
+            })
+            $files = @($fileRows | ForEach-Object { $_.File })
             $exe = Join-Path $build.FullName 'rusty-plumber.exe'
             if ($files.FullName -notcontains $exe) { continue }
-            $lines = foreach ($file in $files) {
-                $name = [IO.Path]::GetRelativePath($build.FullName, $file.FullName).Replace('\','/')
-                $digest = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
-                "$digest $name"
+            $lines = foreach ($row in $fileRows) {
+                $digest = (Get-FileHash -LiteralPath $row.File.FullName -Algorithm SHA256).Hash
+                "$digest $($row.Rel)"
             }
             $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`r`n") + "`r`n")
             $stream = [IO.MemoryStream]::new($bytes)
@@ -47,22 +56,33 @@ function Clear-PackageCache {
             if ($null -eq $keep) { $keep = $build.CreationTimeUtc }
             $size = ($files | Measure-Object Length -Sum).Sum
             $action = '보존'
+            $removeLock = $false
             if ($build.CreationTimeUtc -lt $keep) {
                 $action = '정리 후보'
                 if ($Apply -and $PSCmdlet.ShouldProcess($build.FullName, '이전 실행 캐시 삭제')) {
                     foreach ($file in $files) {
                         $file.Open('Open', 'Read', 'None').Dispose()
                     }
-                    [IO.File]::Delete($exe)
-                    foreach ($file in $files) {
-                        if ($file.FullName -ne $exe) { $file.Delete() }
+                    # Atomically move out of active cache key first so a locked-file failure never
+                    # leaves a half-deleted directory without rusty-plumber.exe (G2-M5).
+                    $removing = $build.FullName + '.removing'
+                    if ([IO.Directory]::Exists($removing)) {
+                        [IO.Directory]::Delete($removing, $true)
                     }
-                    foreach ($dir in ($items | Where-Object PSIsContainer | Sort-Object { $_.FullName.Length } -Descending)) {
-                        $dir.Delete($false)
-                    }
-                    $build.Delete($false)
+                    [IO.Directory]::Move($build.FullName, $removing)
+                    [IO.Directory]::Delete($removing, $true)
+                    $removeLock = $true
                     $action = '정리 완료'
                 }
+            }
+            if ($removeLock -and $handle) {
+                $handle.Dispose()
+                $handle = $null
+                try {
+                    if ($lock.Exists -and !($lock.Attributes -band $link)) {
+                        $lock.Delete()
+                    }
+                } catch {}
             }
             [pscustomobject]@{ Action = $action; MiB = [math]::Round($size / 1MB, 2); Package = $key }
         } catch [IO.IOException], [UnauthorizedAccessException] {
