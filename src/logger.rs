@@ -537,19 +537,38 @@ impl SharedMetrics {
     }
 }
 
-pub struct FlushWait {
-    rxs: Vec<mpsc::Receiver<bool>>,
+struct PendingAck {
     metrics: Arc<SharedMetrics>,
+    generation: u64,
+    rx: mpsc::Receiver<bool>,
+}
+
+pub struct FlushWait {
+    acks: Vec<PendingAck>,
+    metrics: Vec<Arc<SharedMetrics>>,
     immediate_ok: bool,
 }
 
 impl FlushWait {
+    fn new(metrics: Arc<SharedMetrics>, acks: Vec<PendingAck>, immediate_ok: bool) -> Self {
+        Self {
+            acks,
+            metrics: vec![metrics],
+            immediate_ok,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.rxs.is_empty()
+        self.acks.is_empty()
     }
 
     pub fn merge(&mut self, other: FlushWait) {
-        self.rxs.extend(other.rxs);
+        self.acks.extend(other.acks);
+        for m in other.metrics {
+            if !self.metrics.iter().any(|cur| Arc::ptr_eq(cur, &m)) {
+                self.metrics.push(m);
+            }
+        }
         self.immediate_ok &= other.immediate_ok;
     }
 
@@ -560,23 +579,35 @@ impl FlushWait {
     pub fn wait_timeout(self, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         let mut all_ok = self.immediate_ok;
-        for rx in self.rxs {
+        for ack in self.acks {
             let rem = deadline.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(rem) {
-                Ok(ok) => {
-                    if !ok {
+            let is_current = ack.generation == ack.metrics.current_generation();
+            match ack.rx.recv_timeout(rem) {
+                Ok(true) => {}
+                Ok(false) => {
+                    if is_current {
                         all_ok = false;
                     }
                 }
-                Err(_) => {
-                    self.metrics.set_error(
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    ack.metrics.set_error_for_gen(
+                        ack.generation,
+                        "Previous log writer exited unexpectedly; recent output may be incomplete.",
+                    );
+                    if is_current {
+                        all_ok = false;
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    ack.metrics.set_error_for_gen(
+                        ack.generation,
                         "Log flush timed out on slow storage; recent output may be incomplete.",
                     );
                     all_ok = false;
                 }
             }
         }
-        all_ok && !self.metrics.is_failed()
+        all_ok && self.metrics.iter().all(|m| !m.is_failed())
     }
 }
 
@@ -697,23 +728,31 @@ impl SessionLogger {
         }
     }
 
+    fn drain_detached_acks(&mut self) -> Vec<PendingAck> {
+        let metrics = self.metrics.clone();
+        self.detached_rxs
+            .drain(..)
+            .map(|(generation, rx)| PendingAck {
+                metrics: metrics.clone(),
+                generation,
+                rx,
+            })
+            .collect()
+    }
+
     pub fn begin_flush(&mut self, force: bool) -> FlushWait {
         self.prune_detached();
         if self.closed {
             if force {
-                let rxs = self.detached_rxs.drain(..).map(|(_, rx)| rx).collect();
+                let acks = self.drain_detached_acks();
                 let ok = self.detached_ok && !self.metrics.is_failed();
-                return FlushWait {
-                    rxs,
-                    metrics: self.metrics.clone(),
-                    immediate_ok: ok,
-                };
+                return FlushWait::new(self.metrics.clone(), acks, ok);
             }
-            return FlushWait {
-                rxs: Vec::new(),
-                metrics: self.metrics.clone(),
-                immediate_ok: self.detached_ok && !self.metrics.is_failed(),
-            };
+            return FlushWait::new(
+                self.metrics.clone(),
+                Vec::new(),
+                self.detached_ok && !self.metrics.is_failed(),
+            );
         }
         if self.config.enabled && !self.paused {
             let due = force
@@ -727,32 +766,33 @@ impl SessionLogger {
             }
         }
         if !force {
-            return FlushWait {
-                rxs: Vec::new(),
-                metrics: self.metrics.clone(),
-                immediate_ok: self.detached_ok && !self.metrics.is_failed(),
-            };
+            return FlushWait::new(
+                self.metrics.clone(),
+                Vec::new(),
+                self.detached_ok && !self.metrics.is_failed(),
+            );
         }
-        let mut rxs: Vec<mpsc::Receiver<bool>> =
-            self.detached_rxs.drain(..).map(|(_, rx)| rx).collect();
+        let mut acks = self.drain_detached_acks();
         let mut ok = self.detached_ok;
         if let Some(tx) = self.worker.as_ref() {
+            let generation = self.metrics.current_generation();
             let (ack_tx, ack_rx) = mpsc::channel();
             match tx.try_send(LogCmd::Flush(ack_tx)) {
-                Ok(()) => rxs.push(ack_rx),
+                Ok(()) => acks.push(PendingAck {
+                    metrics: self.metrics.clone(),
+                    generation,
+                    rx: ack_rx,
+                }),
                 Err(_) => {
-                    self.metrics.set_error(
+                    self.metrics.set_error_for_gen(
+                        generation,
                         "Log writer busy during flush; recent output may be incomplete.",
                     );
                     ok = false;
                 }
             }
         }
-        FlushWait {
-            rxs,
-            metrics: self.metrics.clone(),
-            immediate_ok: ok,
-        }
+        FlushWait::new(self.metrics.clone(), acks, ok)
     }
 
     pub fn finish(&mut self) {
@@ -770,11 +810,12 @@ impl SessionLogger {
     pub fn begin_finish(&mut self) -> FlushWait {
         self.finish();
         self.prune_detached();
-        FlushWait {
-            rxs: self.detached_rxs.drain(..).map(|(_, rx)| rx).collect(),
-            metrics: self.metrics.clone(),
-            immediate_ok: self.detached_ok && !self.metrics.is_failed(),
-        }
+        let acks = self.drain_detached_acks();
+        FlushWait::new(
+            self.metrics.clone(),
+            acks,
+            self.detached_ok && !self.metrics.is_failed(),
+        )
     }
 
     pub fn status(&self) -> LogStatus {
@@ -1416,5 +1457,58 @@ mod tests {
             fs::read_to_string(logger.status().path).unwrap(),
             "recovered\n"
         );
+    }
+
+    #[test]
+    fn late_previous_generation_acks_do_not_fail_recovered_flush_or_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = LogConfig::from_settings(dir.path(), true, "", 1, 0);
+        let mut logger = SessionLogger::new(cfg, "ack-gen.example".into(), 22, token(22, 1));
+        let old_gen = logger.metrics.current_generation();
+        logger.metrics.advance_generation();
+        let cur_gen = logger.metrics.current_generation();
+        assert_ne!(old_gen, cur_gen);
+
+        // 1. Late previous-generation `false` and disconnect during force flush must not fail current gen.
+        let (old_false_tx, old_false_rx) = mpsc::channel();
+        let (old_drop_tx, old_drop_rx) = mpsc::channel();
+        logger.detached_rxs.push((old_gen, old_false_rx));
+        logger.detached_rxs.push((old_gen, old_drop_rx));
+        logger.push(b"line1\n");
+        let flush_wait = logger.begin_flush(true);
+        old_false_tx.send(false).unwrap();
+        drop(old_drop_tx);
+        assert!(flush_wait.wait());
+        assert!(!logger.status().failed);
+
+        // 2. Previous-generation timeout returns false (wait incomplete) without poisoning current gen.
+        let (_old_hang_tx, old_hang_rx) = mpsc::channel();
+        logger.detached_rxs.push((old_gen, old_hang_rx));
+        let timeout_wait = logger.begin_flush(true);
+        assert!(!timeout_wait.wait_timeout(Duration::from_millis(20)));
+        assert!(!logger.status().failed);
+
+        // 3. Late previous-generation `false` arriving after begin_finish() must not fail finish().
+        let (old_finish_tx, old_finish_rx) = mpsc::channel();
+        logger.detached_rxs.push((old_gen, old_finish_rx));
+        logger.push(b"line2\n");
+        let finish_wait = logger.begin_finish();
+        old_finish_tx.send(false).unwrap();
+        assert!(finish_wait.wait());
+        assert!(!logger.status().failed);
+        assert_eq!(
+            fs::read_to_string(logger.status().path).unwrap(),
+            "line1\nline2\n"
+        );
+
+        // 4. Current-generation `false` still fails finish().
+        let cfg2 = LogConfig::from_settings(dir.path(), true, "", 1, 0);
+        let mut logger2 = SessionLogger::new(cfg2, "cur-gen.example".into(), 22, token(23, 1));
+        let cur_gen2 = logger2.metrics.current_generation();
+        let (cur_false_tx, cur_false_rx) = mpsc::channel();
+        logger2.detached_rxs.push((cur_gen2, cur_false_rx));
+        let wait2 = logger2.begin_finish();
+        cur_false_tx.send(false).unwrap();
+        assert!(!wait2.wait());
     }
 }
