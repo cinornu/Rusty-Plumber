@@ -2096,7 +2096,6 @@ mod tests {
     #[cfg(unix)]
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    #[cfg(unix)]
     fn tok(session: u64, attempt: u64) -> Token {
         Token { session, attempt }
     }
