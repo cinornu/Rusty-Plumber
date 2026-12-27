@@ -3,6 +3,7 @@ use russh::keys::load_secret_key;
 use std::{
     fs,
     os::{fd::OwnedFd, unix::net::UnixStream},
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -63,7 +64,11 @@ async fn check(core: &crate::session::Core) {
     let user = std::str::from_utf8(&user.stdout).unwrap().trim();
     assert!(!user.is_empty() && user != "root");
     let (local, remote) = UnixStream::pair().unwrap();
-    let mut child = Command::new("/usr/bin/sshd")
+    let sshd = ["/usr/bin/sshd", "/usr/sbin/sshd"]
+        .into_iter()
+        .find(|path| Path::new(path).is_file())
+        .expect("OpenSSH sshd");
+    let mut child = Command::new(sshd)
         .args(["-i", "-e", "-f", "/dev/null", "-h"])
         .arg(host)
         .args([
