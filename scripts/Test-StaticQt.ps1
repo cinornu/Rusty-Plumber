@@ -435,9 +435,9 @@ try {
     Push-Location $probe
     try {
         $crtCheck = if ($StaticCrt) {
-            '!qtConfig(static_runtime):error(Expected static_runtime Qt (/MT))'
+            '!contains(QT_CONFIG, static_runtime):error(Expected static_runtime Qt (/MT))'
         } else {
-            'qtConfig(static_runtime):error(Expected dynamic-runtime Qt (/MD))'
+            'contains(QT_CONFIG, static_runtime):error(Expected dynamic-runtime Qt (/MD))'
         }
         @"
 TEMPLATE = app
