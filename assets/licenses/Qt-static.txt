@@ -13,10 +13,10 @@ verbatim license notices are included in assets/licenses/Qt-static-thirdparty.tx
 and shown in the application's About dialog.
 
 Corresponding source (GPL-3.0-only section 6(d)):
+Hosted on the same GitHub repository at:
+https://github.com/cinornu/Rusty-Plumber/releases/tag/qt-6.12.1-sources
+(qtbase-everywhere-src-6.12.1.tar.xz, qttranslations-everywhere-src-6.12.1.tar.xz,
+and qt-static-build-info.txt) alongside each release tag's Rusty Plumber source
+archive and per-archive .sha256 checksums.
 Upstream Qt 6.12.1 sources:
 https://download.qt.io/archive/qt/6.12/6.12.1/submodules/
-Any public distribution of a static build must provide the complete
-corresponding source package alongside the binary (Rusty Plumber source
-archive, qtbase-everywhere-src-6.12.1.tar.xz,
-qttranslations-everywhere-src-6.12.1.tar.xz when qtbase_ko.qm is embedded,
-static Qt build scripts/configuration metadata, and SHA256SUMS.txt).

@@ -316,7 +316,7 @@ function Test-PortableZip([string] $ZipPath, [string[]] $RequiredFiles, [switch]
         foreach ($req in $RequiredFiles) {
             if (!$exactNames.Contains($req)) { throw "Portable ZIP missing required file: $req" }
         }
-        $extraMd = @($exactNames | Where-Object { $_ -like '*.md' -and $_ -notin @('USAGE.md', 'THIRD_PARTY.md', 'AI_API.md') })
+        $extraMd = @($exactNames | Where-Object { $_ -like '*.md' -and $_ -notin @('THIRD_PARTY.md', 'AI_API.md') })
         if ($extraMd.Count -gt 0) {
             throw "Portable ZIP contains unexpected Markdown: $($extraMd -join ', ')"
         }
@@ -506,7 +506,7 @@ if ($CheckParser) {
     New-Item -ItemType Directory -Path "$stageTmp/assets/licenses" -Force | Out-Null
     try {
         $reqStatic = @(
-            'rusty-plumber.exe', 'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
+            'rusty-plumber.exe', 'LICENSE', 'THIRD_PARTY.md', 'AI_API.md',
             'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
             'assets/licenses/rust-notices.txt', 'assets/licenses/Qt-static.txt',
             'assets/licenses/Qt-static-thirdparty.txt'
@@ -515,6 +515,11 @@ if ($CheckParser) {
             Set-Content -LiteralPath (Join-Path $stageTmp $rel) -Value 'ok' -Encoding ascii
         }
         New-ValidatedPortableZip $stageTmp $zipTmp $reqStatic -StaticPackage
+        Set-Content -LiteralPath (Join-Path $stageTmp 'USAGE.md') -Value 'unexpected' -Encoding ascii
+        $extraMdRejected = $false
+        try { New-ValidatedPortableZip $stageTmp $zipTmp $reqStatic -StaticPackage } catch { $extraMdRejected = $true }
+        if (!$extraMdRejected) { throw 'Static Portable ZIP accepted unexpected Markdown (USAGE.md).' }
+        Remove-Item -LiteralPath (Join-Path $stageTmp 'USAGE.md') -Force
         Set-Content -LiteralPath (Join-Path $stageTmp 'Qt6Core.dll') -Value 'dll' -Encoding ascii
         $dllRejected = $false
         try { New-ValidatedPortableZip $stageTmp $zipTmp $reqStatic -StaticPackage } catch { $dllRejected = $true }
@@ -669,16 +674,17 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         }
         $env:PATH = $oldPath
 
-        foreach ($file in 'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
-                           'assets/licenses/*.txt') {
-            $folder = Split-Path -Parent $file
-            if ($folder) { New-Item -ItemType Directory -Path "$stage/$folder" -Force | Out-Null }
-            Copy-Item -Path $file -Destination "$stage/$folder"
+        foreach ($file in 'LICENSE', 'docs/AI_API.md') {
+            Copy-Item -LiteralPath $file -Destination $stage
         }
+        $thirdParty = (Get-Content -LiteralPath 'docs/THIRD_PARTY.md' -Raw).Replace('](../', '](')
+        [IO.File]::WriteAllText((Join-Path $stage 'THIRD_PARTY.md'), $thirdParty, (New-Object Text.UTF8Encoding($false)))
+        New-Item -ItemType Directory -Path "$stage/assets/licenses" -Force | Out-Null
+        Copy-Item -Path 'assets/licenses/*.txt' -Destination "$stage/assets/licenses"
         $zip = Join-Path (Join-Path $root 'target') "$name.zip"
         $requiredStaticZipFiles = @(
             'rusty-plumber.exe',
-            'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
+            'LICENSE', 'THIRD_PARTY.md', 'AI_API.md',
             'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
             'assets/licenses/rust-notices.txt', 'assets/licenses/Qt-static.txt',
             'assets/licenses/Qt-static-thirdparty.txt'
@@ -745,18 +751,19 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         }
         $env:PATH = $oldPath
 
-        foreach ($file in 'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
-                           'assets/licenses/*.txt') {
-            $folder = Split-Path -Parent $file
-            if ($folder) { New-Item -ItemType Directory -Path "$stage/$folder" -Force | Out-Null }
-            Copy-Item -Path $file -Destination "$stage/$folder"
+        foreach ($file in 'LICENSE', 'docs/AI_API.md') {
+            Copy-Item -LiteralPath $file -Destination $stage
         }
+        $thirdParty = (Get-Content -LiteralPath 'docs/THIRD_PARTY.md' -Raw).Replace('](../', '](')
+        [IO.File]::WriteAllText((Join-Path $stage 'THIRD_PARTY.md'), $thirdParty, (New-Object Text.UTF8Encoding($false)))
+        New-Item -ItemType Directory -Path "$stage/assets/licenses" -Force | Out-Null
+        Copy-Item -Path 'assets/licenses/*.txt' -Destination "$stage/assets/licenses"
         $zip = Join-Path $out "$name.zip"
         $requiredZipFiles = @(
             'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
             'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
             'platforms/qwindows.dll', 'qt.conf',
-            'LICENSE', 'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md',
+            'LICENSE', 'THIRD_PARTY.md', 'AI_API.md',
             'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
             'assets/licenses/rust-notices.txt'
         )

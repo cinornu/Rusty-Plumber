@@ -117,7 +117,7 @@ try {
         if ($StaticQt) {
             $requiredZipFiles = @(
                 'rusty-plumber.exe', 'LICENSE',
-                'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
+                'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
                 'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt',
                 'assets/licenses/Qt-static.txt', 'assets/licenses/Qt-static-thirdparty.txt'
             )
@@ -134,7 +134,7 @@ try {
                 'rusty-plumber.exe', 'Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll',
                 'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
                 'platforms/qwindows.dll', 'qt.conf', 'LICENSE',
-                'USAGE.md', 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
+                'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
                 'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt'
             )
             foreach ($name in $requiredZipFiles) {

@@ -1,6 +1,6 @@
 # Rusty Plumber 아이콘
 
-2026-12-14에 내장 이미지 생성 도구로 만든 [투명 PNG](rusty-plumber.png)를 Qt 리소스로 사용한다. [Windows ICO](rusty-plumber.ico)는 같은 원본을 256·128·64·48·32·24·16픽셀로 패키징한 파일이다. 열려 있는 터미널이나 실제 파일 내용은 사용하지 않았다.
+2026-12-14에 내장 이미지 생성 도구로 만든 [투명 PNG](../assets/rusty-plumber.png)를 Qt 리소스로 사용한다. [Windows ICO](../assets/rusty-plumber.ico)는 같은 원본을 256·128·64·48·32·24·16픽셀로 패키징한 파일이다. 열려 있는 터미널이나 실제 파일 내용은 사용하지 않았다.
 
 ## 최종 프롬프트
 

@@ -138,11 +138,9 @@ jobs:
           mkdir -p "$STAGE/rusty-plumber/assets/licenses"
           cp "$BIN" "$STAGE/rusty-plumber/rusty-plumber"
           chmod 0755 "$STAGE/rusty-plumber/rusty-plumber"
-          cp LICENSE USAGE.md THIRD_PARTY.md AI_API.md "$STAGE/rusty-plumber/"
-          cp assets/licenses/Pretendard-OFL.txt \
-             assets/licenses/NerdFontsSymbolsOnly.txt \
-             assets/licenses/rust-notices.txt \
-             "$STAGE/rusty-plumber/assets/licenses/"
+          cp LICENSE docs/AI_API.md "$STAGE/rusty-plumber/"
+          sed 's#\](\.\./#](#g' docs/THIRD_PARTY.md > "$STAGE/rusty-plumber/THIRD_PARTY.md"
+          cp assets/licenses/*.txt "$STAGE/rusty-plumber/assets/licenses/"
           tar --sort=name --owner=0 --group=0 --numeric-owner -czf "$OUT" -C "$STAGE" rusty-plumber
           SIZE="$(stat -c%s "$OUT")"
           SHA="$(sha256sum "$OUT" | awk '{print $1}')"
