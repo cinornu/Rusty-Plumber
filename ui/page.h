@@ -175,12 +175,7 @@ class Page final : public QWidget {
             fitHeading();
         }
     }
-    QString fileAddress() const {
-        auto ip = qs(core->peer_ip());
-        if (ip.isEmpty())
-            ip = host;
-        return endpointText(ip, port);
-    }
+    QString fileAddress() const { return endpointText(host, port); }
     Page(const QString &root, QString h, int p, const QJsonObject &cfg)
         : core(new_core(rs(root))), host(h), port(p), recoverable(cfg["record_history"].toBool(true)) {
         auto layout = new QVBoxLayout(this);

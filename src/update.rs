@@ -5434,7 +5434,8 @@ mod tests {
         // ⑥: Simulate another process replacing `new-helper.dat` with unrelated user content before rollback:
         // hash-checked rollback MUST NOT delete the unrelated file!
         fs::write(app.join("new-helper.dat"), b"unrelated-user-content").unwrap();
-        let recovered_msg = inspect_journal_on_startup(&userdata, Some(&app), CURRENT);
+        let recovered_msg =
+            inspect_journal_on_startup_with_policy(&userdata, Some(&app), CURRENT, true);
         assert!(matches!(recovered_msg, JournalStartup::Blocked(_)));
         assert_eq!(
             fs::read(app.join("rusty-plumber")).unwrap(),
@@ -5457,7 +5458,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            inspect_journal_on_startup(&userdata, Some(&app), CURRENT),
+            inspect_journal_on_startup_with_policy(&userdata, Some(&app), CURRENT, true),
             JournalStartup::Recovered(_)
         ));
 
@@ -5730,7 +5731,7 @@ mod tests {
             );
             assert!(data_update.join("journal.json").exists());
             assert!(matches!(
-                inspect_journal_on_startup(&userdata, Some(&app), CURRENT),
+                inspect_journal_on_startup_with_policy(&userdata, Some(&app), CURRENT, true),
                 JournalStartup::Recovered(_)
             ));
             assert_eq!(fs::read(app.join("rusty-plumber")).unwrap(), b"old-bin");
@@ -7175,6 +7176,14 @@ mod tests {
                 matches!(startup, JournalStartup::Blocked(ref m) if m.contains("external recovery")),
                 "phase={phase}, got={startup:?}"
             );
+            #[cfg(windows)]
+            {
+                let default_startup = inspect_journal_on_startup(&root, Some(&app), CURRENT);
+                assert!(
+                    matches!(default_startup, JournalStartup::Blocked(ref m) if m.contains("external recovery")),
+                    "phase={phase}, default_startup={default_startup:?}"
+                );
+            }
             assert_eq!(
                 fs::read(app.join("client.bin")).unwrap(),
                 b"known replacement"

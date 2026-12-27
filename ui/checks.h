@@ -982,10 +982,23 @@ inline bool Window::check() {
     if (siteAddress("2001:db8::1", 2200) != "[[2001:db8::1]:2200]" ||
         endpointText("192.0.2.1", 22) != "192.0.2.1:22" ||
         closeQuestion(second) != "[192.0.2.1:2222]\n세션 로그를 저장하지 않고 종료할까요?" ||
-        first->address() != "[test-a:22]" || second->fileAddress() != "192.0.2.1:2222" ||
+        first->address() != "[test-a:22]" || first->fileAddress() != "test-a:22" ||
+        second->fileAddress() != "192.0.2.1:2222" ||
         !ui.tabs->tabText(tabIndexForPage(first)).startsWith("[test-a:22] · ") ||
         !ui.tabs->tabText(tabIndexForPage(second)).startsWith("[192.0.2.1:2222] · "))
         return uiCheckFailed(__LINE__);
+    {
+        Page resolved(desk.root, "localhost", 1, desk.config);
+        resolved.core->start(rs("localhost"), 1, false, {});
+        QElapsedTimer waitIp;
+        waitIp.start();
+        while (waitIp.elapsed() < 2000 && qs(resolved.core->peer_ip()).isEmpty())
+            QCoreApplication::processEvents(QEventLoop::AllEvents, 10);
+        const auto peerIp = qs(resolved.core->peer_ip());
+        if (peerIp.isEmpty() || peerIp == "localhost" || resolved.fileAddress() != "localhost:1")
+            return uiCheckFailed(__LINE__);
+        resolved.core->stop(resolved.core->state().id);
+    }
     bool asked = false;
     dialogs.inspect = [&](QDialog *dialog) {
         auto question = qobject_cast<QMessageBox *>(dialog);
