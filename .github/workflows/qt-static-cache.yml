@@ -22,17 +22,17 @@ permissions:
 
 env:
   QT_VERSION: '6.12.1'
-  QTBASE_URL: 'https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz'
+  QTBASE_REL: 'official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz'
   QTBASE_SHA256: 'cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53'
   QTTRANS_SHA256: '5d537a0b849df9a0586fb20435ce232bc3e21e95025134f6ea8f5cc19622158a'
-  QTTRANS_BIN_URL: 'https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64/6.12.1-0-202611180427qttranslations-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z'
+  QTTRANS_BIN_REL: 'online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64/6.12.1-0-202611180427qttranslations-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z'
   QTTRANS_BIN_SHA256: '716a4c98a0a9db9f1ef043be44eac7a711e165f19e7b882625ba311617298a3e'
   QTBASE_KO_QM_SHA256: '0179ed1b136e1cb3f583351eaa2c545ba3d83a6ee3f82c32505926a1a5f5f183'
 
 jobs:
   build-cache:
     runs-on: windows-2022
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -61,37 +61,73 @@ jobs:
 
       - name: Download and verify official Qt 6.12.1 qtbase source and Korean translation (cache miss only)
         if: steps.qt-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 15
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Path 'C:\Qt' -Force | Out-Null
-          $archive = 'C:\Qt\qtbase-everywhere-src-6.12.1.tar.xz'
-          & curl.exe -fsSL --retry 3 --retry-delay 5 -o $archive $env:QTBASE_URL
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download $env:QTBASE_URL" }
-          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($actual -cne $env:QTBASE_SHA256) {
-            throw "qtbase SHA-256 mismatch: expected $env:QTBASE_SHA256, got $actual"
-          }
-          & tar.exe -xf $archive -C 'C:\Qt'
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to extract qtbase source archive.' }
-          $extracted = 'C:\Qt\qtbase-everywhere-src-6.12.1'
-          $target = 'C:\Qt\rp-static-6.12.1'
-          if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
-          Move-Item -LiteralPath $extracted -Destination $target
-          Remove-Item -LiteralPath $archive -Force
+          try { Add-MpPreference -ExclusionPath 'C:\Qt' -ErrorAction SilentlyContinue } catch {}
 
-          $transArchive = 'C:\Qt\qttranslations-6.12.1-msvc2022_64.7z'
-          & curl.exe -fsSL --retry 3 --retry-delay 5 -o $transArchive $env:QTTRANS_BIN_URL
-          if ($LASTEXITCODE -ne 0) { throw "Failed to download $env:QTTRANS_BIN_URL" }
-          $transActual = (Get-FileHash -LiteralPath $transArchive -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($transActual -cne $env:QTTRANS_BIN_SHA256) {
-            throw "qttranslations archive SHA-256 mismatch: expected $env:QTTRANS_BIN_SHA256, got $transActual"
+          $mirrors = @(
+            'https://qt.mirror.constant.com',
+            'https://download.qt.io',
+            'https://mirror.netcologne.de/qtproject'
+          )
+          function Get-VerifiedQtFile([string] $RelPath, [string] $OutFile, [string] $ExpectedSha256) {
+            foreach ($base in $mirrors) {
+              $url = "$base/$RelPath"
+              Write-Host "[$([DateTime]::UtcNow.ToString('HH:mm:ss'))Z] Downloading $url"
+              if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force }
+              & curl.exe -4 -fsSL --connect-timeout 20 --speed-limit 16384 --speed-time 30 --max-time 120 --retry 0 -o $OutFile $url
+              if ($LASTEXITCODE -ne 0) {
+                if (Test-Path -LiteralPath $OutFile) { Remove-Item -LiteralPath $OutFile -Force }
+                Write-Warning "Download failed from $url (exit $LASTEXITCODE); trying next mirror."
+                continue
+              }
+              $actual = (Get-FileHash -LiteralPath $OutFile -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($actual -ceq $ExpectedSha256) {
+                $sizeMb = [math]::Round((Get-Item -LiteralPath $OutFile).Length / 1MB, 2)
+                Write-Host "[$([DateTime]::UtcNow.ToString('HH:mm:ss'))Z] Verified SHA-256 ($sizeMb MiB): $OutFile"
+                return
+              }
+              Remove-Item -LiteralPath $OutFile -Force
+              Write-Warning "SHA-256 mismatch from $url (got $actual); trying next mirror."
+            }
+            throw "Failed to download and verify $RelPath from all Qt mirrors."
           }
+
           $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
           if (!$sevenZip -and (Test-Path -LiteralPath 'C:\Program Files\7-Zip\7z.exe' -PathType Leaf)) {
             $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
           }
-          if (!$sevenZip) { throw '7z.exe is required to extract qtbase_ko.qm.' }
+          if (!$sevenZip) { throw '7z.exe is required to extract Qt archives.' }
+
+          $archive = 'C:\Qt\qtbase-everywhere-src-6.12.1.tar.xz'
+          Get-VerifiedQtFile $env:QTBASE_REL $archive $env:QTBASE_SHA256
+
+          Write-Host "[$([DateTime]::UtcNow.ToString('HH:mm:ss'))Z] Extracting qtbase .tar.xz via 7z.exe"
+          $tarFile = 'C:\Qt\qtbase-everywhere-src-6.12.1.tar'
+          if (Test-Path -LiteralPath $tarFile) { Remove-Item -LiteralPath $tarFile -Force }
+          $extracted = 'C:\Qt\qtbase-everywhere-src-6.12.1'
+          if (Test-Path -LiteralPath $extracted) { Remove-Item -LiteralPath $extracted -Recurse -Force }
+          & $sevenZip x -y '-oC:\Qt' $archive | Out-Null
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $tarFile -PathType Leaf)) {
+            throw "Failed to decompress $archive with 7z.exe ($LASTEXITCODE)"
+          }
+          Remove-Item -LiteralPath $archive -Force
+          & $sevenZip x -y '-oC:\Qt' $tarFile | Out-Null
+          if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $extracted -PathType Container)) {
+            throw "Failed to unpack $tarFile with 7z.exe ($LASTEXITCODE)"
+          }
+          Remove-Item -LiteralPath $tarFile -Force
+          $target = 'C:\Qt\rp-static-6.12.1'
+          if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }
+          Move-Item -LiteralPath $extracted -Destination $target
+          Write-Host "[$([DateTime]::UtcNow.ToString('HH:mm:ss'))Z] Prepared qtbase source tree at $target"
+
+          $transArchive = 'C:\Qt\qttranslations-6.12.1-msvc2022_64.7z'
+          Get-VerifiedQtFile $env:QTTRANS_BIN_REL $transArchive $env:QTTRANS_BIN_SHA256
+
           $transStage = 'C:\Qt\rp-qttranslations-6.12.1'
           if (Test-Path -LiteralPath $transStage) { Remove-Item -LiteralPath $transStage -Recurse -Force }
           New-Item -ItemType Directory -Path $transStage -Force | Out-Null
@@ -106,6 +142,7 @@ jobs:
           if ($qmActual -cne $env:QTBASE_KO_QM_SHA256) {
             throw "qtbase_ko.qm SHA-256 mismatch: expected $env:QTBASE_KO_QM_SHA256, got $qmActual"
           }
+          Write-Host "[$([DateTime]::UtcNow.ToString('HH:mm:ss'))Z] Verified qtbase_ko.qm"
 
       - name: Build minimal static Qt 6.12.1 kit (cache miss only)
         if: steps.qt-cache.outputs.cache-hit != 'true'

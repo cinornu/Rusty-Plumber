@@ -214,10 +214,38 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/qt-sources
-          QTBASE_URL="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz"
-          QTTRANS_URL="https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qttranslations-everywhere-src-6.12.1.tar.xz"
-          curl -fsSL --retry 3 --retry-delay 5 -o target/qt-sources/qtbase-everywhere-src-6.12.1.tar.xz "$QTBASE_URL"
-          curl -fsSL --retry 3 --retry-delay 5 -o target/qt-sources/qttranslations-everywhere-src-6.12.1.tar.xz "$QTTRANS_URL"
+          fetch_verified_qt() {
+            local rel="$1"
+            local out="$2"
+            local expected="$3"
+            local base actual
+            for base in \
+              "https://qt.mirror.constant.com" \
+              "https://download.qt.io" \
+              "https://mirror.netcologne.de/qtproject"; do
+              rm -f "$out"
+              if curl -4 -fsSL --connect-timeout 20 --speed-limit 16384 --speed-time 30 --max-time 120 --retry 0 -o "$out" "${base}/${rel}"; then
+                actual="$(sha256sum "$out" | awk '{print $1}')"
+                if [ "$actual" = "$expected" ]; then
+                  return 0
+                fi
+                echo "SHA-256 mismatch from ${base}/${rel} (got ${actual}); trying next mirror." >&2
+              else
+                echo "Download failed from ${base}/${rel}; trying next mirror." >&2
+              fi
+              rm -f "$out"
+            done
+            echo "Failed to download and verify ${rel} from all Qt mirrors." >&2
+            return 1
+          }
+          fetch_verified_qt \
+            "official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz" \
+            "target/qt-sources/qtbase-everywhere-src-6.12.1.tar.xz" \
+            "cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53"
+          fetch_verified_qt \
+            "official_releases/qt/6.12/6.12.1/submodules/qttranslations-everywhere-src-6.12.1.tar.xz" \
+            "target/qt-sources/qttranslations-everywhere-src-6.12.1.tar.xz" \
+            "5d537a0b849df9a0586fb20435ce232bc3e21e95025134f6ea8f5cc19622158a"
           (
             cd target/qt-sources
             sha256sum -c <<'EOF'
