@@ -983,7 +983,7 @@ class Window final : public QMainWindow {
                     desk.outputDue = true;
                 desk.changed();
                 if (p == current() && isActiveWindow() && !focusWidget() &&
-                    !QApplication::activeModalWidget() &&
+                    !modalDialogOpen() &&
                     (p->term->phase == Phase::Online || p->term->phase == Phase::Closed))
                     p->focusContent();
             }
@@ -1008,12 +1008,12 @@ class Window final : public QMainWindow {
             }
         }
         renderStatus();
-        if (!QApplication::activeModalWidget()) {
+        if (!modalDialogOpen()) {
             for (auto p : pages) {
                 auto s = p->core->state();
                 if (!p->prompt && (s.phase == Phase::HostKey || s.phase == Phase::Login)) {
                     QTimer::singleShot(0, p, [p, &accounts = desk.accounts] {
-                        if (p->prompt || QApplication::activeModalWidget())
+                        if (p->prompt || modalDialogOpen())
                             return;
                         auto s = p->core->state();
                         if (s.phase == Phase::HostKey || s.phase == Phase::Login)
@@ -1197,6 +1197,14 @@ class Window final : public QMainWindow {
             menu.exec(ui.tabs->mapToGlobal(pos));
         });
         setAcceptDrops(true);
+        ui.tabs->tabTarget = [this](int i) -> QPointer<QWidget> {
+            auto *p = pageAtTab(i);
+            return p && !p->locked ? QPointer<QWidget>(p) : QPointer<QWidget>();
+        };
+        ui.tabs->tabIndexOf = [this](QWidget *w) -> int {
+            auto *p = dynamic_cast<Page *>(w);
+            return p && !p->locked ? tabIndexForPage(p) : -1;
+        };
         ui.tabs->preview = [this](int i, bool active) {
             if (const int page = pageIndexForTab(i); page >= 0)
                 previewTab(page, active);
@@ -1485,6 +1493,10 @@ class Window final : public QMainWindow {
             e->accept();
             return;
         }
+        if (nativeModalDepth() > 0) {
+            e->ignore();
+            return;
+        }
         const bool all = !floating && desk.opened.size() > 1;
         const auto targets = all ? desk.opened : QList<Window *>{this};
         if (!allowClose(targets, all)) {
@@ -1539,7 +1551,7 @@ class Window final : public QMainWindow {
     bool check();
 };
 inline void Workspace::scheduleAiPrompt(Window *preferred) {
-    if (aiPromptOpen || quitting || QApplication::activeModalWidget() || ai->status().locked)
+    if (aiPromptOpen || quitting || modalDialogOpen() || ai->status().locked)
         return;
     const auto req = ai->next_pending();
     if (req.request_id.empty())
@@ -1552,7 +1564,7 @@ inline void Workspace::scheduleAiPrompt(Window *preferred) {
         return;
     aiPromptOpen = true;
     QTimer::singleShot(0, &accounts, [this, targetWin, req] {
-        if (quitting || !targetWin || QApplication::activeModalWidget() || ai->status().locked ||
+        if (quitting || !targetWin || modalDialogOpen() || ai->status().locked ||
             !ai->has_pending(req.request_id)) {
             aiPromptOpen = false;
             return;
@@ -1623,7 +1635,7 @@ class WindowsCopyInput final : public QAbstractNativeEventFilter {
         if (!editor)
             editor = qobject_cast<QKeySequenceEdit *>(focus->parentWidget());
         auto *term = dynamic_cast<Terminal *>(focus);
-        if (term && (QApplication::activeModalWidget() || !term->wantsCopyChord()))
+        if (term && (modalDialogOpen() || !term->wantsCopyChord()))
             return false;
         if (!term && !editor)
             return false;

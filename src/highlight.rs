@@ -164,6 +164,8 @@ fn boundary_ok(text: &str, start: usize, end: usize, ascii_keyword: bool) -> boo
     }
 }
 
+pub const MAX_LINE_BYTES: usize = 256 * 1024;
+
 /// Match highlight keywords against a rendered terminal row string.
 /// Returns `(max_severity, spans)` where each span is `(byte_start, byte_end, severity)`
 /// in `text`, sorted and non-overlapping. Higher severity wins on overlap.
@@ -174,6 +176,11 @@ pub fn match_line(text: &str, rules: &HighlightRules) -> (u8, Vec<(usize, usize,
     if !rules.enabled || text.is_empty() {
         return (NONE, Vec::new());
     }
+    let text = if text.len() > MAX_LINE_BYTES {
+        &text[..text.floor_char_boundary(MAX_LINE_BYTES)]
+    } else {
+        text
+    };
     let mut masks: [Vec<u64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     let mut any = false;
     for m in compiled.ac.find_overlapping_iter(text) {

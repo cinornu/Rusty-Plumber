@@ -1514,8 +1514,16 @@
         <translation>여러 줄 붙여넣기 확인</translation>
     </message>
     <message>
+        <source>Confirm paste with control characters</source>
+        <translation>제어 문자 붙여넣기 확인</translation>
+    </message>
+    <message>
         <source>Pasting text containing line breaks may execute commands.</source>
         <translation>줄바꿈 문자가 포함된 텍스트를 붙여넣을 시, 명령이 실행될 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Pasting text containing control characters may interrupt or execute commands.</source>
+        <translation>제어 문자가 포함된 텍스트를 붙여넣으면 명령이 중단되거나 실행될 수 있습니다.</translation>
     </message>
     <message>
         <source>Checking</source>
@@ -2050,6 +2058,10 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>SFTP request timed out. Refresh to check the remote state.</source>
         <translation>SFTP 응답 시간이 초과되었습니다. 새로 고침으로 서버 상태를 확인하세요.</translation>
+    </message>
+    <message>
+        <source>SFTP connection lost. Refresh to reconnect.</source>
+        <translation>SFTP 연결이 끊어졌습니다. 새로 고침으로 다시 연결하세요.</translation>
     </message>
     <message>
         <source>Total history warning (MiB)</source>

@@ -14,6 +14,8 @@ class SessionTabs final : public NoWheelTabBar {
 
   public:
     bool dragging = false;
+    std::function<QPointer<QWidget>(int)> tabTarget;
+    std::function<int(QWidget *)> tabIndexOf;
     std::function<void(int, bool)> preview;
     std::function<void(int, SessionTabs *, QPoint)> moveTabTo;
     SessionTabs() {
@@ -75,6 +77,9 @@ class SessionTabs final : public NoWheelTabBar {
             return;
         }
         const int index = std::exchange(pressed, -1);
+        const QPointer<QWidget> dragged = tabTarget ? tabTarget(index) : QPointer<QWidget>();
+        if (tabTarget && !dragged)
+            return;
         auto drag = new QDrag(this);
         drag->setMimeData(new TabData(this));
         drag->setPixmap(grab(tabRect(index)));
@@ -91,11 +96,15 @@ class SessionTabs final : public NoWheelTabBar {
             return;
         qApp->removeEventFilter(this);
         dragging = false;
-        if (preview)
-            preview(index, false);
-        if (!cancelled && destination != this && moveTabTo &&
+        const int currentIdx =
+            (tabTarget && tabIndexOf) ? (dragged ? tabIndexOf(dragged) : -1) : index;
+        if (preview && currentIdx >= 0 && currentIdx < count())
+            preview(currentIdx, false);
+        if (!cancelled && destination != this && moveTabTo && currentIdx >= 0 &&
+            currentIdx < count() && tabData(currentIdx).toString() != "locked" &&
+            tabData(currentIdx).toString() != "home" &&
             (destination || action == Qt::IgnoreAction))
-            moveTabTo(index, destination, QCursor::pos());
+            moveTabTo(currentIdx, destination, QCursor::pos());
     }
     bool eventFilter(QObject *object, QEvent *event) override {
         if (dragging &&

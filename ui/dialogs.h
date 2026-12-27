@@ -173,11 +173,28 @@ inline void addLocalPlaces(QFileDialog &dialog) {
     dialog.setSidebarUrls(places);
 }
 
+inline int &nativeModalDepth() {
+    static int depth = 0;
+    return depth;
+}
+inline bool modalDialogOpen() {
+    return QApplication::activeModalWidget() != nullptr || nativeModalDepth() > 0;
+}
+struct NativeModalGuard {
+    NativeModalGuard() { ++nativeModalDepth(); }
+    ~NativeModalGuard() { --nativeModalDepth(); }
+    NativeModalGuard(const NativeModalGuard &) = delete;
+    NativeModalGuard &operator=(const NativeModalGuard &) = delete;
+};
+
 inline QString chooseLocalPath(QWidget *parent, const QString &title, bool folder = false) {
+    if (nativeModalDepth() > 0)
+        return {};
 #ifdef Q_OS_WIN
     if (QGuiApplication::platformName() == "windows" && !qApp->property("selfTest").toBool()) {
         std::wstring path;
         const auto kind = folder ? FileChoice::Folder : FileChoice::Open;
+        NativeModalGuard guard;
         if (windowsPath(reinterpret_cast<HWND>(parent->window()->winId()), kind, title.toStdWString(),
                         path))
             return QString::fromStdWString(path);

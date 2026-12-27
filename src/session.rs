@@ -130,15 +130,25 @@ impl Link {
         true
     }
     pub fn close(&self, reason: String) {
-        let id = {
+        let (id, flushed) = {
             // Hold screen lock before logger lock (same lock order as feed()) so any
             // bytes already rendered into screen cannot race past logger.finish().
-            let _screen = self.screen.lock().unwrap();
+            let mut screen = self.screen.lock().unwrap();
+            let flushed = screen.flush_sync();
             self.logger.lock().unwrap().finish();
-            self.status.lock().unwrap().state.id
+            (self.status.lock().unwrap().state.id, flushed)
         };
+        if flushed {
+            self.dirty.store(true, std::sync::atomic::Ordering::Release);
+        }
         crate::ai::notify_session_closed(id);
         self.publish(Phase::Closed, reason, None);
+    }
+    pub fn flush_sync(&self) {
+        if self.screen.lock().unwrap().flush_sync() {
+            self.dirty.store(true, std::sync::atomic::Ordering::Release);
+            ffi::wake();
+        }
     }
     fn record(&self) -> String {
         let state = self.status.lock().unwrap().state.clone();
@@ -362,9 +372,16 @@ impl Core {
             link.set_peer(ip);
         }
         let old = std::mem::replace(&mut self.link, link.clone());
-        {
+        let old_wait = {
             let _screen = old.screen.lock().unwrap();
-            old.logger.lock().unwrap().finish();
+            let mut wait = old.logger.lock().unwrap().begin_finish();
+            if let Some(prev) = old.pending_finish.lock().unwrap().take() {
+                wait.merge(prev);
+            }
+            wait
+        };
+        if !old_wait.is_empty() {
+            *link.pending_finish.lock().unwrap() = Some(old_wait);
         }
         self.tx = tx;
         link.publish(Phase::Connecting, String::new(), None);
@@ -431,9 +448,13 @@ impl Core {
         if self.state().id != id {
             return;
         }
+        self.link.remote.shutdown();
         self.link.close("Cancelled / disconnected locally".into());
         if let Some(task) = self.task.take() {
-            task.abort()
+            self.runtime.spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                task.abort();
+            });
         }
     }
     pub fn input(&self, id: Token, data: Vec<u8>) -> bool {
@@ -487,16 +508,13 @@ impl Core {
         }
     }
     pub fn wait_finish_log(&self, timeout_ms: u32) -> bool {
-        let wait = self
-            .link
-            .pending_finish
-            .lock()
-            .unwrap()
-            .take()
-            .unwrap_or_else(|| {
-                let _screen = self.link.screen.lock().unwrap();
-                self.link.logger.lock().unwrap().begin_finish()
-            });
+        let mut wait = {
+            let _screen = self.link.screen.lock().unwrap();
+            self.link.logger.lock().unwrap().begin_finish()
+        };
+        if let Some(prev) = self.link.pending_finish.lock().unwrap().take() {
+            wait.merge(prev);
+        }
         wait.wait_timeout(std::time::Duration::from_millis(timeout_ms as u64))
     }
     pub fn log_status(&self) -> ffi::LogStatus {

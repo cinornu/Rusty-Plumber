@@ -270,23 +270,47 @@ impl Engine for Russh {
             }
         };
         let read = async {
-            while let Some(msg) = reader.wait().await {
-                match msg {
-                    ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
-                        link.feed(&data)
+            loop {
+                let sync_deadline = link.screen.lock().unwrap().sync_deadline();
+                if let Some(deadline) = sync_deadline {
+                    tokio::select! {
+                        msg = reader.wait() => match msg {
+                            Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                                link.feed(&data)
+                            }
+                            Some(ChannelMsg::Close | ChannelMsg::Eof) => return Ok(()),
+                            Some(_) => {}
+                            None => return Err("Connection lost".into()),
+                        },
+                        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                            link.flush_sync();
+                        }
                     }
-                    ChannelMsg::Close | ChannelMsg::Eof => return Ok(()),
-                    _ => {}
+                } else {
+                    match reader.wait().await {
+                        Some(ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. }) => {
+                            link.feed(&data)
+                        }
+                        Some(ChannelMsg::Close | ChannelMsg::Eof) => return Ok(()),
+                        Some(_) => {}
+                        None => return Err("Connection lost".into()),
+                    }
                 }
             }
-            Err("Connection lost".into())
         };
-        tokio::select! {
-            result=write=>result,
-            result=read=>result,
-            _=crate::monitor::run(&session,&link)=>Err("Monitor stopped".into()),
-            _=crate::files::run(&session,&link)=>Err("File service stopped".into()),
-        }
+        let files = crate::files::run(&session, &link);
+        tokio::pin!(files);
+        let result = tokio::select! {
+            result = write => result,
+            result = read => result,
+            _ = link.remote.wait_stopped() => Ok(()),
+            _ = crate::monitor::run(&session, &link) => Err("Monitor stopped".into()),
+            _ = &mut files => Err("File service stopped".into()),
+        };
+        // Give any in-flight SFTP upload a brief window to remove its remote `.rp-*.part` temp file (O2-M4).
+        link.remote.shutdown();
+        let _ = timeout(Duration::from_secs(2), files).await;
+        result
     }
 }
 

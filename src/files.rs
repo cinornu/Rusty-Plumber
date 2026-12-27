@@ -27,6 +27,7 @@ use tokio::{
 
 type Result<T> = std::result::Result<T, &'static str>;
 const FAILED: &str = "File access failed. Check the path, permissions and connection.";
+const DISCONNECTED: &str = "SFTP connection lost. Refresh to reconnect.";
 const COLLISION: &str = "The name is already in use or the file could not be created.";
 const CANCELLED: &str = "Transfer canceled";
 const LARGE: &str = "Folder listing too large. Open a smaller folder by path.";
@@ -93,20 +94,24 @@ async fn progress<T>(operation: impl Future<Output = std::io::Result<T>>) -> Res
     timeout(LIST_TIME, operation)
         .await
         .map_err(|_| SLOW)?
-        .map_err(|error| {
-            if error.kind() == std::io::ErrorKind::TimedOut {
-                SLOW
-            } else {
-                FAILED
-            }
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::TimedOut => SLOW,
+            std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::NotConnected => DISCONNECTED,
+            _ => FAILED,
         })
 }
 
 fn request_error(error: SftpError) -> &'static str {
-    if matches!(error, SftpError::Timeout) {
-        SLOW
-    } else {
-        FAILED
+    match error {
+        SftpError::Timeout => SLOW,
+        SftpError::IO(_) | SftpError::UnexpectedPacket | SftpError::UnexpectedBehavior(_) => {
+            DISCONNECTED
+        }
+        SftpError::Status(_) | SftpError::Limited(_) => FAILED,
     }
 }
 
@@ -123,6 +128,8 @@ pub struct Remote {
     panel: Mutex<Panel>,
     pending: Mutex<Option<Request>>,
     wake: Notify,
+    stop: Notify,
+    stopped: AtomicBool,
     cancel: AtomicBool,
     committing: AtomicBool,
 }
@@ -138,9 +145,29 @@ impl Default for Remote {
             }),
             pending: Default::default(),
             wake: Notify::new(),
+            stop: Notify::new(),
+            stopped: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
             committing: AtomicBool::new(false),
         }
+    }
+}
+impl Remote {
+    pub fn shutdown(&self) {
+        self.cancel.store(true, Ordering::Release);
+        self.stopped.store(true, Ordering::Release);
+        self.stop.notify_waiters();
+        self.wake.notify_one();
+    }
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+    pub async fn wait_stopped(&self) {
+        let notified = self.stop.notified();
+        if self.stopped.load(Ordering::Acquire) {
+            return;
+        }
+        notified.await;
     }
 }
 fn safe_path_text(name: &str) -> bool {
@@ -318,7 +345,13 @@ async fn list_with_limits(
 ) -> Result<()> {
     s.remaining.store(bytes + 1, Ordering::Release);
     let result = timeout(duration, async {
-        let path = s.client.canonicalize(path).await.map_err(request_error)?;
+        let path = s
+            .client
+            .canonicalize(path)
+            .await
+            .map_err(request_error)?
+            .into_string()
+            .map_err(|_| FAILED)?;
         if !path.starts_with('/') || !safe_path_text(&path) {
             return Err(FAILED);
         }
@@ -346,19 +379,51 @@ async fn list_with_limits(
             s.remaining.store(0, Ordering::Release);
             return Err(LARGE);
         }
-        let name = item.file_name();
-        if !component(&name) {
-            continue;
-        }
         let kind = item.file_type();
         let attrs = item.metadata();
-        entries.push(Entry {
-            name,
-            directory: kind.is_dir(),
-            regular: kind.is_file(),
-            executable: kind.is_file() && attrs.permissions.unwrap_or(0) & 0o111 != 0,
-            size: attrs.len(),
-        });
+        match item.file_name().into_string() {
+            Ok(name) => {
+                if !component(&name) {
+                    continue;
+                }
+                entries.push(Entry {
+                    name,
+                    directory: kind.is_dir(),
+                    regular: kind.is_file(),
+                    executable: kind.is_file() && attrs.permissions.unwrap_or(0) & 0o111 != 0,
+                    size: attrs.len(),
+                });
+            }
+            Err(raw) => {
+                // Non-UTF-8 remote names are shown disabled and never eligible for destructive ops (O2-H1).
+                let sanitized: String = raw
+                    .to_string_lossy()
+                    .chars()
+                    .map(|c| {
+                        if c.is_control()
+                            || matches!(
+                                c,
+                                '/' | '\\' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+                            )
+                        {
+                            '\u{FFFD}'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
+                if sanitized.is_empty() || matches!(sanitized.as_str(), "." | "..") {
+                    continue;
+                }
+                entries.push(Entry {
+                    name: format!("{sanitized} [non-UTF-8]"),
+                    directory: false,
+                    regular: false,
+                    executable: false,
+                    size: attrs.len(),
+                });
+            }
+        }
     }
     entries.sort_by(|a, b| {
         b.directory
@@ -449,16 +514,62 @@ async fn download(
     tmp.persist_noclobber(dest).map_err(|_| COLLISION)?;
     Ok(())
 }
+fn open_upload_file_nofollow(path: &Path) -> std::io::Result<(std::fs::File, u64)> {
+    crate::paths::check_entry(path)?;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(all(
+        unix,
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "x86")
+    ))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o400000); // O_NOFOLLOW
+    }
+    #[cfg(all(unix, target_os = "linux", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o100000); // O_NOFOLLOW
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x0100); // O_NOFOLLOW
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    let file = opts.open(path)?;
+    let meta = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Reparse point upload rejected",
+            ));
+        }
+    }
+    if !meta.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Upload source is not a regular file",
+        ));
+    }
+    Ok((file, meta.len()))
+}
+
 async fn upload(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Result<()> {
-    if !fs::symlink_metadata(&req.local)
+    let local = req.local.clone();
+    let (std_file, size) = tokio::task::spawn_blocking(move || open_upload_file_nofollow(&local))
         .await
         .map_err(|_| FAILED)?
-        .is_file()
-    {
-        return Err(FAILED);
-    }
-    let file = fs::File::open(&req.local).await.map_err(|_| FAILED)?;
-    let size = file.metadata().await.map_err(|_| FAILED)?.len();
+        .map_err(|_| FAILED)?;
+    let file = fs::File::from_std(std_file);
     require_absent(s, target).await?;
     let tmp = child(
         &req.path,
@@ -473,25 +584,28 @@ async fn upload(s: &SftpSession, r: &Remote, req: &Request, target: &str) -> Res
         },
     ))
     .await?;
-    let result = async {
-        copy(r, file, &mut out, size).await?;
-        progress(out.shutdown()).await?;
-        {
-            let _guard = r.panel.lock().unwrap();
-            if r.cancel.load(Ordering::Acquire) {
-                return Err(CANCELLED);
+    let result = tokio::select! {
+        biased;
+        _ = r.wait_stopped() => Err(CANCELLED),
+        res = async {
+            copy(r, file, &mut out, size).await?;
+            progress(out.shutdown()).await?;
+            {
+                let _guard = r.panel.lock().unwrap();
+                if r.cancel.load(Ordering::Acquire) || r.is_stopped() {
+                    return Err(CANCELLED);
+                }
+                r.committing.store(true, Ordering::Release);
             }
-            r.committing.store(true, Ordering::Release);
-        }
-        require_absent(s, target).await?;
-        request(s.rename(tmp.as_str(), target))
-            .await
-            .map_err(|e| if e == SLOW { SLOW } else { COLLISION })
-    }
-    .await;
+            require_absent(s, target).await?;
+            request(s.rename(tmp.as_str(), target))
+                .await
+                .map_err(|e| if e == SLOW { SLOW } else { COLLISION })
+        } => res,
+    };
     if result.is_err() {
         drop(out);
-        let _ = request(s.remove_file(tmp)).await;
+        let _ = timeout(Duration::from_secs(2), s.remove_file(tmp)).await;
     }
     result
 }
@@ -550,6 +664,8 @@ async fn mutate(s: &Sftp, r: &Remote, req: &Request, target: &str) -> Result<()>
             .canonicalize(req.path.as_str())
             .await
             .map_err(request_error)?
+            .into_string()
+            .map_err(|_| FAILED)?
             != req.path
     {
         return Err(FAILED);
@@ -652,6 +768,9 @@ pub async fn run(session: &Handle<Verifier>, link: &Link) {
     let r = &link.remote;
     let mut connection = None;
     loop {
+        if r.is_stopped() {
+            break;
+        }
         let req = r.pending.lock().unwrap().take();
         let outcome = async {
             if connection.is_none() {
@@ -675,6 +794,7 @@ pub async fn run(session: &Handle<Verifier>, link: &Link) {
             .as_ref()
             .is_some_and(|s| s.remaining.load(Ordering::Acquire) == 0)
             || outcome == Err(SLOW)
+            || outcome == Err(DISCONNECTED)
             || (outcome.is_err() && r.panel.lock().unwrap().path.is_empty())
         {
             connection = None;
@@ -685,7 +805,14 @@ pub async fn run(session: &Handle<Verifier>, link: &Link) {
             panel.stale = true;
         }
         finish(link, outcome);
-        r.wake.notified().await;
+        if r.is_stopped() {
+            break;
+        }
+        tokio::select! {
+            biased;
+            _ = r.wait_stopped() => break,
+            _ = r.wake.notified() => {}
+        }
     }
 }
 #[cfg(test)]
@@ -792,7 +919,7 @@ mod tests {
     #[tokio::test]
     async fn folder_limits_keep_the_last_complete_listing() {
         use russh_sftp::{
-            protocol::{File, Handle, Name, SftpHandle},
+            protocol::{File, Handle, Name, SftpHandle, SftpString},
             server,
         };
         struct Directory(Option<usize>);
@@ -804,7 +931,7 @@ mod tests {
             async fn realpath(
                 &mut self,
                 id: u32,
-                _: String,
+                _: SftpString,
             ) -> std::result::Result<Name, StatusCode> {
                 Ok(Name {
                     id,
@@ -814,11 +941,11 @@ mod tests {
             async fn opendir(
                 &mut self,
                 id: u32,
-                path: String,
+                path: SftpString,
             ) -> std::result::Result<Handle, StatusCode> {
                 Ok(Handle {
                     id,
-                    handle: path.into(),
+                    handle: path.into_bytes().into(),
                 })
             }
             async fn readdir(
@@ -1057,4 +1184,112 @@ async fn local_sftp() {
     drop(s);
     let _ = child.kill();
     child.wait().unwrap();
+}
+
+#[tokio::test]
+async fn audit3_o2_h1_o2_m3_o4_m2_non_utf8_disconnect_and_nofollow_upload() {
+    use russh_sftp::{
+        protocol::{File, Handle, Name, SftpHandle, SftpString},
+        server,
+    };
+
+    // O2-M3: transport errors classify as DISCONNECTED so Refresh reconnects SFTP.
+    assert_eq!(
+        request_error(SftpError::IO("broken pipe".into())),
+        DISCONNECTED
+    );
+    assert_eq!(
+        request_error(SftpError::UnexpectedBehavior("closed".into())),
+        DISCONNECTED
+    );
+    assert_eq!(request_error(SftpError::UnexpectedPacket), DISCONNECTED);
+    assert_eq!(request_error(SftpError::Timeout), SLOW);
+
+    // O4-M2: symlink local file is rejected atomically on open.
+    #[cfg(unix)]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.txt");
+        let link = dir.path().join("link.txt");
+        std::fs::write(&real, b"hello").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(open_upload_file_nofollow(&real).is_ok());
+        assert!(open_upload_file_nofollow(&link).is_err());
+    }
+
+    // O2-H1: non-UTF-8 remote name does not collide with genuine U+FFFD UTF-8 name and is disabled.
+    struct MixedNames(bool);
+    impl server::Handler for MixedNames {
+        type Error = StatusCode;
+        fn unimplemented(&self) -> StatusCode {
+            StatusCode::OpUnsupported
+        }
+        async fn realpath(
+            &mut self,
+            id: u32,
+            _: SftpString,
+        ) -> std::result::Result<Name, StatusCode> {
+            Ok(Name {
+                id,
+                files: vec![File::dummy("/mixed")],
+            })
+        }
+        async fn opendir(
+            &mut self,
+            id: u32,
+            path: SftpString,
+        ) -> std::result::Result<Handle, StatusCode> {
+            Ok(Handle {
+                id,
+                handle: path.into_bytes().into(),
+            })
+        }
+        async fn readdir(
+            &mut self,
+            id: u32,
+            _: SftpHandle,
+        ) -> std::result::Result<Name, StatusCode> {
+            if self.0 {
+                return Err(StatusCode::Eof);
+            }
+            self.0 = true;
+            let mut reg_attrs = FileAttributes::default();
+            reg_attrs.permissions = Some(0o100644);
+            let mut valid = File::new("bad\u{FFFD}.txt", reg_attrs.clone());
+            valid.longname = "valid".into();
+            let mut raw = File::new(SftpString::from(b"bad\xff.txt".as_slice()), reg_attrs);
+            raw.longname = "raw".into();
+            Ok(Name {
+                id,
+                files: vec![valid, raw],
+            })
+        }
+        async fn close(
+            &mut self,
+            _: u32,
+            _: SftpHandle,
+        ) -> std::result::Result<russh_sftp::protocol::Status, StatusCode> {
+            Err(StatusCode::Ok)
+        }
+    }
+
+    let (client, server) = tokio::io::duplex(32768);
+    server::run(server, MixedNames(false)).await;
+    let s = Sftp::new(client).await.unwrap();
+    let r = Remote::default();
+    listing(&s, &r, ".").await.unwrap();
+    let p = r.panel.lock().unwrap();
+    assert_eq!(p.entries.len(), 2);
+    let valid_entry = p
+        .entries
+        .iter()
+        .find(|e| e.name == "bad\u{FFFD}.txt")
+        .unwrap();
+    assert!(valid_entry.regular);
+    let non_utf8_entry = p
+        .entries
+        .iter()
+        .find(|e| e.name.ends_with("[non-UTF-8]"))
+        .unwrap();
+    assert!(!non_utf8_entry.regular && !non_utf8_entry.directory);
 }

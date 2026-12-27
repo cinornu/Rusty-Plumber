@@ -283,6 +283,8 @@ class Page final : public QWidget {
         return true;
     }
     QString chooseLogFile() {
+        if (nativeModalDepth() > 0)
+            return {};
         const auto title = UiText::tr("Save session log · ") + address();
         const auto label = UiText::tr("File name");
         const auto type = UiText::tr("UTF-8 log (*.log)");
@@ -291,6 +293,7 @@ class Page final : public QWidget {
 #ifdef Q_OS_WIN
         if (!qApp->property("selfTest").toBool() && QGuiApplication::platformName() == "windows") {
             std::wstring path;
+            NativeModalGuard guard;
             if (windowsPath(reinterpret_cast<HWND>(window()->winId()), FileChoice::SaveLog,
                             title.toStdWString(), path, name.toStdWString(), label.toStdWString(),
                             type.toStdWString(), warning.toStdWString()))

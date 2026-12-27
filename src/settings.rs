@@ -1,8 +1,13 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    io::{self, Write},
+    io::{self, Read, Write},
     path::Path,
 };
+
+const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
+const MAX_LANGUAGE_BYTES: usize = 16;
+const MAX_FONT_BYTES: usize = 256;
+const MAX_SHORTCUT_BYTES: usize = 64;
 
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -221,6 +226,11 @@ impl Settings {
             || !crate::logger::valid_flush_secs(self.log_flush_secs)
             || !valid_mcp_server_key(&self.ai_mcp_server_key)
             || !valid_mcp_client_name(&self.ai_mcp_client_name)
+            || self.language.len() > MAX_LANGUAGE_BYTES
+            || self.font.len() > MAX_FONT_BYTES
+            || self.fallback_font.len() > MAX_FONT_BYTES
+            || self.copy.len() > MAX_SHORTCUT_BYTES
+            || self.paste.len() > MAX_SHORTCUT_BYTES
         {
             return Err(io::Error::other("Invalid settings or unsupported version"));
         }
@@ -231,8 +241,20 @@ pub fn load_settings(root: String) -> io::Result<String> {
     let path = crate::paths::settings_read_path(Path::new(&root));
     crate::paths::check_directory(path.parent().unwrap())?;
     crate::paths::check_entry(&path)?;
-    let s: Settings = match std::fs::read_to_string(path) {
-        Ok(t) => toml::from_str(&t).map_err(|_| io::Error::other("Invalid TOML"))?,
+    let s: Settings = match std::fs::File::open(path) {
+        Ok(file) => {
+            if !file.metadata()?.is_file() {
+                return Err(io::Error::other("Invalid settings file"));
+            }
+            let mut bytes = Vec::new();
+            file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+                return Err(io::Error::other("Settings file exceeds size limit"));
+            }
+            let text = String::from_utf8(bytes)
+                .map_err(|_| io::Error::other("Invalid UTF-8 in settings"))?;
+            toml::from_str(&text).map_err(|_| io::Error::other("Invalid TOML"))?
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
         Err(e) => return Err(e),
     };
@@ -532,4 +554,25 @@ fn update_settings_default_validate_and_roundtrip() {
     s.last_update_check = 0;
     s.last_update_attempt = -1;
     assert!(store_settings(root, serde_json::to_string(&s).unwrap()).is_err());
+}
+
+#[test]
+fn audit3_o2_m11_settings_size_and_string_field_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let oversized = format!("schema = 1\nfont = \"{}\"\n", "a".repeat(600 * 1024));
+    std::fs::write(dir.path().join("settings.toml"), oversized).unwrap();
+    assert!(load_settings(root).is_err());
+
+    let mut bad_lang = Settings::default();
+    bad_lang.language = "a".repeat(17);
+    assert!(bad_lang.validate().is_err());
+
+    let mut bad_font = Settings::default();
+    bad_font.font = "f".repeat(257);
+    assert!(bad_font.validate().is_err());
+
+    let mut bad_copy = Settings::default();
+    bad_copy.copy = "c".repeat(65);
+    assert!(bad_copy.validate().is_err());
 }

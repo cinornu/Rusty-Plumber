@@ -2787,6 +2787,15 @@ inline bool Window::check() {
         if (!QGuiApplication::primaryScreen()->availableGeometry().contains(
                 visibleRect({90000, 90000, 800, 600})))
             return uiCheckFailed(__LINE__);
+        {
+            if (modalDialogOpen())
+                return uiCheckFailed(__LINE__);
+            NativeModalGuard guard;
+            if (!modalDialogOpen() || !chooseLocalPath(this, "guard").isEmpty())
+                return uiCheckFailed(__LINE__);
+        }
+        if (modalDialogOpen())
+            return uiCheckFailed(__LINE__);
         std::puts("PASS workspace history privacy, normal exit, detached close, crash choices and split "
                   "restoration");
     }

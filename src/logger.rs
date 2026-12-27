@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         mpsc,
     },
     thread,
@@ -89,9 +89,16 @@ enum EscState {
     Charset,
 }
 
+const MAX_STR_SEQ_BYTES: usize = 16 * 1024;
+const MAX_CSI_PARAM_BYTES: usize = 64;
+
 struct Sanitizer {
     tail: Vec<u8>,
     esc: EscState,
+    hidden: bool,
+    csi_params: Vec<u8>,
+    csi_overflow: bool,
+    str_len: usize,
 }
 
 impl Sanitizer {
@@ -99,12 +106,90 @@ impl Sanitizer {
         Self {
             tail: Vec::with_capacity(4),
             esc: EscState::Normal,
+            hidden: false,
+            csi_params: Vec::with_capacity(16),
+            csi_overflow: false,
+            str_len: 0,
         }
     }
 
     fn reset(&mut self) {
         self.tail.clear();
         self.esc = EscState::Normal;
+        self.hidden = false;
+        self.csi_params.clear();
+        self.csi_overflow = false;
+        self.str_len = 0;
+    }
+
+    fn enter_csi(&mut self) {
+        self.esc = EscState::Csi;
+        self.csi_params.clear();
+        self.csi_overflow = false;
+    }
+
+    fn enter_osc(&mut self) {
+        self.esc = EscState::Osc;
+        self.str_len = 0;
+    }
+
+    fn enter_st_string(&mut self) {
+        self.esc = EscState::StString;
+        self.str_len = 0;
+    }
+
+    fn apply_sgr(&mut self) {
+        if self.csi_overflow {
+            return;
+        }
+        let Ok(params) = std::str::from_utf8(&self.csi_params) else {
+            return;
+        };
+        if !params
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b';' || b == b':')
+        {
+            return;
+        }
+        if params.is_empty() {
+            self.hidden = false;
+            return;
+        }
+        let tokens: Vec<&str> = params.split(';').collect();
+        let mut i = 0;
+        while i < tokens.len() {
+            let tok = tokens[i];
+            if tok.is_empty() || tok == "0" || tok == "28" {
+                self.hidden = false;
+            } else if tok == "8" {
+                self.hidden = true;
+            } else if matches!(tok, "38" | "48" | "58") {
+                // Skip extended color arguments so color index 8 or 28 does not toggle SGR 8.
+                if let Some(&mode) = tokens.get(i + 1) {
+                    if mode == "5" {
+                        i += 2;
+                    } else if mode == "2" {
+                        i += 4;
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+
+    fn handle_esc_dispatch(&mut self, ch: char) {
+        match ch {
+            '[' => self.enter_csi(),
+            ']' => self.enter_osc(),
+            'P' | '_' | '^' | 'X' => self.enter_st_string(),
+            '(' | ')' | '*' | '+' => self.esc = EscState::Charset,
+            'c' => {
+                self.hidden = false;
+                self.esc = EscState::Normal;
+            }
+            '\x1b' => self.esc = EscState::Esc,
+            _ => self.esc = EscState::Normal,
+        }
     }
 
     fn push(&mut self, input: &[u8], out: &mut Vec<u8>) {
@@ -138,9 +223,9 @@ impl Sanitizer {
                         if invalid_len == 1 && (0x80..=0x9F).contains(&byte) {
                             match self.esc {
                                 EscState::Normal => match byte {
-                                    0x9B => self.esc = EscState::Csi,
-                                    0x9D => self.esc = EscState::Osc,
-                                    0x90 | 0x98 | 0x9E | 0x9F => self.esc = EscState::StString,
+                                    0x9B => self.enter_csi(),
+                                    0x9D => self.enter_osc(),
+                                    0x90 | 0x98 | 0x9E | 0x9F => self.enter_st_string(),
                                     _ => {}
                                 },
                                 EscState::Osc | EscState::StString if byte == 0x9C => {
@@ -149,7 +234,11 @@ impl Sanitizer {
                                 _ => {}
                             }
                         } else if self.esc == EscState::Normal {
-                            out.extend_from_slice("\u{FFFD}".as_bytes());
+                            if self.hidden {
+                                out.push(b' ');
+                            } else {
+                                out.extend_from_slice("\u{FFFD}".as_bytes());
+                            }
                         }
                         rest = &rest[valid_up_to + invalid_len..];
                     } else {
@@ -165,10 +254,17 @@ impl Sanitizer {
         if !self.tail.is_empty() {
             self.tail.clear();
             if self.esc == EscState::Normal {
-                out.extend_from_slice("\u{FFFD}".as_bytes());
+                if self.hidden {
+                    out.push(b' ');
+                } else {
+                    out.extend_from_slice("\u{FFFD}".as_bytes());
+                }
             }
         }
         self.esc = EscState::Normal;
+        self.csi_params.clear();
+        self.csi_overflow = false;
+        self.str_len = 0;
     }
 
     fn filter_str(&mut self, text: &str, out: &mut Vec<u8>) {
@@ -176,58 +272,83 @@ impl Sanitizer {
             match self.esc {
                 EscState::Normal => match ch {
                     '\x1b' => self.esc = EscState::Esc,
-                    '\u{009B}' => self.esc = EscState::Csi,
-                    '\u{009D}' => self.esc = EscState::Osc,
-                    '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => {
-                        self.esc = EscState::StString
-                    }
+                    '\u{009B}' => self.enter_csi(),
+                    '\u{009D}' => self.enter_osc(),
+                    '\u{0090}' | '\u{0098}' | '\u{009E}' | '\u{009F}' => self.enter_st_string(),
                     '\r' => {}
                     '\n' | '\t' => out.push(ch as u8),
                     c if (c as u32) < 0x20
                         || c == '\x7f'
                         || ('\u{0080}'..='\u{009F}').contains(&c) => {}
                     c => {
-                        let mut buf = [0u8; 4];
-                        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                        if self.hidden {
+                            out.push(b' ');
+                        } else {
+                            let mut buf = [0u8; 4];
+                            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                        }
                     }
                 },
-                EscState::Esc => match ch {
-                    '[' => self.esc = EscState::Csi,
-                    ']' => self.esc = EscState::Osc,
-                    'P' | '_' | '^' | 'X' => self.esc = EscState::StString,
-                    '(' | ')' | '*' | '+' => self.esc = EscState::Charset,
-                    _ => self.esc = EscState::Normal,
-                },
+                EscState::Esc => self.handle_esc_dispatch(ch),
                 EscState::Charset => self.esc = EscState::Normal,
-                EscState::Csi => {
-                    if ('@'..='~').contains(&ch) {
+                EscState::Csi => match ch {
+                    '\x18' | '\x1a' => {
+                        self.csi_params.clear();
+                        self.csi_overflow = false;
                         self.esc = EscState::Normal;
                     }
-                }
+                    '\x1b' => {
+                        self.csi_params.clear();
+                        self.csi_overflow = false;
+                        self.esc = EscState::Esc;
+                    }
+                    '@'..='~' => {
+                        if ch == 'm' {
+                            self.apply_sgr();
+                        }
+                        self.csi_params.clear();
+                        self.csi_overflow = false;
+                        self.esc = EscState::Normal;
+                    }
+                    c if c.is_ascii() && (0x20..=0x3F).contains(&(c as u8)) => {
+                        if self.csi_params.len() < MAX_CSI_PARAM_BYTES {
+                            self.csi_params.push(c as u8);
+                        } else {
+                            self.csi_overflow = true;
+                        }
+                    }
+                    _ => {}
+                },
                 EscState::Osc => match ch {
-                    '\x07' | '\u{009C}' => self.esc = EscState::Normal,
+                    '\x07' | '\u{009C}' | '\x18' | '\x1a' => self.esc = EscState::Normal,
                     '\x1b' => self.esc = EscState::OscEsc,
-                    _ => {}
-                },
-                EscState::OscEsc => {
-                    if ch == '\\' {
-                        self.esc = EscState::Normal;
-                    } else if ch != '\x1b' {
-                        self.esc = EscState::Osc;
+                    _ => {
+                        self.str_len = self.str_len.saturating_add(ch.len_utf8());
+                        if self.str_len > MAX_STR_SEQ_BYTES {
+                            self.esc = EscState::Normal;
+                        }
                     }
-                }
+                },
+                EscState::OscEsc => match ch {
+                    '\\' | '\x18' | '\x1a' => self.esc = EscState::Normal,
+                    '\x1b' => {}
+                    other => self.handle_esc_dispatch(other),
+                },
                 EscState::StString => match ch {
-                    '\u{009C}' => self.esc = EscState::Normal,
+                    '\u{009C}' | '\x18' | '\x1a' => self.esc = EscState::Normal,
                     '\x1b' => self.esc = EscState::StEsc,
-                    _ => {}
-                },
-                EscState::StEsc => {
-                    if ch == '\\' {
-                        self.esc = EscState::Normal;
-                    } else if ch != '\x1b' {
-                        self.esc = EscState::StString;
+                    _ => {
+                        self.str_len = self.str_len.saturating_add(ch.len_utf8());
+                        if self.str_len > MAX_STR_SEQ_BYTES {
+                            self.esc = EscState::Normal;
+                        }
                     }
-                }
+                },
+                EscState::StEsc => match ch {
+                    '\\' | '\x18' | '\x1a' => self.esc = EscState::Normal,
+                    '\x1b' => {}
+                    other => self.handle_esc_dispatch(other),
+                },
             }
         }
     }
@@ -355,7 +476,8 @@ struct SharedMetrics {
     written: AtomicU64,
     queued: AtomicU64,
     dropped: AtomicU64,
-    failed: AtomicBool,
+    current_gen: AtomicU64,
+    failed_gen: AtomicU64,
     detail: Mutex<String>,
     path_state: Mutex<(u64, String)>,
 }
@@ -366,14 +488,48 @@ impl SharedMetrics {
             written: AtomicU64::new(0),
             queued: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
-            failed: AtomicBool::new(false),
+            current_gen: AtomicU64::new(1),
+            failed_gen: AtomicU64::new(0),
             detail: Mutex::new(String::new()),
-            path_state: Mutex::new((0, String::new())),
+            path_state: Mutex::new((1, String::new())),
         })
     }
 
+    fn current_generation(&self) -> u64 {
+        self.current_gen.load(Ordering::Acquire)
+    }
+
+    fn is_failed(&self) -> bool {
+        self.failed_gen.load(Ordering::Acquire) == self.current_gen.load(Ordering::Acquire)
+    }
+
+    fn advance_generation(&self) -> u64 {
+        let mut st = self.path_state.lock().unwrap();
+        let mut d = self.detail.lock().unwrap();
+        let next = st.0.wrapping_add(1).max(1);
+        st.0 = next;
+        st.1.clear();
+        d.clear();
+        self.current_gen.store(next, Ordering::Release);
+        next
+    }
+
     fn set_error(&self, msg: &str) {
-        self.failed.store(true, Ordering::Release);
+        let st = self.path_state.lock().unwrap();
+        let generation = st.0;
+        self.failed_gen.store(generation, Ordering::Release);
+        let mut d = self.detail.lock().unwrap();
+        if d.is_empty() {
+            *d = msg.to_owned();
+        }
+    }
+
+    fn set_error_for_gen(&self, generation: u64, msg: &str) {
+        let st = self.path_state.lock().unwrap();
+        if st.0 != generation {
+            return;
+        }
+        self.failed_gen.store(generation, Ordering::Release);
         let mut d = self.detail.lock().unwrap();
         if d.is_empty() {
             *d = msg.to_owned();
@@ -388,6 +544,10 @@ pub struct FlushWait {
 }
 
 impl FlushWait {
+    pub fn is_empty(&self) -> bool {
+        self.rxs.is_empty()
+    }
+
     pub fn merge(&mut self, other: FlushWait) {
         self.rxs.extend(other.rxs);
         self.immediate_ok &= other.immediate_ok;
@@ -416,7 +576,7 @@ impl FlushWait {
                 }
             }
         }
-        all_ok && !self.metrics.failed.load(Ordering::Acquire)
+        all_ok && !self.metrics.is_failed()
     }
 }
 
@@ -432,7 +592,7 @@ pub struct SessionLogger {
     last_flush: Instant,
     metrics: Arc<SharedMetrics>,
     worker: Option<mpsc::SyncSender<LogCmd>>,
-    detached_rxs: Vec<mpsc::Receiver<bool>>,
+    detached_rxs: Vec<(u64, mpsc::Receiver<bool>)>,
     detached_ok: bool,
 }
 
@@ -488,11 +648,11 @@ impl SessionLogger {
         if enabling {
             self.sanitizer.reset();
             self.last_flush = Instant::now();
-        }
-        if dir_changed {
-            let mut st = self.metrics.path_state.lock().unwrap();
-            st.0 = st.0.wrapping_add(1);
-            st.1.clear();
+            self.metrics.advance_generation();
+            self.detached_ok = true;
+        } else if dir_changed {
+            self.metrics.advance_generation();
+            self.detached_ok = true;
         }
     }
 
@@ -507,10 +667,10 @@ impl SessionLogger {
         } else {
             self.sanitizer.reset();
             self.last_flush = Instant::now();
-            if self.metrics.failed.load(Ordering::Acquire) {
+            if self.metrics.is_failed() {
                 self.detach_worker();
-                self.metrics.failed.store(false, Ordering::Release);
-                self.metrics.detail.lock().unwrap().clear();
+                self.metrics.advance_generation();
+                self.detached_ok = true;
             }
         }
         self.paused = paused;
@@ -520,7 +680,7 @@ impl SessionLogger {
         if !self.config.enabled || self.paused || self.host.is_empty() {
             return;
         }
-        if self.closed || self.metrics.failed.load(Ordering::Acquire) {
+        if self.closed || self.metrics.is_failed() {
             self.metrics
                 .dropped
                 .fetch_add(data.len() as u64, Ordering::Relaxed);
@@ -541,8 +701,8 @@ impl SessionLogger {
         self.prune_detached();
         if self.closed {
             if force {
-                let rxs = std::mem::take(&mut self.detached_rxs);
-                let ok = self.detached_ok && !self.metrics.failed.load(Ordering::Acquire);
+                let rxs = self.detached_rxs.drain(..).map(|(_, rx)| rx).collect();
+                let ok = self.detached_ok && !self.metrics.is_failed();
                 return FlushWait {
                     rxs,
                     metrics: self.metrics.clone(),
@@ -552,7 +712,7 @@ impl SessionLogger {
             return FlushWait {
                 rxs: Vec::new(),
                 metrics: self.metrics.clone(),
-                immediate_ok: self.detached_ok && !self.metrics.failed.load(Ordering::Acquire),
+                immediate_ok: self.detached_ok && !self.metrics.is_failed(),
             };
         }
         if self.config.enabled && !self.paused {
@@ -562,9 +722,7 @@ impl SessionLogger {
                     && self.last_flush.elapsed()
                         >= Duration::from_secs(self.config.flush_secs as u64));
             if due {
-                if force {
-                    self.sanitizer.flush_tail(&mut self.buffer);
-                }
+                // Keep partial UTF-8/ANSI sanitizer state intact on active-stream flush (O2-M10).
                 self.dispatch_buffer();
             }
         }
@@ -572,10 +730,11 @@ impl SessionLogger {
             return FlushWait {
                 rxs: Vec::new(),
                 metrics: self.metrics.clone(),
-                immediate_ok: self.detached_ok && !self.metrics.failed.load(Ordering::Acquire),
+                immediate_ok: self.detached_ok && !self.metrics.is_failed(),
             };
         }
-        let mut rxs = std::mem::take(&mut self.detached_rxs);
+        let mut rxs: Vec<mpsc::Receiver<bool>> =
+            self.detached_rxs.drain(..).map(|(_, rx)| rx).collect();
         let mut ok = self.detached_ok;
         if let Some(tx) = self.worker.as_ref() {
             let (ack_tx, ack_rx) = mpsc::channel();
@@ -612,14 +771,14 @@ impl SessionLogger {
         self.finish();
         self.prune_detached();
         FlushWait {
-            rxs: std::mem::take(&mut self.detached_rxs),
+            rxs: self.detached_rxs.drain(..).map(|(_, rx)| rx).collect(),
             metrics: self.metrics.clone(),
-            immediate_ok: self.detached_ok && !self.metrics.failed.load(Ordering::Acquire),
+            immediate_ok: self.detached_ok && !self.metrics.is_failed(),
         }
     }
 
     pub fn status(&self) -> LogStatus {
-        let failed = self.metrics.failed.load(Ordering::Acquire);
+        let failed = self.metrics.is_failed();
         LogStatus {
             active: self.config.enabled && !self.paused && !self.closed && !failed,
             paused: self.config.enabled && self.paused,
@@ -639,7 +798,7 @@ impl SessionLogger {
         self.last_flush = Instant::now();
         let chunk = std::mem::take(&mut self.buffer);
         let len = chunk.len() as u64;
-        if self.metrics.failed.load(Ordering::Acquire) {
+        if self.metrics.is_failed() {
             self.metrics.dropped.fetch_add(len, Ordering::Relaxed);
             return;
         }
@@ -666,17 +825,25 @@ impl SessionLogger {
     }
 
     fn prune_detached(&mut self) {
+        let cur_gen = self.metrics.current_generation();
         let mut keep = Vec::with_capacity(self.detached_rxs.len());
-        for rx in self.detached_rxs.drain(..) {
+        for (generation, rx) in self.detached_rxs.drain(..) {
             match rx.try_recv() {
                 Ok(true) => {}
-                Ok(false) => self.detached_ok = false,
-                Err(mpsc::TryRecvError::Empty) => keep.push(rx),
+                Ok(false) => {
+                    if generation == cur_gen {
+                        self.detached_ok = false;
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => keep.push((generation, rx)),
                 Err(mpsc::TryRecvError::Disconnected) => {
-                    self.metrics.set_error(
+                    self.metrics.set_error_for_gen(
+                        generation,
                         "Previous log writer exited unexpectedly; recent output may be incomplete.",
                     );
-                    self.detached_ok = false;
+                    if generation == cur_gen {
+                        self.detached_ok = false;
+                    }
                 }
             }
         }
@@ -686,11 +853,13 @@ impl SessionLogger {
     fn detach_worker(&mut self) {
         self.prune_detached();
         if let Some(tx) = self.worker.take() {
+            let generation = self.metrics.current_generation();
             let (ack_tx, ack_rx) = mpsc::channel();
             match tx.try_send(LogCmd::Flush(ack_tx)) {
-                Ok(()) => self.detached_rxs.push(ack_rx),
+                Ok(()) => self.detached_rxs.push((generation, ack_rx)),
                 Err(_) => {
-                    self.metrics.set_error(
+                    self.metrics.set_error_for_gen(
+                        generation,
                         "Log writer busy during flush; recent output may be incomplete.",
                     );
                     self.detached_ok = false;
@@ -712,12 +881,7 @@ impl SessionLogger {
         let port = self.port;
         let id = self.id;
         let metrics = self.metrics.clone();
-        let generation = {
-            let mut st = self.metrics.path_state.lock().unwrap();
-            st.0 = st.0.wrapping_add(1);
-            st.1.clear();
-            st.0
-        };
+        let generation = self.metrics.current_generation();
         if thread::Builder::new()
             .name(format!("rp-log-s{}", id.session))
             .spawn(move || run_worker(rx, dir, host, port, id, metrics, generation))
@@ -826,8 +990,10 @@ fn run_worker(
                             broken = true;
                             metrics.queued.fetch_sub(len, Ordering::AcqRel);
                             metrics.dropped.fetch_add(len, Ordering::Relaxed);
-                            metrics
-                                .set_error("Log write failed. Check folder permissions and space.");
+                            metrics.set_error_for_gen(
+                                generation,
+                                "Log write failed. Check folder permissions and space.",
+                            );
                             continue;
                         }
                     }
@@ -836,7 +1002,10 @@ fn run_worker(
                     if write_chunk_tracked(f, &chunk, &metrics).is_err() {
                         broken = true;
                         file = None;
-                        metrics.set_error("Log write failed. Disk may be full or unavailable.");
+                        metrics.set_error_for_gen(
+                            generation,
+                            "Log write failed. Disk may be full or unavailable.",
+                        );
                     }
                 }
             }
@@ -847,7 +1016,8 @@ fn run_worker(
                         broken = true;
                         file = None;
                         ok = false;
-                        metrics.set_error("Log flush failed. Check disk space.");
+                        metrics
+                            .set_error_for_gen(generation, "Log flush failed. Check disk space.");
                     }
                 }
                 let _ = ack.send(ok);
@@ -1184,5 +1354,67 @@ mod tests {
         assert_eq!(sanitize_host_for_filename("nul.txt"), "_nul.txt");
         assert_eq!(sanitize_host_for_filename("::1"), "1");
         assert_eq!(sanitize_host_for_filename("..."), "session");
+    }
+
+    #[test]
+    fn audit3_o2_m7_m8_m9_m10_logger_generation_sgr8_osc_recovery_and_active_flush() {
+        // O2-M8: SGR 8 (HIDDEN) masks printable characters while 256-color index 8 does not.
+        let mut san = Sanitizer::new();
+        let mut out = Vec::new();
+        san.push(
+            b"open \x1b[8msecret\x1b[28m visible \x1b[38;5;8mgray8\x1b[0m \x1b[8mhide\x1b[mok\n",
+            &mut out,
+        );
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "open        visible gray8     ok\n"
+        );
+
+        // O2-M9: CAN/SUB and ESC-[ inside incomplete OSC/DCS recover cleanly to normal output.
+        let mut san = Sanitizer::new();
+        let mut out = Vec::new();
+        san.push(
+            b"A\x1b]0;unterminated\x18B\x1bPunterminated\x1b[31mC\n",
+            &mut out,
+        );
+        assert_eq!(String::from_utf8(out).unwrap(), "ABC\n");
+
+        // O2-M10: Active-stream force flush preserves split UTF-8 and in-flight CSI state.
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = LogConfig::from_settings(dir.path(), true, "", 1, 0);
+        let mut logger = SessionLogger::new(cfg, "flush.example".into(), 22, token(20, 1));
+        let han = "한글".as_bytes();
+        logger.push(&han[..1]);
+        assert!(logger.begin_flush(true).wait());
+        logger.push(&han[1..]);
+        logger.push(b"\x1b[3");
+        assert!(logger.begin_flush(true).wait());
+        logger.push(b"1mOK\n");
+        assert!(logger.begin_finish().wait());
+        assert_eq!(
+            fs::read_to_string(logger.status().path).unwrap(),
+            "한글OK\n"
+        );
+
+        // O2-M7: Switching to a writable folder after a write failure clears failed state cleanly.
+        let blocker = dir.path().join("not-a-dir");
+        fs::write(&blocker, b"x").unwrap();
+        let bad_cfg = LogConfig::from_settings(dir.path(), true, blocker.to_str().unwrap(), 1, 0);
+        let mut logger = SessionLogger::new(bad_cfg, "recover.example".into(), 22, token(21, 1));
+        logger.push(b"fail\n");
+        assert!(!logger.begin_flush(true).wait());
+        assert!(logger.status().failed);
+
+        let good_dir = dir.path().join("good-logs");
+        let good_cfg = LogConfig::from_settings(dir.path(), true, good_dir.to_str().unwrap(), 1, 0);
+        logger.update_config(good_cfg);
+        assert!(!logger.status().failed);
+        logger.push(b"recovered\n");
+        assert!(logger.begin_finish().wait());
+        assert!(!logger.status().failed);
+        assert_eq!(
+            fs::read_to_string(logger.status().path).unwrap(),
+            "recovered\n"
+        );
     }
 }

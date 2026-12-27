@@ -39,6 +39,174 @@ impl EventListener for Replies {
 const HISTORY: usize = 2048;
 pub const RECOVERY_BYTES: usize = 2 * MIB;
 const MIB: usize = 1024 * 1024;
+const MAX_CELL_ZEROWIDTH: usize = 16;
+const MAX_OSC_BYTES: usize = 16 * 1024;
+const FEED_CHUNK_BYTES: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OscState {
+    Normal,
+    Esc,
+    InString { osc: bool, len: usize },
+    InStringEsc { osc: bool, len: usize },
+    DropString { osc: bool },
+    DropStringEsc { osc: bool },
+}
+
+struct OscCap {
+    state: OscState,
+}
+
+impl OscCap {
+    fn new() -> Self {
+        Self {
+            state: OscState::Normal,
+        }
+    }
+
+    fn filter(&mut self, data: &[u8], out: &mut Vec<u8>) -> bool {
+        out.clear();
+        if self.state == OscState::Normal
+            && !data
+                .iter()
+                .any(|&b| b == 0x1b || matches!(b, 0x90 | 0x98 | 0x9d | 0x9e | 0x9f))
+        {
+            return false;
+        }
+        out.reserve(data.len());
+        for &b in data {
+            match self.state {
+                OscState::Normal => match b {
+                    0x1b => {
+                        self.state = OscState::Esc;
+                        out.push(b);
+                    }
+                    0x9d => {
+                        self.state = OscState::InString { osc: true, len: 0 };
+                        out.push(b);
+                    }
+                    0x90 | 0x98 | 0x9e | 0x9f => {
+                        self.state = OscState::InString { osc: false, len: 0 };
+                        out.push(b);
+                    }
+                    _ => out.push(b),
+                },
+                OscState::Esc => {
+                    self.state = match b {
+                        b']' => OscState::InString { osc: true, len: 0 },
+                        b'P' | b'_' | b'^' | b'X' => OscState::InString { osc: false, len: 0 },
+                        0x1b => OscState::Esc,
+                        _ => OscState::Normal,
+                    };
+                    out.push(b);
+                }
+                OscState::InString { osc, len } => match b {
+                    0x07 if osc => {
+                        self.state = OscState::Normal;
+                        out.push(b);
+                    }
+                    0x18 | 0x1a | 0x9c => {
+                        self.state = OscState::Normal;
+                        out.push(b);
+                    }
+                    0x1b => {
+                        self.state = OscState::InStringEsc { osc, len };
+                        out.push(b);
+                    }
+                    _ if len < MAX_OSC_BYTES => {
+                        self.state = OscState::InString { osc, len: len + 1 };
+                        out.push(b);
+                    }
+                    _ => {
+                        self.state = OscState::DropString { osc };
+                        // Abort vte's in-progress OSC/DCS buffer immediately via CAN.
+                        out.push(0x18);
+                    }
+                },
+                OscState::InStringEsc { osc, len } => match b {
+                    b'\\' => {
+                        self.state = OscState::Normal;
+                        out.push(b);
+                    }
+                    0x18 | 0x1a => {
+                        self.state = OscState::Normal;
+                        out.push(b);
+                    }
+                    0x1b => {
+                        self.state = OscState::InStringEsc { osc, len };
+                        out.push(b);
+                    }
+                    b']' => {
+                        self.state = OscState::InString { osc: true, len: 0 };
+                        out.push(b);
+                    }
+                    b'P' | b'_' | b'^' | b'X' => {
+                        self.state = OscState::InString { osc: false, len: 0 };
+                        out.push(b);
+                    }
+                    _ => {
+                        self.state = OscState::Normal;
+                        out.push(b);
+                    }
+                },
+                OscState::DropString { osc } => match b {
+                    0x07 if osc => self.state = OscState::Normal,
+                    0x18 | 0x1a | 0x9c => self.state = OscState::Normal,
+                    0x1b => self.state = OscState::DropStringEsc { osc },
+                    _ => {}
+                },
+                OscState::DropStringEsc { osc } => match b {
+                    b'\\' => self.state = OscState::Normal,
+                    0x18 | 0x1a => self.state = OscState::Normal,
+                    0x1b => self.state = OscState::DropStringEsc { osc },
+                    b']' => {
+                        self.state = OscState::InString { osc: true, len: 0 };
+                        out.push(0x1b);
+                        out.push(b);
+                    }
+                    b'P' | b'_' | b'^' | b'X' => {
+                        self.state = OscState::InString { osc: false, len: 0 };
+                        out.push(0x1b);
+                        out.push(b);
+                    }
+                    _ => {
+                        self.state = OscState::Normal;
+                        out.push(0x1b);
+                        out.push(b);
+                    }
+                },
+            }
+        }
+        true
+    }
+}
+
+fn cap_cell_zerowidth(cell: &mut Cell) {
+    if let Some(zw) = cell.zerowidth()
+        && zw.len() > MAX_CELL_ZEROWIDTH
+    {
+        let kept: Vec<char> = zw.iter().copied().take(MAX_CELL_ZEROWIDTH).collect();
+        let underline_color = cell.underline_color();
+        let hyperlink = cell.hyperlink();
+        let mut trimmed = Cell {
+            c: cell.c,
+            fg: cell.fg,
+            bg: cell.bg,
+            flags: cell.flags,
+            extra: None,
+        };
+        for ch in kept {
+            trimmed.push_zerowidth(ch);
+        }
+        if underline_color.is_some() {
+            trimmed.set_underline_color(underline_color);
+        }
+        if hyperlink.is_some() {
+            trimmed.set_hyperlink(hyperlink);
+        }
+        *cell = trimmed;
+    }
+}
 
 pub fn history_bytes(cols: u32, rows: u32, history: u32, archive_mib: u32) -> u64 {
     let cols = cols.clamp(2, 500) as usize;
@@ -52,6 +220,7 @@ pub fn history_bytes(cols: u32, rows: u32, history: u32, archive_mib: u32) -> u6
 pub struct Screen {
     term: Term<Replies>,
     parser: Processor,
+    osc_cap: OscCap,
     previous: String,
     history: usize,
     archive_bytes: usize,
@@ -83,7 +252,7 @@ fn append(s: &mut String, c: &Cell) {
         }
         s.push(c.c);
         if let Some(marks) = c.zerowidth() {
-            s.extend(marks)
+            s.extend(marks.iter().copied().take(MAX_CELL_ZEROWIDTH))
         }
     }
 }
@@ -96,6 +265,7 @@ impl Screen {
         Self {
             term: Term::new(cfg, &size, Replies(replies)),
             parser: Processor::new(),
+            osc_cap: OscCap::new(),
             previous: String::new(),
             history: HISTORY,
             archive_bytes: 4 * MIB,
@@ -126,8 +296,43 @@ impl Screen {
         self.trim_previous();
     }
     pub fn feed(&mut self, data: &[u8]) {
-        self.parser.advance(&mut self.term, data);
+        let mut filtered = Vec::new();
+        let input = if self.osc_cap.filter(data, &mut filtered) {
+            &filtered
+        } else {
+            data
+        };
+        for chunk in input.chunks(FEED_CHUNK_BYTES) {
+            self.parser.advance(&mut self.term, chunk);
+            self.cap_screen_zerowidth();
+        }
         self.bytes += data.len() as u64;
+    }
+    fn cap_screen_zerowidth(&mut self) {
+        let rows = self.term.screen_lines();
+        let cols = self.term.columns();
+        let grid = self.term.grid_mut();
+        for y in 0..rows {
+            let row = &mut grid[Line(y as i32)];
+            for x in 0..cols {
+                let cell = &mut row[Column(x)];
+                if cell.extra.is_some() {
+                    cap_cell_zerowidth(cell);
+                }
+            }
+        }
+    }
+    pub fn sync_deadline(&self) -> Option<std::time::Instant> {
+        self.parser.sync_timeout().sync_timeout()
+    }
+    pub fn flush_sync(&mut self) -> bool {
+        if self.parser.sync_timeout().sync_timeout().is_some() {
+            self.parser.stop_sync(&mut self.term);
+            self.cap_screen_zerowidth();
+            true
+        } else {
+            false
+        }
     }
     pub fn resize(&mut self, size: Size) {
         self.term.resize(size)
@@ -258,6 +463,15 @@ impl Screen {
         }
     }
     pub fn snapshot(&mut self) -> Frame {
+        if self
+            .parser
+            .sync_timeout()
+            .sync_timeout()
+            .is_some_and(|deadline| deadline <= std::time::Instant::now())
+        {
+            self.parser.stop_sync(&mut self.term);
+            self.cap_screen_zerowidth();
+        }
         let rows = self.term.screen_lines();
         let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
         let force_full = self.highlight_dirty || alt != self.last_alt;
@@ -401,12 +615,16 @@ impl Screen {
                 let start = text.len();
                 let m_start = logical.as_ref().map_or(0, |s| s.len());
                 if c.flags.contains(Flags::HIDDEN) {
-                    if let Some(buf) = logical.as_deref_mut() {
+                    if let Some(buf) = logical.as_deref_mut()
+                        && buf.len() < highlight::MAX_LINE_BYTES
+                    {
                         buf.push(' ');
                     }
                 } else {
                     append(&mut text, c);
-                    if let Some(buf) = logical.as_deref_mut() {
+                    if let Some(buf) = logical.as_deref_mut()
+                        && buf.len().saturating_add(text.len() - start) <= highlight::MAX_LINE_BYTES
+                    {
                         buf.push_str(&text[start..]);
                     }
                 }
@@ -469,6 +687,9 @@ impl Screen {
                             .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
                         {
                             continue;
+                        }
+                        if logical.len() >= highlight::MAX_LINE_BYTES {
+                            break;
                         }
                         if c.flags.contains(Flags::HIDDEN) {
                             logical.push(' ');
@@ -969,5 +1190,39 @@ mod tests {
         let byte_capped = screen.selected_text_limited(-9, 0, 3, 8, 100, 10);
         assert!(byte_capped.len() <= 10);
         assert!(byte_capped.starts_with("row-01"));
+    }
+
+    #[test]
+    fn audit3_o2_h2_o2_m5_zerowidth_osc_cap_and_sync_flush() {
+        let mut screen = Screen::new(Size(40, 6), None);
+        // O2-H2: Excessive combining marks per cell are capped to MAX_CELL_ZEROWIDTH.
+        let mut combining = String::from("a");
+        for _ in 0..500 {
+            combining.push('\u{0301}');
+        }
+        combining.push('Z');
+        screen.feed(combining.as_bytes());
+        let frame = screen.snapshot();
+        let row0 = &frame.changes[0];
+        assert!(row0.text.contains('a') && row0.text.contains('Z'));
+        let cell_a = &screen.term.grid()[Line(0)][Column(0)];
+        assert!(cell_a.zerowidth().map_or(0, |z| z.len()) <= MAX_CELL_ZEROWIDTH);
+
+        // O2-H2: Oversized OSC payload is aborted cleanly and subsequent text still renders.
+        let mut huge_osc = b"\x1b]0;".to_vec();
+        huge_osc.resize(MAX_OSC_BYTES + 8192, b'X');
+        huge_osc.push(0x07);
+        huge_osc.extend_from_slice(b"\r\nAFTER_OSC");
+        screen.feed(&huge_osc);
+        let frame = screen.snapshot();
+        assert!(frame.changes.iter().any(|r| r.text.contains("AFTER_OSC")));
+
+        // O2-M5: DEC 2026 synchronized output exposes deadline and flushes cleanly on flush_sync().
+        screen.feed(b"\x1b[?2026h\r\nSYNC_TEXT");
+        assert!(screen.sync_deadline().is_some());
+        assert!(screen.flush_sync());
+        assert!(screen.sync_deadline().is_none());
+        let frame = screen.snapshot();
+        assert!(frame.changes.iter().any(|r| r.text.contains("SYNC_TEXT")));
     }
 }

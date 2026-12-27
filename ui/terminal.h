@@ -538,7 +538,7 @@ class Terminal final : public QWidget {
         // Only the first focus transfer can complete this paste; timeout only cancels.
         if (pasteReturn || !inputTarget || !isVisible() || !isEnabled() ||
             qApp->applicationState() != Qt::ApplicationActive || qApp->focusWindow() ||
-            qApp->focusWidget() || qApp->activePopupWidget() || qApp->activeModalWidget())
+            qApp->focusWidget() || qApp->activePopupWidget() || modalDialogOpen())
             return;
         auto wait = pasteReturn = new QTimer(this);
         wait->setSingleShot(true);
@@ -555,7 +555,7 @@ class Terminal final : public QWidget {
                     cancelPasteReturn();
                     if (to == this && origin && qApp->focusWindow() == origin &&
                         window()->windowHandle() == origin && inputFocused() && isVisible() &&
-                        isEnabled() && !deadline.hasExpired() && !qApp->activeModalWidget() &&
+                        isEnabled() && !deadline.hasExpired() && !modalDialogOpen() &&
                         !qApp->activePopupWidget() && qApp->applicationState() == Qt::ApplicationActive)
                         submit();
                 });
@@ -590,11 +590,21 @@ class Terminal final : public QWidget {
             notice(UiText::tr("Paste blocked because it contains ESC or NUL."));
             return;
         }
+        bool hasControlChars = false;
+        for (const QChar ch : text) {
+            const ushort code = ch.unicode();
+            if ((code < 0x20 && ch != '\n' && ch != '\t') || code == 0x7f ||
+                (code >= 0x80 && code <= 0x9f)) {
+                hasControlChars = true;
+                break;
+            }
+        }
         if (!commitComposition() || !sameTarget(id, target))
             return;
-        if (text.contains('\n')) {
+        if (text.contains('\n') || hasControlChars) {
             QDialog d(this);
-            d.setWindowTitle(UiText::tr("Confirm multiline paste"));
+            d.setWindowTitle(hasControlChars ? UiText::tr("Confirm paste with control characters")
+                                             : UiText::tr("Confirm multiline paste"));
             QVBoxLayout layout(&d);
             auto destRow = new QHBoxLayout;
             destRow->addWidget(new QLabel(UiText::tr("Destination")));
@@ -604,13 +614,35 @@ class Terminal final : public QWidget {
             destRow->addWidget(destValue, 1);
             layout.addLayout(destRow);
             QPlainTextEdit preview;
-            preview.setPlainText(text);
+            if (hasControlChars) {
+                QString visible;
+                visible.reserve(text.size() + 16);
+                for (const QChar ch : text) {
+                    const ushort code = ch.unicode();
+                    if (code < 0x20 && ch != '\n' && ch != '\t') {
+                        visible += '^';
+                        visible += QChar(ushort('@' + code));
+                    } else if (code == 0x7f) {
+                        visible += "^?";
+                    } else if (code >= 0x80 && code <= 0x9f) {
+                        visible += QString("\\x%1").arg(code, 2, 16, QChar('0')).toUpper();
+                    } else {
+                        visible += ch;
+                    }
+                }
+                preview.setPlainText(visible);
+            } else {
+                preview.setPlainText(text);
+            }
             preview.setReadOnly(true);
             preview.setFocusPolicy(Qt::ClickFocus);
             preview.setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
             layout.addWidget(&preview, 1);
             auto warning = new QLabel(
-                UiText::tr("Pasting text containing line breaks may execute commands."));
+                hasControlChars
+                    ? UiText::tr("Pasting text containing control characters may interrupt or execute "
+                                 "commands.")
+                    : UiText::tr("Pasting text containing line breaks may execute commands."));
             warning->setWordWrap(true);
             warning->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
             layout.addWidget(warning);

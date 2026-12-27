@@ -425,6 +425,10 @@ class FilePanel final : public QWidget {
     void refresh() { displayPanel(core.panel(revision)); }
     void displayPanel(const Panel &p) {
         if (revision != p.revision) {
+            if (dragging)
+                QDrag::cancel();
+            if (staged && !staged->matches(id, p.revision, staged->name))
+                clearExport();
             revision = p.revision;
             const auto next = qs(p.path);
             if (navigating || next != path || editor->text() == path)
@@ -449,6 +453,8 @@ class FilePanel final : public QWidget {
             }
             tree->setUpdatesEnabled(true);
         }
+        if (p.stale)
+            clearExport();
         enabled = !p.busy && !p.stale && !path.isEmpty();
         if (!p.busy && navigating) {
             navigating = false;
