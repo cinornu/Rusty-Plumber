@@ -20,6 +20,7 @@ struct Workspace {
         bool outputFailed;
     };
     QFutureWatcher<Saved> *pending = nullptr;
+    QEventLoop *finishLoop = nullptr;
     QByteArray written{};
     qint64 lastSaved = 0;
     bool paused = false, quitting = false, finishing = false, accessPending = false, aiPromptOpen = false;

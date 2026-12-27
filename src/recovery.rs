@@ -203,10 +203,10 @@ impl Recovery {
                 _ => {}
             }
         }
-        self.clear_outputs()?;
         self.last = None;
         self.damaged = false;
         self.fallback = false;
+        self.clear_outputs()?;
         Ok(())
     }
     pub fn save_workspace(&mut self, data: String, clean: bool) -> io::Result<i64> {
@@ -248,18 +248,22 @@ impl Recovery {
             )?;
         }
         write(&self.dir, "current.json", &next)?;
-        let keep = next
+        self.last = Some(next);
+        self.fallback = false;
+        self.damaged = false;
+        let keep: HashSet<String> = self
+            .last
+            .as_ref()
+            .unwrap()
             .snapshot
             .windows
             .iter()
             .flat_map(|w| &w.tabs)
-            .map(|t| t.output.as_str())
+            .map(|t| t.output.clone())
             .filter(|id| !id.is_empty())
             .collect();
-        self.prune_outputs(&keep)?;
-        self.last = Some(next);
-        self.fallback = false;
-        self.damaged = false;
+        let keep_refs: HashSet<&str> = keep.iter().map(String::as_str).collect();
+        self.prune_outputs(&keep_refs)?;
         Ok(saved)
     }
 }
@@ -569,5 +573,34 @@ mod tests {
         fs::write(&path, r#"{"schema":2}"#).unwrap();
         assert!(open().is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), r#"{"schema":2}"#);
+    }
+
+    #[test]
+    fn memory_cache_tracks_disk_when_output_cleanup_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut store = open_recovery(root).unwrap();
+        let id = "a".repeat(32);
+        let mut data: serde_json::Value = serde_json::from_str(&layout("first.example")).unwrap();
+        data[0]["tabs"][0]["output"] = id.clone().into();
+        store.save_workspace(data.to_string(), false).unwrap();
+        // Replace the output path with a non-empty directory so prune_outputs fails after current.json is written.
+        let blocker = store.dir.join(format!("{id}.rpo"));
+        fs::create_dir(&blocker).unwrap();
+        fs::write(blocker.join("keep"), b"x").unwrap();
+
+        assert!(
+            store
+                .save_workspace(layout("second.example"), true)
+                .is_err()
+        );
+        let cached = store.read_workspace().unwrap();
+        assert!(cached.contains("second.example"));
+        assert!(cached.contains("\"clean\":true"));
+
+        assert!(store.clear_workspace().is_err());
+        assert!(store.read_workspace().unwrap().is_empty());
+        assert!(!store.dir.join("current.json").exists());
+        assert!(!store.dir.join("previous.json").exists());
     }
 }

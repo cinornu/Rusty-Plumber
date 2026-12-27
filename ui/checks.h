@@ -2741,6 +2741,18 @@ inline bool Window::check() {
             session.finishWrite();
             if (session.outputFailed)
                 return uiCheckFailed(__LINE__);
+            // G2-H4: Re-entrant checkpoint(true) during finishWrite() must not drop the final clean snapshot.
+            session.written.clear();
+            session.checkpoint(false);
+            if (!session.pending)
+                return uiCheckFailed(__LINE__);
+            bool reentrantOk = false;
+            QTimer::singleShot(0, &session.changes, [&] { reentrantOk = session.checkpoint(true); });
+            session.finishWrite();
+            QCoreApplication::processEvents();
+            if (!reentrantOk || session.pending ||
+                !qs((*session.store)->read_workspace()).contains("\"clean\":true"))
+                return uiCheckFailed(__LINE__);
             bool confirmedReset = false;
             dialogs.inspect = [&](QDialog *d) {
                 for (auto *button : d->findChildren<QPushButton *>()) {

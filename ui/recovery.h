@@ -328,14 +328,28 @@ inline void Workspace::report(const QString &message) {
 inline void Workspace::finishWrite() {
     if (!pending)
         return;
-    auto job = std::exchange(pending, nullptr);
-    if (!job->isFinished() && !QCoreApplication::closingDown()) {
-        QScopedValueRollback<bool> guard(finishing, true);
-        QEventLoop loop;
-        QObject::connect(job, &QFutureWatcherBase::finished, &loop, &QEventLoop::quit);
+    auto *job = pending;
+    if (!job->isFinished()) {
+        if (!finishing && !QCoreApplication::closingDown()) {
+            QScopedValueRollback<bool> guard(finishing, true);
+            QEventLoop loop;
+            QScopedValueRollback<QEventLoop *> loopGuard(finishLoop, &loop);
+            QObject::connect(job, &QFutureWatcherBase::finished, &loop, &QEventLoop::quit);
+            QObject::connect(job, &QObject::destroyed, &loop, &QEventLoop::quit);
+            if (!job->isFinished())
+                loop.exec(QEventLoop::ExcludeUserInputEvents);
+        }
         if (!job->isFinished())
-            loop.exec(QEventLoop::ExcludeUserInputEvents);
+            job->waitForFinished();
     }
+    if (pending != job) {
+        if (std::exchange(accessPending, false) && !quitting && !finishing)
+            refreshAccess();
+        return;
+    }
+    pending = nullptr;
+    if (finishLoop)
+        finishLoop->quit();
     const auto result = job->result();
     job->deleteLater();
     if (!result.time) {
@@ -346,13 +360,17 @@ inline void Workspace::finishWrite() {
         outputFailed = result.outputFailed;
         report();
     }
-    if (std::exchange(accessPending, false) && !quitting)
+    if (std::exchange(accessPending, false) && !quitting && !finishing)
         refreshAccess();
 }
 
 inline bool Workspace::checkpoint(bool final) {
-    if (finishing || !store || paused || !enabled())
+    if (!store || paused || !enabled())
         return true;
+    if (finishing && !final) {
+        changed();
+        return true;
+    }
     if (pending) {
         if (!final) {
             changed();
@@ -402,7 +420,7 @@ inline bool Workspace::checkpoint(bool final) {
     };
     pending = new QFutureWatcher<Saved>(&changes);
     QObject::connect(pending, &QFutureWatcherBase::finished, &changes, [this, job = pending] {
-        if (job == pending)
+        if (job == pending && !finishing)
             finishWrite();
     });
     pending->setFuture(runAsync(std::move(save)));
