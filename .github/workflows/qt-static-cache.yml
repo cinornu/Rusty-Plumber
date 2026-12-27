@@ -25,6 +25,9 @@ env:
   QTBASE_URL: 'https://download.qt.io/official_releases/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz'
   QTBASE_SHA256: 'cd837bb9fd631e20439a04eaa0c2f252f19ad92fdf5adf10229d0fbc2fab2d53'
   QTTRANS_SHA256: '5d537a0b849df9a0586fb20435ce232bc3e21e95025134f6ea8f5cc19622158a'
+  QTTRANS_BIN_URL: 'https://download.qt.io/online/qtsdkrepository/windows_x86/desktop/qt6_6121/qt6_6121_msvc2022_64/qt.qt6.6121.win64_msvc2022_64/6.12.1-0-202611180427qttranslations-Windows-Windows_11_24H2-MSVC2022-Windows-Windows_11_24H2-X86_64.7z'
+  QTTRANS_BIN_SHA256: '716a4c98a0a9db9f1ef043be44eac7a711e165f19e7b882625ba311617298a3e'
+  QTBASE_KO_QM_SHA256: '0179ed1b136e1cb3f583351eaa2c545ba3d83a6ee3f82c32505926a1a5f5f183'
 
 jobs:
   build-cache:
@@ -56,14 +59,7 @@ jobs:
           path: ${{ steps.kit.outputs.prefix }}
           key: qt-6.12.1-msvc2022-x64-static-min-${{ steps.kit.outputs.crt_mode }}-v2-${{ hashFiles('scripts/Test-StaticQt.ps1') }}
 
-      - name: Install Qt 6.12.1 translations reference (cache miss only)
-        if: steps.qt-cache.outputs.cache-hit != 'true'
-        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4.5.0
-        with:
-          version: '6.12.1'
-          arch: win64_msvc2022_64
-
-      - name: Download and verify official Qt 6.12.1 qtbase source (cache miss only)
+      - name: Download and verify official Qt 6.12.1 qtbase source and Korean translation (cache miss only)
         if: steps.qt-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
@@ -84,6 +80,33 @@ jobs:
           Move-Item -LiteralPath $extracted -Destination $target
           Remove-Item -LiteralPath $archive -Force
 
+          $transArchive = 'C:\Qt\qttranslations-6.12.1-msvc2022_64.7z'
+          & curl.exe -fsSL --retry 3 --retry-delay 5 -o $transArchive $env:QTTRANS_BIN_URL
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download $env:QTTRANS_BIN_URL" }
+          $transActual = (Get-FileHash -LiteralPath $transArchive -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($transActual -cne $env:QTTRANS_BIN_SHA256) {
+            throw "qttranslations archive SHA-256 mismatch: expected $env:QTTRANS_BIN_SHA256, got $transActual"
+          }
+          $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+          if (!$sevenZip -and (Test-Path -LiteralPath 'C:\Program Files\7-Zip\7z.exe' -PathType Leaf)) {
+            $sevenZip = 'C:\Program Files\7-Zip\7z.exe'
+          }
+          if (!$sevenZip) { throw '7z.exe is required to extract qtbase_ko.qm.' }
+          $transStage = 'C:\Qt\rp-qttranslations-6.12.1'
+          if (Test-Path -LiteralPath $transStage) { Remove-Item -LiteralPath $transStage -Recurse -Force }
+          New-Item -ItemType Directory -Path $transStage -Force | Out-Null
+          & $sevenZip e -y "-o$transStage" $transArchive 'translations/qtbase_ko.qm' | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to extract translations/qtbase_ko.qm.' }
+          Remove-Item -LiteralPath $transArchive -Force
+          $qmFile = Join-Path $transStage 'qtbase_ko.qm'
+          if (!(Test-Path -LiteralPath $qmFile -PathType Leaf)) {
+            throw "Missing extracted qtbase_ko.qm at $qmFile"
+          }
+          $qmActual = (Get-FileHash -LiteralPath $qmFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($qmActual -cne $env:QTBASE_KO_QM_SHA256) {
+            throw "qtbase_ko.qm SHA-256 mismatch: expected $env:QTBASE_KO_QM_SHA256, got $qmActual"
+          }
+
       - name: Build minimal static Qt 6.12.1 kit (cache miss only)
         if: steps.qt-cache.outputs.cache-hit != 'true'
         shell: pwsh
@@ -101,7 +124,7 @@ jobs:
           & pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -BuildQt -MinimalQt -StaticCrt:$staticCrt -AcceptQtLicense -BuildOnly
           if ($LASTEXITCODE -ne 0) { throw "Static Qt build failed ($LASTEXITCODE)" }
 
-          $srcQm = Join-Path $env:QT_ROOT_DIR 'translations\qtbase_ko.qm'
+          $srcQm = 'C:\Qt\rp-qttranslations-6.12.1\qtbase_ko.qm'
           if (!(Test-Path -LiteralPath $srcQm -PathType Leaf)) {
             throw "Missing official qtbase_ko.qm at $srcQm"
           }
@@ -110,6 +133,9 @@ jobs:
           $dstQm = Join-Path $dstTransDir 'qtbase_ko.qm'
           Copy-Item -LiteralPath $srcQm -Destination $dstQm -Force
           $qmSha = (Get-FileHash -LiteralPath $dstQm -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($qmSha -cne $env:QTBASE_KO_QM_SHA256) {
+            throw "Copied qtbase_ko.qm SHA-256 mismatch: expected $env:QTBASE_KO_QM_SHA256, got $qmSha"
+          }
           $clVer = ((& cl.exe 2>&1 | Select-Object -First 1) -join '').Trim()
           $cmakeVer = ((& cmake.exe --version | Select-Object -First 1) -join '').Trim()
           $ninjaVer = ((& ninja.exe --version | Select-Object -First 1) -join '').Trim()
@@ -123,7 +149,7 @@ jobs:
             "qtbase_sha256: $env:QTBASE_SHA256",
             "qttranslations_reference_archive: qttranslations-everywhere-src-6.12.1.tar.xz",
             "qttranslations_reference_sha256: $env:QTTRANS_SHA256",
-            "qtbase_ko_qm_source: install-qt-action (Qt 6.12.1 win64_msvc2022_64)",
+            "qtbase_ko_qm_source: official download.qt.io qttranslations 6.12.1 win64_msvc2022_64 (SHA-256 verified)",
             "qtbase_ko_qm_sha256: $qmSha",
             "msvc: $clVer",
             "cmake: $cmakeVer",
