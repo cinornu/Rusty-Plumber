@@ -422,10 +422,10 @@ class Terminal final : public QWidget {
         QFontMetricsF fm(font(), this);
         dpr = qMax<qreal>(1.0, devicePixelRatioF());
         pxCw = qMax(1, qCeil(fm.horizontalAdvance('M') * dpr));
-        pxCh = qMax(1, qCeil((fm.height() + 2) * dpr));
+        pxCh = qMax(1, qCeil(fm.height() * dpr));
         cw = pxCw / dpr;
         ch = pxCh / dpr;
-        baseline = qCeil((fm.ascent() + 1) * dpr) / dpr;
+        baseline = qCeil(fm.ascent() * dpr) / dpr;
         const int cols = qBound(2, int((width() - gridOriginX() - 6) / cw), 500);
         const int heightInRows = qBound(1, int((height() - gridOriginY() - 6) / ch), 250);
         if (cols != columns || heightInRows != rows) {
