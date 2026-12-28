@@ -915,12 +915,26 @@ inline bool Window::check() {
     if (!about)
         return uiCheckFailed(__LINE__);
     dialogs.inspect = [&](QDialog *d) {
+        auto icon = d->findChild<QLabel *>("aboutIcon");
+        auto title = d->findChild<QLabel *>("aboutTitle");
+        auto summary = d->findChild<QLabel *>("aboutSummary");
+        auto licenseTag = d->findChild<QLabel *>("aboutLicense");
+        auto licenseBtn = d->findChild<QPushButton *>("aboutLicenses");
+        auto licensePane = d->findChild<QWidget *>("aboutLicensePane");
         auto tabs = d->findChild<QTabWidget *>();
-        if (tabs && tabs->count() == 5) {
+        if (icon && !icon->pixmap().isNull() && title &&
+            title->text() == QStringLiteral("Rusty Plumber v") + qApp->applicationVersion() &&
+            summary && summary->text() == QStringLiteral("Rust와 russh로 구성된 실용적인 SSH 클라이언트") &&
+            licenseTag && licenseTag->text() == QStringLiteral("GPL-3.0-only") && licenseBtn &&
+            licensePane && !licensePane->isVisible() && tabs && tabs->count() == 5) {
+            const int compactWidth = d->width();
+            licenseBtn->click();
+            const bool expandedOk = licensePane->isVisible() && d->width() > compactWidth;
             const auto text = [tabs](int i) {
                 return static_cast<QPlainTextEdit *>(tabs->widget(i))->toPlainText();
             };
-            noticesChecked = wheelKeepsTab(tabs->tabBar()) && tabs->tabText(0) == "GPL-3.0-only" &&
+            noticesChecked = expandedOk && wheelKeepsTab(tabs->tabBar()) &&
+                             tabs->tabText(0) == "GPL-3.0-only" &&
                              text(0).contains("Version 3, 29 June 2007") &&
                              text(1).contains("russh-sftp ") && text(1).contains("LICENSE-BoringSSL") &&
 #ifdef QT_STATIC

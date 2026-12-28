@@ -1303,13 +1303,92 @@ class Window final : public QMainWindow {
         auto about = help->addAction(QString(), this, [this] {
             QDialog d(this);
             d.setWindowTitle(UiText::tr("About Rusty Plumber"));
-            QVBoxLayout layout(&d);
-            layout.addWidget(new QLabel("Rusty Plumber " + qApp->applicationVersion() +
-                                        "    ·    GPL-3.0-only    ·    Qt " + qVersion()));
-            layout.addWidget(new QLabel(UiText::tr("You may modify and redistribute this program under "
-                                                   "GNU GPL version 3. There is no warranty.")));
+            auto root = new QHBoxLayout(&d);
+            root->setContentsMargins(18, 18, 18, 18);
+            root->setSpacing(16);
+
+            auto summary = new QWidget(&d);
+            summary->setFixedWidth(300);
+            auto left = new QVBoxLayout(summary);
+            left->setContentsMargins(0, 6, 0, 0);
+            left->setSpacing(6);
+
+            auto iconLabel = new QLabel(summary);
+            iconLabel->setObjectName("aboutIcon");
+            iconLabel->setAlignment(Qt::AlignCenter);
+            const int iconLogical = 96;
+            const qreal dpr = qMax<qreal>(1.0, devicePixelRatioF());
+            QPixmap rawIcon(QStringLiteral(":/rusty-plumber.png"));
+            if (!rawIcon.isNull()) {
+                QPixmap hi = rawIcon.scaled(qRound(iconLogical * dpr), qRound(iconLogical * dpr),
+                                            Qt::KeepAspectRatio, Qt::SmoothTransformation);
+                hi.setDevicePixelRatio(dpr);
+                iconLabel->setPixmap(hi);
+            }
+            left->addWidget(iconLabel);
+            left->addSpacing(8);
+
+            auto title = new QLabel(
+                QStringLiteral("Rusty Plumber v") + qApp->applicationVersion(), summary);
+            title->setObjectName("aboutTitle");
+            title->setAlignment(Qt::AlignCenter);
+            auto titleFont = title->font();
+            titleFont.setBold(true);
+            titleFont.setPointSize(qMax(13, titleFont.pointSize() + 3));
+            title->setFont(titleFont);
+            left->addWidget(title);
+
+            auto subtitle = new QLabel(
+                UiText::tr("A practical SSH client built with Rust and russh"), summary);
+            subtitle->setObjectName("aboutSummary");
+            subtitle->setAlignment(Qt::AlignCenter);
+            subtitle->setWordWrap(true);
+            left->addWidget(subtitle);
+
+            auto licenseTag = new QLabel(QStringLiteral("GPL-3.0-only"), summary);
+            licenseTag->setObjectName("aboutLicense");
+            licenseTag->setAlignment(Qt::AlignCenter);
+            licenseTag->setStyleSheet(QStringLiteral("color: #9dafc2;"));
+            left->addWidget(licenseTag);
+
+            left->addSpacing(16);
+
+            auto licenseBtn = new QPushButton(UiText::tr("Licenses"), summary);
+            licenseBtn->setObjectName("aboutLicenses");
+            licenseBtn->setCheckable(true);
+            licenseBtn->setAutoDefault(false);
+            left->addWidget(licenseBtn, 0, Qt::AlignCenter);
+
+            left->addStretch(1);
+
+            auto closeBtn = new QPushButton(UiText::tr("Close"), summary);
+            closeBtn->setDefault(true);
+            connect(closeBtn, &QPushButton::clicked, &d, &QDialog::accept);
+            left->addWidget(closeBtn, 0, Qt::AlignCenter);
+
+            root->addWidget(summary);
+
+            auto divider = new QFrame(&d);
+            divider->setFrameShape(QFrame::VLine);
+            divider->setFrameShadow(QFrame::Sunken);
+            divider->hide();
+            root->addWidget(divider);
+
+            auto licensePane = new QWidget(&d);
+            licensePane->setObjectName("aboutLicensePane");
+            auto right = new QVBoxLayout(licensePane);
+            right->setContentsMargins(0, 0, 0, 0);
+            right->setSpacing(8);
+            right->addWidget(new QLabel(
+                QStringLiteral("Rusty Plumber ") + qApp->applicationVersion() +
+                    QStringLiteral("    ·    GPL-3.0-only    ·    Qt ") + qVersion(),
+                licensePane));
+            right->addWidget(new QLabel(
+                UiText::tr("You may modify and redistribute this program under "
+                           "GNU GPL version 3. There is no warranty."),
+                licensePane));
             auto tabs = new TabPanel;
-            layout.addWidget(tabs);
+            right->addWidget(tabs, 1);
             auto read = [](const QString &file) {
                 QFile source(":/licenses/" + file);
                 if (!source.open(QIODevice::ReadOnly))
@@ -1339,9 +1418,9 @@ class Window final : public QMainWindow {
 #endif
             addText("Pretendard 1.3.9 · OFL 1.1", read("Pretendard-OFL.txt"));
             addText("Nerd Fonts Symbols Only 3.5.1", read("NerdFontsSymbolsOnly.txt"));
-            auto find = new QLineEdit;
+            auto find = new QLineEdit(licensePane);
             find->setPlaceholderText(UiText::tr("Find in this tab · Enter for next match"));
-            layout.addWidget(find);
+            right->addWidget(find);
             connect(find, &QLineEdit::returnPressed, &d, [find, tabs] {
                 auto text = static_cast<QPlainTextEdit *>(tabs->currentWidget());
                 if (!text->find(find->text())) {
@@ -1349,8 +1428,18 @@ class Window final : public QMainWindow {
                     text->find(find->text());
                 }
             });
-            addCloseButton(d, layout);
-            d.resize(820, 560);
+            licensePane->hide();
+            root->addWidget(licensePane, 1);
+
+            const QSize compactSize(340, 340);
+            const QSize expandedSize(980, 560);
+            connect(licenseBtn, &QPushButton::toggled, &d,
+                    [&d, divider, licensePane, compactSize, expandedSize](bool expanded) {
+                        divider->setVisible(expanded);
+                        licensePane->setVisible(expanded);
+                        d.resize(expanded ? expandedSize : compactSize);
+                    });
+            d.resize(compactSize);
             d.exec();
         });
         about->setObjectName("about");

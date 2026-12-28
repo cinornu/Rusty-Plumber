@@ -488,6 +488,14 @@
         <translation>SSH 계정 관리</translation>
     </message>
     <message>
+        <source>A practical SSH client built with Rust and russh</source>
+        <translation>Rust와 russh로 구성된 실용적인 SSH 클라이언트</translation>
+    </message>
+    <message>
+        <source>Licenses</source>
+        <translation>라이선스</translation>
+    </message>
+    <message>
         <source>Could not save settings. Check folder permissions.</source>
         <translation>설정을 저장하지 못했습니다. 폴더 권한을 확인하세요.</translation>
     </message>
