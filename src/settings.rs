@@ -5,14 +5,22 @@ use std::{
 };
 
 const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
+const MAX_APP_VERSION_BYTES: usize = 32;
 const MAX_LANGUAGE_BYTES: usize = 16;
 const MAX_FONT_BYTES: usize = 256;
 const MAX_SHORTCUT_BYTES: usize = 64;
+const DEFAULT_MONO_FONT: &str = "Yeomil Mono";
+
+fn legacy_app_version() -> String {
+    String::new()
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct Settings {
     schema: u32,
+    #[serde(default = "legacy_app_version")]
+    app_version: String,
     complete: bool,
     language: String,
     gpu: bool,
@@ -60,6 +68,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             schema: 1,
+            app_version: env!("CARGO_PKG_VERSION").into(),
             complete: false,
             language: "ko".into(),
             gpu: false,
@@ -226,6 +235,8 @@ impl Settings {
             || !crate::logger::valid_flush_secs(self.log_flush_secs)
             || !valid_mcp_server_key(&self.ai_mcp_server_key)
             || !valid_mcp_client_name(&self.ai_mcp_client_name)
+            || self.app_version.len() > MAX_APP_VERSION_BYTES
+            || self.app_version.chars().any(|c| c.is_control())
             || self.language.len() > MAX_LANGUAGE_BYTES
             || self.font.len() > MAX_FONT_BYTES
             || self.fallback_font.len() > MAX_FONT_BYTES
@@ -237,11 +248,22 @@ impl Settings {
         Ok(())
     }
 }
+fn write_settings_file(path: &Path, s: &Settings) -> io::Result<()> {
+    let parent = path.parent().unwrap();
+    crate::paths::ensure_directory(parent)?;
+    crate::paths::check_entry(path)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    tmp.write_all(toml::to_string(s).map_err(io::Error::other)?.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path)?;
+    Ok(())
+}
+
 pub fn load_settings(root: String) -> io::Result<String> {
     let path = crate::paths::settings_read_path(Path::new(&root));
     crate::paths::check_directory(path.parent().unwrap())?;
     crate::paths::check_entry(&path)?;
-    let s: Settings = match std::fs::File::open(path) {
+    let (mut s, from_disk): (Settings, bool) = match std::fs::File::open(&path) {
         Ok(file) => {
             if !file.metadata()?.is_file() {
                 return Err(io::Error::other("Invalid settings file"));
@@ -253,26 +275,30 @@ pub fn load_settings(root: String) -> io::Result<String> {
             }
             let text = String::from_utf8(bytes)
                 .map_err(|_| io::Error::other("Invalid UTF-8 in settings"))?;
-            toml::from_str(&text).map_err(|_| io::Error::other("Invalid TOML"))?
+            (
+                toml::from_str(&text).map_err(|_| io::Error::other("Invalid TOML"))?,
+                true,
+            )
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (Settings::default(), false),
         Err(e) => return Err(e),
     };
     s.validate()?;
+    if from_disk && (s.app_version.is_empty() || s.app_version == "0.1.0") {
+        s.font = DEFAULT_MONO_FONT.into();
+        s.app_version = env!("CARGO_PKG_VERSION").into();
+        let _ = write_settings_file(&path, &s);
+    }
     Ok(serde_json::to_string(&s)?)
 }
 pub fn store_settings(root: String, data: String) -> io::Result<()> {
-    let s: Settings = serde_json::from_str(&data)?;
+    let mut s: Settings = serde_json::from_str(&data)?;
+    if s.app_version.is_empty() {
+        s.app_version = env!("CARGO_PKG_VERSION").into();
+    }
     s.validate()?;
     let path = crate::paths::settings_write_path(Path::new(&root));
-    let parent = path.parent().unwrap();
-    crate::paths::ensure_directory(parent)?;
-    crate::paths::check_entry(&path)?;
-    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    tmp.write_all(toml::to_string(&s).map_err(io::Error::other)?.as_bytes())?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path)?;
-    Ok(())
+    write_settings_file(&path, &s)
 }
 #[test]
 fn defaults_and_roundtrip() {
@@ -575,4 +601,48 @@ fn audit3_o2_m11_settings_size_and_string_field_bounds() {
     let mut bad_copy = Settings::default();
     bad_copy.copy = "c".repeat(65);
     assert!(bad_copy.validate().is_err());
+
+    let mut bad_ver = Settings::default();
+    bad_ver.app_version = "v".repeat(33);
+    assert!(bad_ver.validate().is_err());
+    bad_ver.app_version = "0.1.1\n".into();
+    assert!(bad_ver.validate().is_err());
+}
+
+#[test]
+fn migrates_v0_1_0_font_to_yeomil_once_and_preserves_newer_choice() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let settings_path = dir.path().join("settings.toml");
+
+    // v0.1.0 settings.toml had no app_version field and persisted the old default font.
+    std::fs::write(
+        &settings_path,
+        "schema = 1\ncomplete = true\nfont = \"Cascadia Mono\"\n",
+    )
+    .unwrap();
+    let migrated: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
+    assert_eq!(migrated.font, DEFAULT_MONO_FONT);
+    assert_eq!(migrated.app_version, env!("CARGO_PKG_VERSION"));
+    let persisted = std::fs::read_to_string(&settings_path).unwrap();
+    assert!(persisted.contains("font = \"Yeomil Mono\""));
+    assert!(persisted.contains(&format!("app_version = \"{}\"", env!("CARGO_PKG_VERSION"))));
+
+    // After migration, changing font in 0.1.1+ must be preserved on reload.
+    let mut custom = migrated;
+    custom.font = "D2Coding".into();
+    store_settings(root.clone(), serde_json::to_string(&custom).unwrap()).unwrap();
+    let reloaded: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
+    assert_eq!(reloaded.font, "D2Coding");
+    assert_eq!(reloaded.app_version, env!("CARGO_PKG_VERSION"));
+
+    // Explicit app_version = "0.1.0" also migrates to Yeomil Mono.
+    std::fs::write(
+        &settings_path,
+        "schema = 1\napp_version = \"0.1.0\"\ncomplete = true\nfont = \"Consolas\"\n",
+    )
+    .unwrap();
+    let explicit: Settings = serde_json::from_str(&load_settings(root).unwrap()).unwrap();
+    assert_eq!(explicit.font, DEFAULT_MONO_FONT);
+    assert_eq!(explicit.app_version, env!("CARGO_PKG_VERSION"));
 }
