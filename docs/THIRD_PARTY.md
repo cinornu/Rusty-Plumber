@@ -27,11 +27,16 @@ Windows 정적 링크 빌드(`-StaticQt`)는 Qt 6.12.1(`qtbase`)의 Core, Gui, W
 
 ## 내장 글꼴 (별도 저작물 · 별도 라이선스)
 
-아래 두 글꼴 파일은 수정 없이 Qt 리소스(`assets/app.qrc`)로 함께 번들되는 **별도의 저작물**이며, Rusty Plumber 코드의 `GPL-3.0-only`가 아니라 각 글꼴의 고유 라이선스 조건이 적용된다. 각 글꼴의 원본 저작권 고지와 라이선스 고지 문서를 앱 정보와 배포 파일에 그대로 포함한다.
+아래 세 글꼴은 수정 없이 Qt 리소스(`assets/app.qrc`)로 함께 번들되는 **별도의 저작물**이며, Rusty Plumber 코드의 `GPL-3.0-only`가 아니라 각 글꼴의 고유 라이선스 조건이 적용된다. 각 글꼴의 원본 저작권 고지와 라이선스 고지 문서를 앱 정보와 배포 파일에 그대로 포함한다.
 
-### 터미널 기본 고정폭 글꼴
+### Yeomil Mono 1.1.2 (터미널 기본 고정폭 글꼴)
 
-터미널 기본 고정폭 글꼴은 배포본에 내장하지 않는다. 최초 설정 1회에 한해 시스템에 D2Coding이 설치되어 있으면 자동 선택해 설정에 저장하며, 미설치 환경이나 이후 저장 글꼴이 없을 때는 운영체제 기본 고정폭 글꼴(Windows `Cascadia Mono`/`Consolas` 등)을 사용한다. D2Coding을 별도로 설치해 사용하려면 [NAVER D2Coding 릴리스](https://github.com/naver/d2-coding-font/releases)를 참고한다.
+- 제작자 Taehoon Kwon의 [공식 릴리스 v1.1.2](https://github.com/taevel02/yeomil-mono/releases/tag/v1.1.2) (`YeomilMono-TTF.zip`, SHA-256 `5b5d9cab36e601ecdc3b62e4e6b898a29286c4248c11dcb2294636a520047e94`)에서 `YeomilMono-Regular.ttf`·`YeomilMono-Bold.ttf`를 수정 없이 프로젝트(`assets/YeomilMono/`)에 포함했다.
+  - `YeomilMono-Regular.ttf` SHA-256: `a43f95013a8c976cba4b9c999f438d75b8ea7630f7b9bc7db159bb6eef0bfd9e`
+  - `YeomilMono-Bold.ttf` SHA-256: `00a4d22873f3d79a246de634beda33c5ece548e2b6897bce719c461298a59483`
+- 영문([Geist Mono](https://github.com/vercel/geist-font), SIL OFL 1.1)과 한글([Pretendard](https://github.com/orioncactus/pretendard), SIL OFL 1.1)의 2:1 메트릭을 정렬한 터미널용 통합 고정폭 글꼴이다.
+- Copyright (c) 2026 Taehoon Kwon. 예약 글꼴 이름은 `Yeomil Mono`다. [v1.1.2의 SIL Open Font License 1.1](https://github.com/taevel02/yeomil-mono/blob/v1.1.2/LICENSE)에 따라 글꼴 파일 단독 판매가 금지되며, [저작권 고지와 라이선스 전문](../assets/licenses/YeomilMono-OFL.txt)을 프로그램 정보와 배포 파일에 포함한다. 글꼴에는 이 라이선스를 유지한다.
+- 설정에서 D2Coding이나 운영체제에 설치된 다른 고정폭 글꼴로 자유롭게 변경할 수 있다.
 
 ### Pretendard Variable 1.3.9
 

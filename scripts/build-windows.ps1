@@ -433,7 +433,8 @@ if ($CheckParser) {
     try {
         $reqStatic = @(
             'rusty-plumber.exe', 'LICENSE', 'THIRD_PARTY.md', 'AI_API.md',
-            'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
+            'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/YeomilMono-OFL.txt',
+            'assets/licenses/NerdFontsSymbolsOnly.txt',
             'assets/licenses/rust-notices.txt', 'assets/licenses/Qt-static.txt',
             'assets/licenses/Qt-static-thirdparty.txt'
         )
@@ -605,7 +606,8 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         $requiredStaticZipFiles = @(
             'rusty-plumber.exe',
             'LICENSE', 'THIRD_PARTY.md', 'AI_API.md',
-            'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
+            'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/YeomilMono-OFL.txt',
+            'assets/licenses/NerdFontsSymbolsOnly.txt',
             'assets/licenses/rust-notices.txt', 'assets/licenses/Qt-static.txt',
             'assets/licenses/Qt-static-thirdparty.txt'
         )
@@ -684,7 +686,8 @@ QTPLUGIN = qwindows qoffscreen qjpeg
             'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
             'platforms/qwindows.dll', 'qt.conf',
             'LICENSE', 'THIRD_PARTY.md', 'AI_API.md',
-            'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt',
+            'assets/licenses/Pretendard-OFL.txt', 'assets/licenses/YeomilMono-OFL.txt',
+            'assets/licenses/NerdFontsSymbolsOnly.txt',
             'assets/licenses/rust-notices.txt'
         )
         New-ValidatedPortableZip $stage $zip $requiredZipFiles

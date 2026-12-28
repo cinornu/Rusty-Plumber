@@ -1416,6 +1416,7 @@ class Window final : public QMainWindow {
                             "https://doc.qt.io/qt-6/licensing.html\n\n" +
                                 read("LGPL-3.0-only.txt"));
 #endif
+            addText("Yeomil Mono 1.1.2 · OFL 1.1", read("YeomilMono-OFL.txt"));
             addText("Pretendard 1.3.9 · OFL 1.1", read("Pretendard-OFL.txt"));
             addText("Nerd Fonts Symbols Only 3.5.1", read("NerdFontsSymbolsOnly.txt"));
             auto find = new QLineEdit(licensePane);
@@ -1771,6 +1772,15 @@ int32_t run_ui(bool test, bool safe) {
     const int uiId = QFontDatabase::addApplicationFont(":/Pretendard/PretendardVariable.ttf");
     const auto families = QFontDatabase::applicationFontFamilies(uiId);
     if (!families.contains("Pretendard Variable") && test)
+        return 3;
+    const int monoRegularId =
+        QFontDatabase::addApplicationFont(":/YeomilMono/YeomilMono-Regular.ttf");
+    const int monoBoldId = QFontDatabase::addApplicationFont(":/YeomilMono/YeomilMono-Bold.ttf");
+    const auto monoRegularFamilies = QFontDatabase::applicationFontFamilies(monoRegularId);
+    const auto monoBoldFamilies = QFontDatabase::applicationFontFamilies(monoBoldId);
+    if ((!monoRegularFamilies.contains("Yeomil Mono") ||
+         !monoBoldFamilies.contains("Yeomil Mono")) &&
+        test)
         return 3;
     const int symbolsId =
         QFontDatabase::addApplicationFont(":/NerdFonts/SymbolsNerdFontMono-Regular.ttf");

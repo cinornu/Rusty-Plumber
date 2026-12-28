@@ -58,13 +58,14 @@ inline bool isSelectableMonoFamily(const QString &name) {
     if (name.startsWith(QStringLiteral("Symbols Nerd Font")) ||
         name.contains(QStringLiteral("Propo")))
         return false;
-    if (name == QStringLiteral("D2Coding") || QFontDatabase::isFixedPitch(name))
+    if (name == QStringLiteral("Yeomil Mono") || name == QStringLiteral("D2Coding") ||
+        QFontDatabase::isFixedPitch(name))
         return true;
     return name.contains(QStringLiteral("Nerd Font"));
 }
 inline QString systemMonoFamily() {
     const auto installed = QFontDatabase::families();
-    for (const char *candidate : {"Cascadia Mono", "Consolas"}) {
+    for (const char *candidate : {"Yeomil Mono", "Cascadia Mono", "Consolas"}) {
         const auto name = QString::fromLatin1(candidate);
         if (installed.contains(name))
             return name;
@@ -73,8 +74,11 @@ inline QString systemMonoFamily() {
 }
 inline QString initialMonoFamily() {
     const auto installed = QFontDatabase::families();
-    if (installed.contains("D2Coding"))
-        return QStringLiteral("D2Coding");
+    for (const char *candidate : {"Yeomil Mono", "D2Coding"}) {
+        const auto name = QString::fromLatin1(candidate);
+        if (installed.contains(name))
+            return name;
+    }
     return systemMonoFamily();
 }
 inline QFont monoFont(int pointSize, QFont::Weight weight = QFont::Normal) {

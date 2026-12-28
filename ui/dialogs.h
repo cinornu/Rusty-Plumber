@@ -637,7 +637,8 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     fallback.setObjectName("fallbackFont");
     fallback.addItem(UiText::tr("Automatic"), QString());
     for (const auto &name : QFontDatabase::families())
-        if (name == "Pretendard Variable" || name == "D2Coding" || !QFontDatabase::isPrivateFamily(name))
+        if (name == "Pretendard Variable" || name == "Yeomil Mono" || name == "D2Coding" ||
+            !QFontDatabase::isPrivateFamily(name))
             fallback.addItem(name, name);
     const auto savedFallback = cfg["fallback_font"].toString();
     if (!savedFallback.isEmpty() && fallback.findData(savedFallback) < 0)

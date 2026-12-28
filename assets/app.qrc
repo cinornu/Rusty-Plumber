@@ -3,8 +3,11 @@
     <file>rusty-plumber.png</file>
     <file>workspace.qss</file>
     <file compression-algorithm="zlib" compress="8" threshold="1">Pretendard/PretendardVariable.ttf</file>
+    <file compression-algorithm="zlib" compress="8" threshold="1">YeomilMono/YeomilMono-Regular.ttf</file>
+    <file compression-algorithm="zlib" compress="8" threshold="1">YeomilMono/YeomilMono-Bold.ttf</file>
     <file compression-algorithm="zlib" compress="8" threshold="1">NerdFonts/SymbolsNerdFontMono-Regular.ttf</file>
     <file>licenses/Pretendard-OFL.txt</file>
+    <file>licenses/YeomilMono-OFL.txt</file>
     <file>licenses/NerdFontsSymbolsOnly.txt</file>
     <file alias="licenses/GPL-3.0-only.txt">../LICENSE</file>
     <file>licenses/LGPL-3.0-only.txt</file>

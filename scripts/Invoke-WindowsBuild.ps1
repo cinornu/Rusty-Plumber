@@ -113,7 +113,7 @@ try {
             $requiredZipFiles = @(
                 'rusty-plumber.exe', 'LICENSE',
                 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
-                'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt',
+                'assets/licenses/YeomilMono-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt',
                 'assets/licenses/Qt-static.txt', 'assets/licenses/Qt-static-thirdparty.txt'
             )
             foreach ($name in $requiredZipFiles) {
@@ -130,7 +130,7 @@ try {
                 'Qt6OpenGL.dll', 'Qt6OpenGLWidgets.dll',
                 'platforms/qwindows.dll', 'qt.conf', 'LICENSE',
                 'THIRD_PARTY.md', 'AI_API.md', 'assets/licenses/Pretendard-OFL.txt',
-                'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt'
+                'assets/licenses/YeomilMono-OFL.txt', 'assets/licenses/NerdFontsSymbolsOnly.txt', 'assets/licenses/rust-notices.txt'
             )
             foreach ($name in $requiredZipFiles) {
                 if ($name -notin $names) { throw "ZIP 필수 파일 누락 $name" }

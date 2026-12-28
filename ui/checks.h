@@ -926,7 +926,7 @@ inline bool Window::check() {
             title->text() == QStringLiteral("Rusty Plumber v") + qApp->applicationVersion() &&
             summary && summary->text() == QStringLiteral("Rust와 russh로 구성된 실용적인 SSH 클라이언트") &&
             licenseTag && licenseTag->text() == QStringLiteral("GPL-3.0-only") && licenseBtn &&
-            licensePane && !licensePane->isVisible() && tabs && tabs->count() == 5) {
+            licensePane && !licensePane->isVisible() && tabs && tabs->count() == 6) {
             const int compactWidth = d->width();
             licenseBtn->click();
             const bool expandedOk = licensePane->isVisible() && d->width() > compactWidth;
@@ -950,12 +950,15 @@ inline bool Window::check() {
                              text(2).contains("LESSER GENERAL PUBLIC LICENSE") &&
 #endif
                              !text(2).contains("Concurrent") &&
-                             text(3).contains("Kil Hyung-jin") &&
+                             tabs->tabText(3) == "Yeomil Mono 1.1.2 · OFL 1.1" &&
+                             text(3).contains("Taehoon Kwon") &&
                              text(3).contains("SIL OPEN FONT LICENSE") &&
-                             tabs->tabText(4) == "Nerd Fonts Symbols Only 3.5.1" &&
-                             text(4).contains("Ryan L McIntyre") &&
-                             text(4).contains("The MIT License") &&
-                             text(4).contains("https://creativecommons.org/licenses/by/4.0/");
+                             text(4).contains("Kil Hyung-jin") &&
+                             text(4).contains("SIL OPEN FONT LICENSE") &&
+                             tabs->tabText(5) == "Nerd Fonts Symbols Only 3.5.1" &&
+                             text(5).contains("Ryan L McIntyre") &&
+                             text(5).contains("The MIT License") &&
+                             text(5).contains("https://creativecommons.org/licenses/by/4.0/");
         }
         d->accept();
     };
@@ -1226,7 +1229,9 @@ inline bool Window::check() {
     if (!category.isValid() || tabsBefore == ui.tabs->grab().toImage())
         return uiCheckFailed(__LINE__);
     const auto expectedMono = Theme::initialMonoFamily();
-    if (ui.book->count() != 2 || pages.size() != 2 || current() != second ||
+    if (expectedMono != QStringLiteral("Yeomil Mono") ||
+        !Theme::isSelectableMonoFamily(QStringLiteral("Yeomil Mono")) ||
+        ui.book->count() != 2 || pages.size() != 2 || current() != second ||
         ui.tabs->font().family() != "Pretendard Variable" || ui.tabs->font().pointSize() != 11 ||
         term->font().pointSize() != 10 || term->font().family() != expectedMono) {
         return uiCheckFailed(__LINE__);

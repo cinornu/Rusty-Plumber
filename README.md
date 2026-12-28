@@ -1,12 +1,16 @@
 <p align="center">
+  <strong>English</strong> · <a href="docs/README.ko.md">한국어</a>
+</p>
+
+<p align="center">
   <img src="assets/rusty-plumber.png" alt="Rusty Plumber" width="112" />
 </p>
 
 <h1 align="center">Rusty Plumber</h1>
 
 <p align="center">
-  여러 서버를 동시에 관리할 때 입력과 파일 전송의 대상이 명확하고,<br />
-  연결이 끊겨도 기존 출력을 그대로 확인할 수 있는 경량 SSH · SFTP 클라이언트
+  A lightweight SSH · SFTP client built with Rust and Qt 6 Widgets.<br />
+  Clear input &amp; transfer targets across multiple servers, with full output preserved even after disconnect.
 </p>
 
 <p align="center">
@@ -20,35 +24,36 @@
 </p>
 
 <p align="center">
-  <a href="docs/AI_API.md">AI API · MCP 안내</a> ·
-  <a href="docs/THIRD_PARTY.md">제3자 고지</a> ·
-  <a href="docs/ICON.md">아이콘 출처</a> ·
+  <a href="docs/README.ko.md">한국어 문서</a> ·
+  <a href="docs/AI_API.md">AI API · MCP</a> ·
+  <a href="docs/THIRD_PARTY.md">Third-Party Notices</a> ·
+  <a href="docs/ICON.md">Icon Notes</a> ·
   <a href="LICENSE">GPL-3.0-only</a>
 </p>
 
 ---
 
-## 주요 기능
+## Key Features
 
-- **다중 세션 · 분할 · 독립 창**: 탭, 좌우·상하 화면 분할, 독립 창 분리/복귀 시에도 SSH 연결과 출력 기록을 유지하고 입력 대상을 엄격히 분리합니다.
-- **안전한 SSH · SFTP**: Rust 코어(`russh` + `russh-sftp` + `alacritty_terminal`) 기반의 호스트 키 사전 검증, 비밀번호·개인 키 인증, 여러 줄 붙여넣기 대상 미리보기, 별도 채널 SFTP 파일 패널과 드래그 앤 드롭 전송을 제공합니다.
-- **종료 후 기록 보존 및 검색**: 연결이 끊긴 탭을 읽기 전용으로 유지하며 세션 내 검색, 강조 표시, UTF-8 수동 저장, 선택적 지속 로그와 암호화된 최근 출력 복구를 지원합니다.
-- **암호화 계정 저장소**: 명시적 동의 시에만 Argon2id + AES-256-GCM으로 자격 증명을 `accounts.rpv`에 암호화 저장하며, 유휴·화면 잠금과 자동 잠금을 지원합니다.
-- **경량 렌더링**: 기본 CPU Raster(`QWidget` + `QPainter`)와 내부 60 FPS 상한으로 가볍게 동작하며, 선택적 하드웨어 OpenGL 가속(실패 시 세션 상태 보존 후 CPU 자동 복귀)을 제공합니다.
-- **읽기 전용 AI · MCP 공유 (기본 OFF)**: 사용자가 명시적으로 활성화하고 세션별로 일회성 승인한 셸 출력 사본만 로컬 API 또는 `rusty-plumber --mcp` 브리지로 안전하게 제공합니다.
+- **Multi-Session · Split Panes · Detached Windows**: Move tabs across split panes and standalone windows while keeping SSH connections and scrollback intact, with strict input-target isolation.
+- **Safe SSH · SFTP**: Rust core (`russh` + `russh-sftp` + `alacritty_terminal`) with pre-auth host key verification, password & private-key sign-in, multiline paste target preview, and a dedicated SFTP panel supporting multi-file and recursive folder drag-and-drop.
+- **Post-Disconnect Output & Search**: Disconnected tabs remain readable with in-session search, keyword highlighting, manual UTF-8 export, optional continuous logging, and encrypted recent-output recovery.
+- **Encrypted Credential Vault**: Opt-in Argon2id + AES-256-GCM encryption (`accounts.rpv`) with manual, idle, and screen-lock protection.
+- **Lightweight Rendering & Built-In Fonts**: CPU software rendering (`QWidget` + `QPainter`) with a 60 FPS cap by default, optional OpenGL acceleration with automatic CPU fallback, and built-in `Yeomil Mono`, `Pretendard Variable`, and `Nerd Fonts Symbols Only`.
+- **Read-Only AI · MCP Sharing (Off by Default)**: Only explicitly user-approved, one-time terminal output snapshots are exposed via the local API or `rusty-plumber --mcp` bridge.
 
 ---
 
-## 다운로드 및 실행
+## Download & Run
 
-[GitHub Releases](https://github.com/cinornu/Rusty-Plumber/releases)에서 운영체제에 맞는 배포 아카이브와 `.sha256` 파일을 내려받습니다.
+Download the release archive and its `.sha256` checksum from [GitHub Releases](https://github.com/cinornu/Rusty-Plumber/releases).
 
-| 플랫폼 | 파일명 | 런타임 요구 사항 |
+| Platform | Archive | Runtime Requirements |
 |---|---|---|
-| **Windows x64** | `rusty-plumber-<버전>-windows-x64-portable.zip` | **없음** (기본 `/MT` 정적 Qt 6.12.1 + 정적 CRT 0-DLL 기준; `/MD` 폴백 빌드 시 VC++ 런타임 필요) |
-| **Linux x86-64** | `rusty-plumber-<버전>-linux-x64.tar.gz` | glibc, Qt 6.12.1 (Qt 6.10 이상 `Core`, `Gui`, `Widgets`, `OpenGL`, `OpenGLWidgets`) |
+| **Windows x64** | `rusty-plumber-<version>-windows-x64-portable.zip` | **None** (default `/MT` static Qt 6.12.1 + static CRT 0-DLL build; `/MD` fallback requires VC++ runtime) |
+| **Linux x86-64** | `rusty-plumber-<version>-linux-x64.tar.gz` | glibc, Qt 6.12.1 (Qt 6.10+ `Core`, `Gui`, `Widgets`, `OpenGL`, `OpenGLWidgets`) |
 
-### 체크섬 확인
+### Verify Checksums
 
 ```sh
 # Linux
@@ -61,38 +66,38 @@ Get-FileHash .\rusty-plumber-v0.1.0-windows-x64-portable.zip -Algorithm SHA256
 Get-Content .\rusty-plumber-v0.1.0-windows-x64-portable.zip.sha256
 ```
 
-### 포터블 데이터 구조
+### Portable Data Layout
 
-압축을 푼 폴더에서 `rusty-plumber.exe`(Windows) 또는 `./rusty-plumber`(Linux)를 바로 실행합니다.
+Extract the archive and run `rusty-plumber.exe` (Windows) or `./rusty-plumber` (Linux).
 
-- 설정과 데이터는 실행 파일 옆 `userdata/` 폴더에 저장됩니다(`userdata/settings.toml`, `userdata/data/`, 지속 로그 활성 시 `userdata/logs/`).
-- 다른 데이터 경로를 쓰려면 `--data-dir <경로>` 옵션을 지정합니다.
-- Windows의 `Program Files` 같은 읽기 전용 폴더에서는 `AppData`로 우회하지 않으므로 쓰기 가능한 일반 폴더에서 실행하세요.
+- Settings and data are stored beside the executable under `userdata/` (`userdata/settings.toml`, `userdata/data/`, and `userdata/logs/` only when continuous logging is enabled).
+- Pass `--data-dir <path>` to use a custom data directory.
+- Do not place the portable folder inside read-only locations such as Windows `Program Files`; the app intentionally does not fall back to `AppData`.
 
 ---
 
-## 직접 빌드하기
+## Build from Source
 
-정확한 Rust 의존성 버전은 [Cargo.lock](Cargo.lock)에 고정되어 있습니다. Rust 툴체인(Edition 2024 지원), C++ 컴파일러, Qt 6.12.1 개발 모듈이 필요합니다.
+Exact Rust dependency versions are pinned in [Cargo.lock](Cargo.lock). You need a Rust toolchain (Edition 2024), a C++ compiler, and Qt 6.12.1 development libraries.
 
 ### Linux (x86-64 GNU/Linux)
 
-Arch / CachyOS 기준 의존성 설치 예시:
+Example prerequisites on Arch / CachyOS:
 
 ```sh
 sudo pacman -S --needed base-devel qt6-base lld rustup
 rustup toolchain install stable --component rustfmt
 ```
 
-빌드 및 검사:
+Build and test:
 
 ```sh
 sh scripts/build.sh release   # target/release/rusty-plumber
-sh scripts/build.sh test      # target/debug/rusty-plumber + 테스트 바이너리
-sh scripts/check.sh           # rustfmt + Rust 단위 테스트 + Qt offscreen 자체 검사
+sh scripts/build.sh test      # target/debug/rusty-plumber + test binaries
+sh scripts/check.sh           # rustfmt + Rust unit tests + Qt offscreen self-test
 ```
 
-선택적 통합 검사(`openssh`, `fish` 패키지 필요):
+Optional integration tests (requires `openssh`, `fish`):
 
 ```sh
 sh scripts/check.sh loopback
@@ -103,55 +108,56 @@ sh scripts/check.sh fish
 
 ### Windows (x86-64 MSVC)
 
-필수 도구: Visual Studio Build Tools 2022(MSVC v143 x64 + Windows SDK), Rustup(`stable-x86_64-pc-windows-msvc`), PowerShell 7, Qt 6.12.1 MSVC 2022 64비트 키트(또는 정적 Qt 6.12.1 빌드용 CMake·Ninja·Python 3).
+Prerequisites: Visual Studio Build Tools 2022 (MSVC v143 x64 + Windows SDK), Rustup (`stable-x86_64-pc-windows-msvc`), PowerShell 7, and Qt 6.12.1 MSVC 2022 64-bit kit (plus CMake, Ninja, Python 3 for static Qt builds).
 
-**x64 Native Tools Command Prompt for VS 2022**(CMD)에서 실행합니다. (PowerShell 7에서 실행할 때는 `set "QMAKE=..."` 대신 `$env:QMAKE = "..."`을 사용합니다.)
+Run in **x64 Native Tools Command Prompt for VS 2022** (CMD; in PowerShell 7, replace `set "QMAKE=..."` with `$env:QMAKE = "..."`):
 
 ```bat
-:: 동적 Qt 6.12.1 Portable ZIP 빌드
+:: Dynamic Qt 6.12.1 Portable ZIP build
 set "QMAKE=C:\Qt\6.12.1\msvc2022_64\bin\qmake.exe"
 pwsh -NoProfile -File scripts\build-windows.ps1 release
 
-:: 정적 Qt 6.12.1 + /MT 0-DLL Portable ZIP 빌드 (최초 1회 키트 빌드 후 패키징)
+:: Static Qt 6.12.1 + /MT 0-DLL Portable ZIP build (one-time kit build, then package)
 pwsh -NoProfile -File scripts\Test-StaticQt.ps1 -BuildQt -MinimalQt -StaticCrt -AcceptQtLicense -BuildOnly
 pwsh -NoProfile -File scripts\Invoke-WindowsBuild.ps1 release -StaticQt -StaticCrt
 ```
 
-### 제3자 고지 검증 및 소스 아카이브
+### Third-Party Notices & Source Archive
 
-Python 3.10 이상 표준 라이브러리와 Cargo가 필요합니다.
+Requires Python 3.10+ standard library and Cargo:
 
 ```sh
-python3 scripts/notices.py --check    # Cargo.lock과 assets/licenses/rust-notices.txt 대조
-python3 scripts/notices.py            # 의존성 변경 후 내장 고지 갱신
-python3 scripts/notices.py --archive  # 오프라인 Cargo 포함 소스 묶음 생성
+python3 scripts/notices.py --check    # verify Cargo.lock against assets/licenses/rust-notices.txt
+python3 scripts/notices.py            # regenerate bundled Cargo notices after dependency updates
+python3 scripts/notices.py --archive  # create offline source tarball with vendored Cargo crates
 ```
 
-### GitHub Actions 워크플로
+### GitHub Actions Workflows
 
-- [qt-static-cache.yml](.github/workflows/qt-static-cache.yml): Windows 정적 Qt 6.12.1 키트(`/MT` 기본, `/MD` 폴백) 빌드 및 주간 캐시 유지
-- [windows.yml](.github/workflows/windows.yml): Windows x64 수동 검증 빌드 (`static` / `dynamic`)
-- [linux.yml](.github/workflows/linux.yml): Linux x86-64 빌드·검사·패키징
-- [release.yml](.github/workflows/release.yml): 수동 릴리스(`workflow_dispatch`) 전용 — Windows/Linux 아카이브, `.sha256`, 서명 매니페스트 생성 및 게시
+- [qt-static-cache.yml](.github/workflows/qt-static-cache.yml): builds and maintains the weekly Windows static Qt 6.12.1 kit cache (`/MT` default, `/MD` fallback)
+- [windows.yml](.github/workflows/windows.yml): manual Windows x64 verification build (`static` / `dynamic`)
+- [linux.yml](.github/workflows/linux.yml): Linux x86-64 build, test, and packaging
+- [release.yml](.github/workflows/release.yml): manual release (`workflow_dispatch`) — Windows/Linux archives, `.sha256` checksums, and signed update manifest
 
 ---
 
-## 문서
+## Documentation
 
-| 문서 | 내용 |
+| Document | Description |
 |---|---|
-| [docs/AI_API.md](docs/AI_API.md) | 읽기 전용 셸 출력 API 및 MCP(`--mcp`) 프로토콜·연동 안내 |
-| [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) | Rust 크레이트, Qt 6.12.1, 내장 글꼴 및 제3자 라이선스 고지 |
-| [docs/ICON.md](docs/ICON.md) | 애플리케이션 아이콘 출처 및 제작·변환 기록 |
+| [docs/README.ko.md](docs/README.ko.md) | Korean README (한국어 안내) |
+| [docs/AI_API.md](docs/AI_API.md) | Read-only terminal output API & MCP (`--mcp`) protocol guide |
+| [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) | Rust crates, Qt 6.12.1, bundled fonts, and third-party license notices |
+| [docs/ICON.md](docs/ICON.md) | Application icon provenance and generation notes |
 
-> 상세 사용법 튜토리얼 문서는 추후 별도로 추가할 예정입니다.
+> A dedicated user tutorial will be added separately.
 
 ---
 
-## 라이선스
+## License
 
-Rusty Plumber 소스 코드는 **[GNU General Public License v3.0 only (GPL-3.0-only)](LICENSE)**로 배포됩니다.
+Rusty Plumber source code is licensed under the **[GNU General Public License v3.0 only (GPL-3.0-only)](LICENSE)**.
 
-- **제3자 구성 요소 고지**: 전체 의존성 목록과 라이선스 전문은 [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md)와 앱 내 **도움말 → Rusty Plumber 정보**에서 확인할 수 있습니다.
-- **Qt 6.12.1 대응 소스 (GPL-3.0-only §6(d))**: Windows 정적 링크 빌드에 사용한 Qt 6.12.1 대응 소스(`qtbase-everywhere-src-6.12.1.tar.xz`, `qttranslations-everywhere-src-6.12.1.tar.xz`, `qt-static-build-info.txt`)는 동일 저장소의 영구 릴리스 **[`qt-6.12.1-sources`](https://github.com/cinornu/Rusty-Plumber/releases/tag/qt-6.12.1-sources)**에서 상시 제공합니다.
-- **내장 글꼴의 별도 라이선스**: 앱에 수정 없이 함께 번들되는 `Pretendard Variable 1.3.9`([SIL OFL 1.1](assets/licenses/Pretendard-OFL.txt)) 및 `Nerd Fonts Symbols Only 3.5.1`([MIT 및 상류 아이콘 라이선스](assets/licenses/NerdFontsSymbolsOnly.txt))는 별도의 저작물이며, 각 글꼴의 원본 라이선스 조건이 적용됩니다.
+- **Third-Party Notices**: Full dependency notices and license texts are available in [docs/THIRD_PARTY.md](docs/THIRD_PARTY.md) and inside the app under **Help → About Rusty Plumber → Licenses**.
+- **Qt 6.12.1 Corresponding Source (GPL-3.0-only §6(d))**: The exact Qt 6.12.1 corresponding source archives (`qtbase-everywhere-src-6.12.1.tar.xz`, `qttranslations-everywhere-src-6.12.1.tar.xz`, `qt-static-build-info.txt`) used for static Windows builds are permanently hosted in this repository at **[`qt-6.12.1-sources`](https://github.com/cinornu/Rusty-Plumber/releases/tag/qt-6.12.1-sources)**.
+- **Separate Licenses for Bundled Fonts**: The unmodified font files bundled as separate works — `Yeomil Mono 1.1.2` ([SIL OFL 1.1](assets/licenses/YeomilMono-OFL.txt)), `Pretendard Variable 1.3.9` ([SIL OFL 1.1](assets/licenses/Pretendard-OFL.txt)), and `Nerd Fonts Symbols Only 3.5.1` ([MIT & upstream icon licenses](assets/licenses/NerdFontsSymbolsOnly.txt)) — remain governed by their own respective licenses.
