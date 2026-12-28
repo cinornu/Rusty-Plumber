@@ -665,12 +665,12 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     memory.setSingleStep(64);
     memory.setValue(cfg["memory_warning_mib"].toInt(1024));
     logTab->addRow(UiText::tr("Total history warning (MiB)"), &memory);
-    QCheckBox logEnabled(UiText::tr("Save continuous session logs"));
+    QCheckBox logEnabled(UiText::tr("Record real-time session logs"));
     logEnabled.setObjectName("logEnabled");
     logEnabled.setChecked(cfg["log_enabled"].toBool(false));
     logEnabled.setToolTip(
-        UiText::tr("Off by default. Saves plain-text logs after buffering in RAM; shell output may "
-                   "contain sensitive data."));
+        UiText::tr("Continuously records session output. Logs are saved in plain text, so take "
+                   "care not to expose sensitive information."));
     logTab->addRow(&logEnabled);
     QLineEdit logDir(cfg["log_dir"].toString());
     logDir.setObjectName("logDir");

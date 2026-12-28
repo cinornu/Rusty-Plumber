@@ -104,7 +104,7 @@ class Window final : public QMainWindow {
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search;
     QLabel *stats, *status, *recoveryStatus, *logStatus, *rainbowStatus;
-    QFrame *vaultSeparator;
+    QFrame *vaultSeparator, *vaultRightSeparator;
     QToolButton *vaultStatus, *aiStatus, *updateStatus;
     QTimer logFlushTimer;
     QPushButton *prompt;
@@ -662,8 +662,10 @@ class Window final : public QMainWindow {
                                .arg(data.cpu.empty() ? QString("—") : qs(data.cpu),
                                     data.memory.empty() ? QString("—") : qs(data.memory), users);
             stats->setText(summary + (data.failed ? UiText::tr("  (unavailable)") : QString()));
+            stats->show();
         } else {
             stats->clear();
+            stats->hide();
         }
         stats->setToolTip(online ? p->address() : QString());
         if (p) {
@@ -698,8 +700,12 @@ class Window final : public QMainWindow {
         }
         const bool hasVault = desk.accounts.vault->initialized();
         const bool vaultLocked = hasVault && !desk.accounts.vault->unlocked();
+        stats->setStyleSheet(online && !hasVault
+                                 ? QStringLiteral("border: none; border-right: 1px solid #33475c;")
+                                 : QStringLiteral("border: none;"));
         vaultSeparator->setVisible(hasVault);
         vaultStatus->setVisible(hasVault);
+        vaultRightSeparator->setVisible(hasVault);
         if (hasVault) {
             const auto label = vaultLocked ? UiText::tr("Locked · Unlock") : UiText::tr("Unlocked · Lock");
             vaultStatus->setToolButtonStyle(Qt::ToolButtonIconOnly);
@@ -1246,9 +1252,15 @@ class Window final : public QMainWindow {
         });
         updateLogTimer();
         vaultSeparator = new QFrame;
+        vaultSeparator->setObjectName("vaultSeparator");
         vaultSeparator->setFrameShape(QFrame::VLine);
-        vaultSeparator->setFrameShadow(QFrame::Sunken);
+        vaultSeparator->setFrameShadow(QFrame::Plain);
         vaultSeparator->hide();
+        vaultRightSeparator = new QFrame;
+        vaultRightSeparator->setObjectName("vaultRightSeparator");
+        vaultRightSeparator->setFrameShape(QFrame::VLine);
+        vaultRightSeparator->setFrameShadow(QFrame::Plain);
+        vaultRightSeparator->hide();
         vaultStatus = new QToolButton;
         vaultStatus->setObjectName("vaultStatus");
         vaultStatus->setAutoRaise(true);
@@ -1297,6 +1309,7 @@ class Window final : public QMainWindow {
         rainbowStatus->setVisible(desk.rainbow);
         statusBar()->addPermanentWidget(vaultSeparator);
         statusBar()->addPermanentWidget(vaultStatus);
+        statusBar()->addPermanentWidget(vaultRightSeparator);
         statusBar()->addPermanentWidget(status);
         auto help =
             captions.bind(menuBar()->addMenu(QString()), QT_TRANSLATE_NOOP("UiText", "Help"), "title");
@@ -1435,12 +1448,22 @@ class Window final : public QMainWindow {
             const QSize compactSize(340, 340);
             const QSize expandedSize(980, 560);
             connect(licenseBtn, &QPushButton::toggled, &d,
-                    [&d, divider, licensePane, compactSize, expandedSize](bool expanded) {
-                        divider->setVisible(expanded);
-                        licensePane->setVisible(expanded);
-                        d.resize(expanded ? expandedSize : compactSize);
+                    [&d, root, divider, licensePane, compactSize, expandedSize](bool expanded) {
+                        if (expanded) {
+                            d.setMinimumSize(640, 420);
+                            d.setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
+                            divider->setVisible(true);
+                            licensePane->setVisible(true);
+                            root->activate();
+                            d.resize(expandedSize);
+                        } else {
+                            divider->setVisible(false);
+                            licensePane->setVisible(false);
+                            root->activate();
+                            d.setFixedSize(compactSize);
+                        }
                     });
-            d.resize(compactSize);
+            d.setFixedSize(compactSize);
             d.exec();
         });
         about->setObjectName("about");

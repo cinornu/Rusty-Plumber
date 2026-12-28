@@ -27,7 +27,14 @@ QStatusBar {
     background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
                                 stop:0 #223145, stop:0.4 #1b2634);
 }
-QStatusBar QLabel#systemStats { border: none; border-right: 1px solid #33475c; }
+QStatusBar QLabel#systemStats { border: none; }
+QStatusBar QFrame#vaultSeparator, QStatusBar QFrame#vaultRightSeparator {
+    border: none;
+    background: #33475c;
+    min-width: 1px;
+    max-width: 1px;
+    margin: 3px 2px;
+}
 QLineEdit#remotePath {
     background: #121925;
     color: #dceaf7;

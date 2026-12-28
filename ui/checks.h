@@ -761,7 +761,9 @@ inline bool Window::check() {
         renderStatus();
         const auto unlockedLabel = UiText::tr("Unlocked · Lock");
         if (vaultStatus->isHidden() || vaultSeparator->isHidden() ||
+            vaultRightSeparator->isHidden() ||
             vaultSeparator->frameShape() != QFrame::VLine ||
+            vaultRightSeparator->frameShape() != QFrame::VLine ||
             vaultStatus->toolButtonStyle() != Qt::ToolButtonIconOnly || vaultStatus->icon().isNull() ||
             vaultStatus->text() != unlockedLabel || vaultStatus->accessibleName() != unlockedLabel)
             return uiCheckFailed(__LINE__);
@@ -930,10 +932,13 @@ inline bool Window::check() {
             const int compactWidth = d->width();
             licenseBtn->click();
             const bool expandedOk = licensePane->isVisible() && d->width() > compactWidth;
+            licenseBtn->click();
+            const bool collapsedOk = !licensePane->isVisible() && d->width() == compactWidth;
+            licenseBtn->click();
             const auto text = [tabs](int i) {
                 return static_cast<QPlainTextEdit *>(tabs->widget(i))->toPlainText();
             };
-            noticesChecked = expandedOk && wheelKeepsTab(tabs->tabBar()) &&
+            noticesChecked = expandedOk && collapsedOk && wheelKeepsTab(tabs->tabBar()) &&
                              tabs->tabText(0) == "GPL-3.0-only" &&
                              text(0).contains("Version 3, 29 June 2007") &&
                              text(1).contains("russh-sftp ") && text(1).contains("LICENSE-BoringSSL") &&

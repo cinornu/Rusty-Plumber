@@ -1292,10 +1292,6 @@ Passwords can be up to 4,096 characters long.</source>
         <translation>재접속 이전 기록 (MiB)</translation>
     </message>
     <message>
-        <source>Save continuous session logs</source>
-        <translation>지속 세션 로그 저장</translation>
-    </message>
-    <message>
         <source>Default (logs folder)</source>
         <translation>기본값 (logs 폴더)</translation>
     </message>
@@ -1414,6 +1410,14 @@ Passwords can be up to 4,096 characters long.</source>
     <message>
         <source>OpenGL</source>
         <translation>OpenGL</translation>
+    </message>
+    <message>
+        <source>Record real-time session logs</source>
+        <translation>실시간 세션 로그 기록</translation>
+    </message>
+    <message>
+        <source>Continuously records session output. Logs are saved in plain text, so take care not to expose sensitive information.</source>
+        <translation>세션의 내용을 지속적으로 기록합니다. 평문으로 저장되기에 중요한 정보가 출력될 수 있으니 주의해주세요.</translation>
     </message>
     <message>
         <source>On crash</source>
@@ -2200,10 +2204,6 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>60 (Balanced)</source>
         <translation>60 (균형)</translation>
-    </message>
-    <message>
-        <source>Off by default. Saves plain-text logs after buffering in RAM; shell output may contain sensitive data.</source>
-        <translation>기본 꺼짐. 출력을 RAM에 모았다가 평문 로그로 저장합니다. 셸 출력에 민감한 정보가 포함될 수 있습니다.</translation>
     </message>
     <message>
         <source>Lock accounts when idle (minutes)</source>
