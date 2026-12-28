@@ -37,6 +37,82 @@ inline bool confirmUpload(QWidget *parent, const QString &local, const QString &
     return dialog.exec() == QDialog::Accepted;
 }
 
+inline bool confirmUploadItems(QWidget *parent, const QStringList &locals,
+                               const QVector<bool> &expectedDirs, const QString &endpoint,
+                               QString folder) {
+    if (locals.isEmpty() || locals.size() != expectedDirs.size())
+        return false;
+    if (locals.size() == 1 && !expectedDirs.first())
+        return confirmUpload(parent, locals.first(), endpoint, std::move(folder));
+    while (folder.endsWith('/') && folder.size() > 1)
+        folder.chop(1);
+    int dirCount = 0, fileCount = 0;
+    QSet<QString> localParents;
+    for (int i = 0; i < locals.size(); ++i) {
+        const QFileInfo info(locals.at(i));
+        localParents.insert(QDir::toNativeSeparators(info.absolutePath()));
+        if (expectedDirs.at(i))
+            ++dirCount;
+        else
+            ++fileCount;
+    }
+    const bool multiParent = localParents.size() > 1;
+    QStringList previewLines;
+    previewLines.reserve(locals.size());
+    for (int i = 0; i < locals.size(); ++i) {
+        const QFileInfo info(locals.at(i));
+        const bool isDir = expectedDirs.at(i);
+        const QString remotePath = (folder == "/" ? QStringLiteral("/") : folder + '/') +
+                                   info.fileName() + (isDir ? QStringLiteral("/") : QString());
+        const QString sourceText =
+            multiParent
+                ? QDir::toNativeSeparators(info.absoluteFilePath()) +
+                      (isDir ? QString(QDir::separator()) : QString())
+                : info.fileName() + (isDir ? QStringLiteral("/") : QString());
+        previewLines.append(sourceText + QStringLiteral(" -> ") + remotePath);
+    }
+    QDialog dialog(parent);
+    dialog.setWindowTitle(UiText::tr("Confirm upload"));
+    dialog.setMinimumWidth(460);
+    QFormLayout form(&dialog);
+    form.addRow(new QLabel(UiText::tr("Transfer these items to this remote server?")));
+    auto field = [&](const QString &title, const QString &text) {
+        auto label = new QLabel;
+        label->setTextFormat(Qt::PlainText);
+        label->setText(text);
+        label->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        label->setWordWrap(true);
+        form.addRow(title, label);
+    };
+    const QString summary =
+        locals.size() == 1
+            ? QFileInfo(locals.first()).fileName() +
+                  (expectedDirs.first() ? QStringLiteral("/") : QString())
+            : UiText::tr("%1 items (%2 folders, %3 files)")
+                  .arg(locals.size())
+                  .arg(dirCount)
+                  .arg(fileCount);
+    field(UiText::tr("Items"), summary);
+    field(UiText::tr("Local folder"),
+          localParents.size() == 1 ? *localParents.cbegin() : UiText::tr("Multiple folders"));
+    field(UiText::tr("Destination server"), endpoint);
+    field(UiText::tr("Destination folder"), folder);
+    auto list = new QPlainTextEdit(previewLines.join('\n'));
+    list->setReadOnly(true);
+    list->setMaximumHeight(140);
+    form.addRow(list);
+    QDialogButtonBox actions;
+    auto upload = actions.addButton(UiText::tr("Upload"), QDialogButtonBox::AcceptRole);
+    auto cancel = actions.addButton(UiText::tr("Cancel"), QDialogButtonBox::RejectRole);
+    upload->setAutoDefault(false);
+    cancel->setDefault(true);
+    cancel->setFocus();
+    QObject::connect(&actions, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    QObject::connect(&actions, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    form.addRow(&actions);
+    return dialog.exec() == QDialog::Accepted;
+}
+
 inline QString capacity(quint64 bytes) {
     static constexpr const char *units[] = {"B", "KiB", "MiB", "GiB", "TiB"};
     if (bytes < 1024)
@@ -71,6 +147,7 @@ class FilePanel final : public QWidget {
     QPointer<QDrag> dragging;
     QTimer expiry;
     const char *dragStatus = nullptr;
+    bool exportSkippedSymlinks = false;
     bool enabled = false;
     bool retryMode = false, navigating = false, confirmingUpload = false;
     bool ready() const { return enabled && editor->text() == path; }
@@ -98,6 +175,7 @@ class FilePanel final : public QWidget {
             return false;
         }
         dragStatus = nullptr;
+        exportSkippedSymlinks = false;
         if (staged && staged->prepared)
             clearExport();
         navigating =
@@ -105,15 +183,48 @@ class FilePanel final : public QWidget {
         refresh();
         return true;
     }
+    bool requestTransfer(bool uploadOp, const QStringList &items,
+                         const QVector<bool> &expectedDirs = {}, QString localDir = {}) {
+        rust::Vec<rust::String> vec;
+        vec.reserve(size_t(items.size()));
+        for (const auto &item : items)
+            vec.push_back(rs(item));
+        rust::Vec<bool> dirs;
+        dirs.reserve(size_t(expectedDirs.size()));
+        for (bool isDir : expectedDirs)
+            dirs.push_back(isDir);
+        if (!core.file_transfer(id, revision, uploadOp, std::move(vec), std::move(dirs),
+                                rs(localDir))) {
+            QMessageBox::warning(this, UiText::tr("Request canceled"),
+                                 UiText::tr("Check the destination, file name and transfer status."));
+            return false;
+        }
+        dragStatus = nullptr;
+        exportSkippedSymlinks = false;
+        if (staged && staged->prepared)
+            clearExport();
+        navigating = false;
+        refresh();
+        return true;
+    }
     void clearExport() {
         expiry.stop();
         staged.reset();
+        exportSkippedSymlinks = false;
         if (dragging)
             QDrag::cancel();
     }
+    QString formatDragStatus(const char *source) const {
+        QString text = UiText::tr(source);
+        if (exportSkippedSymlinks &&
+            (strcmp(source, "Ready. Drag the same file again if you released it.") == 0 ||
+             strcmp(source, "File handed to the destination.") == 0))
+            text += QStringLiteral(" · ") + UiText::tr("Complete (symlinks skipped)");
+        return text;
+    }
     void exportMessage(const char *source) {
         dragStatus = source;
-        message->setText(UiText::tr(source));
+        message->setText(formatDragStatus(source));
         message->show();
     }
     void offerExport() {
@@ -121,12 +232,12 @@ class FilePanel final : public QWidget {
             !window()->isActiveWindow())
             return;
         const auto state = core.state();
-        if (state.phase != Phase::Online || !staged->matches(state.id, revision, staged->name)) {
+        if (state.phase != Phase::Online || !staged->matchesSession(state.id, revision)) {
             clearExport();
             return;
         }
-        const auto url = staged->url();
-        if (url.isEmpty()) {
+        const auto urls = staged->urls();
+        if (urls.isEmpty()) {
             clearExport();
             exportMessage(QT_TRANSLATE_NOOP("UiText", "Temporary file unavailable. Drag again."));
             return;
@@ -135,7 +246,7 @@ class FilePanel final : public QWidget {
         staged->release();
         auto drag = new QDrag(tree);
         dragging = drag;
-        drag->setMimeData(new FileExportMime(std::move(staged), url));
+        drag->setMimeData(new FileExportMime(std::move(staged), urls));
         QPointer<FilePanel> guard(this);
         const auto target = id;
         const auto listing = revision;
@@ -148,25 +259,26 @@ class FilePanel final : public QWidget {
                               ? QT_TRANSLATE_NOOP("UiText", "File handed to the destination.")
                               : QT_TRANSLATE_NOOP("UiText", "Drag canceled."));
     }
-    void beginExport(const QString &name) {
-        if (!isVisible() || !ready() || dragging)
+    void beginExport(const QStringList &names) {
+        if (!isVisible() || !ready() || dragging || names.isEmpty())
             return;
-        if (staged && staged->prepared && staged->matches(id, revision, name)) {
+        if (staged && staged->prepared && staged->matches(id, revision, names)) {
             offerExport();
             return;
         }
         clearExport();
-        staged = std::make_shared<FileExport>(id, revision, name);
+        staged = std::make_shared<FileExport>(id, revision, names);
         if (staged->directory().isEmpty()) {
             clearExport();
             exportMessage(QT_TRANSLATE_NOOP("UiText", "Could not create a temporary folder."));
-        } else if (!request(FileOp::Download, name, staged->directory()))
+        } else if (!requestTransfer(false, names, {}, staged->directory()))
             clearExport();
     }
     void updateExport(const Panel &panel) {
         if (!staged)
             return;
-        if (!staged->matches(id, revision, qs(panel.filename)) || (!panel.busy && !panel.complete)) {
+        if (!staged->matchesSession(id, revision) || !panel.transfer ||
+            (!panel.busy && !panel.complete)) {
             clearExport();
             return;
         }
@@ -174,6 +286,8 @@ class FilePanel final : public QWidget {
             return;
         staged->size = panel.done;
         staged->prepared = true;
+        exportSkippedSymlinks =
+            qs(panel.message) == QStringLiteral("Complete (symlinks skipped)");
         expiry.start();
         exportMessage(
             QT_TRANSLATE_NOOP("UiText", "Ready. Drag the same file again if you released it."));
@@ -182,13 +296,46 @@ class FilePanel final : public QWidget {
                 offerExport();
         });
     }
+    QStringList selectedTransferNames() const {
+        QStringList names;
+        for (auto item : tree->selectedItems()) {
+            if (item && (item->data(0, Qt::UserRole).toBool() ||
+                         item->data(0, Qt::UserRole + 1).toBool()))
+                names.append(item->text(0));
+        }
+        if (names.isEmpty()) {
+            if (auto cur = tree->currentItem();
+                cur && (cur->data(0, Qt::UserRole).toBool() ||
+                        cur->data(0, Qt::UserRole + 1).toBool()))
+                names.append(cur->text(0));
+        }
+        return names;
+    }
+    void downloadItems(const QStringList &names) {
+        if (names.isEmpty() || !ready())
+            return;
+        const auto target = id;
+        const auto listing = revision;
+        const QString title = names.size() == 1
+                                  ? UiText::tr("Choose a download folder · ") + names.first()
+                                  : UiText::tr("Choose a download folder · %1 items").arg(names.size());
+        auto folder = chooseLocalPath(this, title, true);
+        if (!folder.isEmpty() && sameListing(target, listing))
+            requestTransfer(false, names, {}, folder);
+    }
     void fileMenu(const QPoint &pos) {
         auto item = tree->itemAt(pos);
         if (!item || !ready() || item->isDisabled())
             return;
-        tree->setCurrentItem(item);
+        if (!item->isSelected()) {
+            tree->clearSelection();
+            item->setSelected(true);
+            tree->setCurrentItem(item);
+        }
         const auto original = id;
         const auto version = revision;
+        const auto selected = selectedTransferNames();
+        const bool multi = selected.size() > 1;
         const auto name = item->text(0);
         const auto directory = item->data(0, Qt::UserRole).toBool();
         const auto destination = "[" + endpoint + "]" + "\n" + (path == "/" ? path : path + "/") + name;
@@ -196,13 +343,15 @@ class FilePanel final : public QWidget {
         auto remove = menu.addAction(UiText::tr("Delete"));
         auto rename = menu.addAction(UiText::tr("Rename"));
         auto receive = menu.addAction(UiText::tr("Download file"));
-        receive->setEnabled(!directory && item->data(0, Qt::UserRole + 1).toBool());
+        remove->setEnabled(!multi);
+        rename->setEnabled(!multi);
+        receive->setEnabled(!selected.isEmpty());
         const auto action = menu.exec(tree->viewport()->mapToGlobal(pos));
         if (!action || !sameListing(original, version))
             return;
         if (action == receive) {
-            get(item);
-        } else if (action == remove) {
+            downloadItems(selected);
+        } else if (action == remove && !multi) {
             QMessageBox confirm(QMessageBox::Warning, remove->text(),
                                 destination + "\n\n" +
                                     (directory ? UiText::tr("Permanently delete this empty folder?")
@@ -212,7 +361,7 @@ class FilePanel final : public QWidget {
             confirm.setDefaultButton(QMessageBox::No);
             if (confirm.exec() == QMessageBox::Yes && sameListing(original, version))
                 request(FileOp::Remove, name);
-        } else if (action == rename) {
+        } else if (action == rename && !multi) {
             QDialog dialog(this);
             dialog.setWindowTitle(rename->text());
             QFormLayout layout(&dialog);
@@ -243,28 +392,43 @@ class FilePanel final : public QWidget {
         }
         if (!item->data(0, Qt::UserRole + 1).toBool())
             return;
-        const auto target = id;
-        const auto listing = revision;
-        auto folder = chooseLocalPath(this, UiText::tr("Choose a download folder · ") + name, true);
-        if (!folder.isEmpty() && sameListing(target, listing))
-            request(FileOp::Download, name, folder);
+        downloadItems({name});
     }
-    bool put(QString local) {
-        if (local.isEmpty() || !ready() || confirmingUpload)
+    bool putItems(const QStringList &rawLocals) {
+        if (rawLocals.isEmpty() || !ready() || confirmingUpload)
             return false;
-        auto name = QFileInfo(local).fileName();
-        if (local.contains(
-                QRegularExpression("[\\p{Cc}\\p{Zl}\\p{Zp}\\x{202A}-\\x{202E}\\x{2066}-\\x{2069}]"))) {
-            QMessageBox::warning(this, UiText::tr("Upload canceled"),
-                                 UiText::tr("Paths containing control characters are not supported."));
-            return false;
+        QStringList locals;
+        QVector<bool> expectedDirs;
+        QSet<QString> seenNames;
+        static const QRegularExpression badChars(
+            "[\\p{Cc}\\p{Zl}\\p{Zp}\\x{202A}-\\x{202E}\\x{2066}-\\x{2069}]");
+        for (const auto &local : rawLocals) {
+            if (local.isEmpty())
+                continue;
+            if (local.contains(badChars)) {
+                QMessageBox::warning(this, UiText::tr("Upload canceled"),
+                                     UiText::tr("Paths containing control characters are not supported."));
+                return false;
+            }
+            const QFileInfo info(local);
+            const auto name = info.fileName();
+            if (name.isEmpty() || seenNames.contains(name)) {
+                QMessageBox::warning(this, UiText::tr("Upload canceled"),
+                                     UiText::tr("Selected items contain duplicate names."));
+                return false;
+            }
+            seenNames.insert(name);
+            locals.append(local);
+            expectedDirs.append(!info.isSymLink() && info.isDir());
         }
+        if (locals.isEmpty())
+            return false;
         const auto target = id;
         const auto listing = revision;
         bool confirmed = false;
         {
             QScopedValueRollback<bool> uploadGuard(confirmingUpload, true);
-            confirmed = confirmUpload(this, local, "[" + endpoint + "]", path);
+            confirmed = confirmUploadItems(this, locals, expectedDirs, "[" + endpoint + "]", path);
         }
         if (!confirmed)
             return false;
@@ -274,8 +438,9 @@ class FilePanel final : public QWidget {
                 UiText::tr("The session or folder changed. Select the destination again."));
             return false;
         }
-        return request(FileOp::Upload, name, local);
+        return requestTransfer(true, locals, expectedDirs);
     }
+    bool put(QString local) { return putItems(local.isEmpty() ? QStringList{} : QStringList{local}); }
 
   public:
     bool transferring = false;
@@ -303,14 +468,31 @@ class FilePanel final : public QWidget {
         reload = button(Tool::Refresh, QT_TRANSLATE_NOOP("UiText", "Refresh"),
                         [this] { request(FileOp::Refresh); });
         upload = button(Tool::Upload, QT_TRANSLATE_NOOP("UiText", "Upload file"), [this] {
+            if (!ready())
+                return;
             const auto target = id;
             const auto listing = revision;
-            auto local = chooseLocalPath(this, UiText::tr("Choose a file to upload"));
-            if (sameListing(target, listing))
-                put(local);
+            QMenu menu(this);
+            auto filesAction = menu.addAction(UiText::tr("Upload files…"));
+            auto folderAction = menu.addAction(UiText::tr("Upload folder…"));
+            QPoint anchor = QCursor::pos();
+            if (auto btn = actions->widgetForAction(upload))
+                anchor = btn->mapToGlobal(QPoint(0, btn->height()));
+            auto choice = menu.exec(anchor);
+            if (!choice || !sameListing(target, listing))
+                return;
+            if (choice == filesAction) {
+                auto locals = chooseLocalPaths(this, UiText::tr("Choose files to upload"));
+                if (sameListing(target, listing))
+                    putItems(locals);
+            } else if (choice == folderAction) {
+                auto local = chooseLocalPath(this, UiText::tr("Choose a folder to upload"), true);
+                if (!local.isEmpty() && sameListing(target, listing))
+                    putItems({local});
+            }
         });
         download = button(Tool::Download, QT_TRANSLATE_NOOP("UiText", "Download"),
-                          [this] { get(tree->currentItem()); });
+                          [this] { downloadItems(selectedTransferNames()); });
         column->addWidget(actions);
         column->addSpacing(3);
         editor = new QLineEdit;
@@ -329,7 +511,7 @@ class FilePanel final : public QWidget {
         column->addWidget(editor);
         column->addSpacing(3);
         tree = new RemoteTree;
-        tree->beginExport = [this](QString name) { beginExport(name); };
+        tree->beginExport = [this](QStringList names) { beginExport(names); };
         expiry.setSingleShot(true);
         expiry.setInterval(120000);
         connect(&expiry, &QTimer::timeout, this, [this] {
@@ -444,7 +626,7 @@ class FilePanel final : public QWidget {
                                                                                : QString("—")});
                 item->setData(0, Qt::UserRole, entry.directory);
                 item->setData(0, Qt::UserRole + 1, entry.regular);
-                if (!entry.regular)
+                if (!entry.regular && !entry.directory)
                     item->setFlags(item->flags() & ~Qt::ItemIsDragEnabled);
                 item->setIcon(0, fileIcon(fileKind(item->text(0), entry.directory, entry.regular,
                                                    entry.executable)));
@@ -471,7 +653,7 @@ class FilePanel final : public QWidget {
         updateActions();
         transferring = p.busy && p.transfer;
         updateExport(p);
-        auto text = dragStatus ? UiText::tr(dragStatus) : translatedMessage(qs(p.message));
+        auto text = dragStatus ? formatDragStatus(dragStatus) : translatedMessage(qs(p.message));
         if (!p.filename.empty() && (p.busy || p.complete))
             text += " · " + qs(p.filename);
         message->setText(text);
@@ -507,7 +689,12 @@ class FilePanel final : public QWidget {
             !isVisible() || !event->possibleActions().testFlag(Qt::CopyAction))
             return false;
         const auto urls = event->mimeData()->urls();
-        return urls.size() == 1 && urls.first().isLocalFile();
+        if (urls.isEmpty())
+            return false;
+        for (const auto &url : urls)
+            if (!url.isLocalFile() || url.toLocalFile().isEmpty())
+                return false;
+        return true;
     }
     void dragEnterEvent(QDragEnterEvent *e) override {
         if (acceptsUpload(e)) {
@@ -520,16 +707,27 @@ class FilePanel final : public QWidget {
             e->ignore();
             return;
         }
-        const QString local = e->mimeData()->urls().first().toLocalFile();
+        QStringList locals;
+        const auto urls = e->mimeData()->urls();
+        locals.reserve(urls.size());
+        for (const auto &url : urls) {
+            const QString local = url.toLocalFile();
+            if (!local.isEmpty() && !locals.contains(local))
+                locals.append(local);
+        }
+        if (locals.isEmpty()) {
+            e->ignore();
+            return;
+        }
         const auto target = id;
         const auto listing = revision;
         e->setDropAction(Qt::CopyAction);
         e->accept();
         // Return from Windows OLE IDropTarget::Drop before opening a modal confirmation dialog.
         QPointer<FilePanel> self(this);
-        QTimer::singleShot(0, this, [self, target, listing, local] {
+        QTimer::singleShot(0, this, [self, target, listing, locals] {
             if (self && self->sameListing(target, listing))
-                self->put(local);
+                self->putItems(locals);
         });
     }
 };

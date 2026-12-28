@@ -26,6 +26,7 @@ inline constexpr const char *coreMessages[] = {
     QT_TRANSLATE_NOOP("UiText", "Unexpected response while requesting SFTP"),
     QT_TRANSLATE_NOOP("UiText", "SFTP initialization failed"),
     QT_TRANSLATE_NOOP("UiText", "Complete"),
+    QT_TRANSLATE_NOOP("UiText", "Complete (symlinks skipped)"),
     QT_TRANSLATE_NOOP("UiText", "SFTP connection timed out"),
     QT_TRANSLATE_NOOP("UiText", "Cannot list the SFTP home folder. Check the path and permissions."),
     QT_TRANSLATE_NOOP("UiText", "Host certificates are unsupported"),

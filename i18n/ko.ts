@@ -1038,10 +1038,6 @@
         <translation>보내기</translation>
     </message>
     <message>
-        <source>Choose a file to upload</source>
-        <translation>보낼 파일 선택</translation>
-    </message>
-    <message>
         <source>SFTP disconnected</source>
         <translation>SFTP 연결 종료</translation>
     </message>
@@ -1068,6 +1064,50 @@
     <message>
         <source>Local folder</source>
         <translation>로컬 폴더</translation>
+    </message>
+    <message>
+        <source>Transfer these items to this remote server?</source>
+        <translation>이 원격 서버로 선택한 항목을 전송하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>%1 items (%2 folders, %3 files)</source>
+        <translation>%1개 항목 (폴더 %2, 파일 %3)</translation>
+    </message>
+    <message>
+        <source>Items</source>
+        <translation>전송 항목</translation>
+    </message>
+    <message>
+        <source>Multiple folders</source>
+        <translation>여러 폴더</translation>
+    </message>
+    <message>
+        <source>Destination folder</source>
+        <translation>대상 폴더</translation>
+    </message>
+    <message>
+        <source>Choose a download folder · %1 items</source>
+        <translation>다운로드 폴더 선택 · %1개 항목</translation>
+    </message>
+    <message>
+        <source>Selected items contain duplicate names.</source>
+        <translation>선택한 항목에 같은 이름이 중복되어 있습니다.</translation>
+    </message>
+    <message>
+        <source>Upload files…</source>
+        <translation>파일 업로드…</translation>
+    </message>
+    <message>
+        <source>Upload folder…</source>
+        <translation>폴더 업로드…</translation>
+    </message>
+    <message>
+        <source>Choose files to upload</source>
+        <translation>업로드할 파일 선택</translation>
+    </message>
+    <message>
+        <source>Choose a folder to upload</source>
+        <translation>업로드할 폴더 선택</translation>
     </message>
     <message>
         <source>Remote folder · Enter to open, Esc to revert</source>
@@ -1664,6 +1704,10 @@
     <message>
         <source>Complete</source>
         <translation>완료</translation>
+    </message>
+    <message>
+        <source>Complete (symlinks skipped)</source>
+        <translation>완료 (심볼릭 링크 건너뜀)</translation>
     </message>
     <message>
         <source>SFTP connection timed out</source>

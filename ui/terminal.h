@@ -72,7 +72,8 @@ class Terminal final : public QWidget {
     bool rainbow = false, extendedControls = false;
     bool highlightEnabled = true, highlightPreserveColors = false;
     QColor highlightColors[3]{QColor("#f0c674"), QColor("#ff8182"), QColor("#ff5572")};
-    qreal cw = 9, ch = 18, baseline = 14;
+    qreal cw = 9, ch = 18, baseline = 14, dpr = 1.0;
+    int pxCw = 9, pxCh = 18;
     int columns = 80, rows = 24;
     struct CellPos {
         int y = 0;
@@ -92,12 +93,17 @@ class Terminal final : public QWidget {
     mutable std::vector<QPainter::PixmapFragment> glyphFragments;
     qreal gutterWidth() const { return qMax<qreal>(10, qCeil(cw) + 2); }
     qreal leftMargin() const { return 3 + gutterWidth(); }
+    int originPxX(qreal scale) const { return qRound(leftMargin() * scale); }
+    int originPxY(qreal scale) const { return qRound(6.0 * scale); }
+    qreal gridOriginX() const { return originPxX(dpr) / dpr; }
+    qreal gridOriginY() const { return originPxY(dpr) / dpr; }
     QRectF cell(int x, int y, int width = 1) const {
-        return {leftMargin() + x * cw, 6 + y * ch, width * cw, ch};
+        return {(originPxX(dpr) + x * pxCw) / dpr, (originPxY(dpr) + y * pxCh) / dpr,
+                (width * pxCw) / dpr, pxCh / dpr};
     }
     QPoint position(QPoint p) const {
-        return {qBound(0, int((p.x() - leftMargin()) / cw), columns - 1),
-                qBound(0, int((p.y() - 6) / ch), rows - 1)};
+        return {qBound(0, qFloor((p.x() - gridOriginX()) / cw), columns - 1),
+                qBound(0, qFloor((p.y() - gridOriginY()) / ch), rows - 1)};
     }
     CellPos gridPos(QPoint p, int offset) const {
         auto at = position(p);
@@ -145,8 +151,13 @@ class Terminal final : public QWidget {
         bold.setBold(true);
         const bool hasClip = !region.isEmpty();
         const QRect clipRect = hasClip ? region.boundingRect().adjusted(-2, -2, 2, 2) : QRect();
-        const qreal margin = leftMargin();
         const int curOffset = int(frame.offset);
+        const qreal paintDpr = qMax<qreal>(1.0, p.device() ? p.device()->devicePixelRatioF() : dpr);
+        const int cellPxW = qFuzzyCompare(paintDpr, dpr) ? pxCw : qMax(1, qRound(cw * paintDpr));
+        const int cellPxH = qFuzzyCompare(paintDpr, dpr) ? pxCh : qMax(1, qRound(ch * paintDpr));
+        const int pxTop = originPxY(paintDpr);
+        const int pxMargin = originPxX(paintDpr);
+        const qreal invDpr = 1.0 / paintDpr;
         auto cellVisible = [&](qreal cellLeft, qreal cellRight, qreal rowTop, qreal spanW) {
             if (!hasClip)
                 return true;
@@ -155,50 +166,54 @@ class Terminal final : public QWidget {
             return region.intersects(
                 QRectF(cellLeft, rowTop, spanW, ch).toAlignedRect().adjusted(-2, -2, 2, 2));
         };
-        // Pass 1: backgrounds, selection, highlight tints, and gutter tags.
+        // Pass 1: backgrounds, selection, highlight tints (exact device pixels to prevent
+        // subpixel seams on fractional DPI such as 125%/150%/175%), and gutter tags.
+        std::vector<std::pair<QRect, QColor>> pxBgs;
+        std::vector<std::pair<QRect, QColor>> pxTints;
+        struct GutterTag {
+            QRectF rect;
+            uint tag;
+        };
+        std::vector<GutterTag> gutterTags;
         for (const auto &row : lines) {
-            const qreal rowTop = 6 + row.y * ch;
-            const qreal rowBot = rowTop + ch;
+            const int rowPxY = pxTop + int(row.y) * cellPxH;
+            const qreal rowTop = rowPxY * invDpr;
+            const qreal rowBot = (rowPxY + cellPxH) * invDpr;
             if (hasClip && (rowBot < clipRect.top() || rowTop > clipRect.bottom()))
                 continue;
             if (highlightEnabled && row.tag >= 1 && row.tag <= 3) {
-                QRectF gutter(2, rowTop, gutterWidth() - 1, ch);
-                if (!hasClip || region.intersects(gutter.toAlignedRect().adjusted(-2, -2, 2, 2))) {
-                    const auto accent = tagColor(row.tag);
-                    p.fillRect(QRectF(gutter.x(), gutter.y() + 2, 2.0, ch - 4), accent);
-                    p.setPen(accent);
-                    p.setFont(bold);
-                    static constexpr const char *symbols[3] = {"!", "×", "‼"};
-                    p.drawText(gutter.adjusted(2, 0, 0, 0), Qt::AlignCenter,
-                               QString::fromUtf8(symbols[row.tag - 1]));
-                }
+                QRectF gutter(2, rowTop, gutterWidth() - 1, rowBot - rowTop);
+                if (!hasClip || region.intersects(gutter.toAlignedRect().adjusted(-2, -2, 2, 2)))
+                    gutterTags.push_back(GutterTag{gutter, row.tag});
             }
             bool bgOpen = false;
             int bgStartX = 0, bgEndX = 0;
             QColor bgColor;
             auto flushBg = [&] {
                 if (bgOpen) {
-                    p.fillRect(QRectF(margin + bgStartX * cw, rowTop, (bgEndX - bgStartX) * cw, ch),
-                               bgColor);
+                    pxBgs.emplace_back(
+                        QRect(pxMargin + bgStartX * cellPxW, rowPxY,
+                              (bgEndX - bgStartX) * cellPxW, cellPxH),
+                        bgColor);
                     bgOpen = false;
                 }
             };
-            std::vector<std::pair<QRectF, QColor>> rowTints;
             bool tintOpen = false;
             int tintStartX = 0, tintEndX = 0;
             QColor tintColor;
             auto flushTint = [&] {
                 if (tintOpen) {
-                    rowTints.emplace_back(
-                        QRectF(margin + tintStartX * cw, rowTop, (tintEndX - tintStartX) * cw, ch),
+                    pxTints.emplace_back(
+                        QRect(pxMargin + tintStartX * cellPxW, rowPxY,
+                              (tintEndX - tintStartX) * cellPxW, cellPxH),
                         tintColor);
                     tintOpen = false;
                 }
             };
             for (const auto &g : row.cells) {
                 const int spanCols = g.wide ? 2 : 1;
-                const qreal spanW = spanCols * cw;
-                const qreal cellLeft = margin + g.x * cw;
+                const qreal spanW = spanCols * cellPxW * invDpr;
+                const qreal cellLeft = (pxMargin + int(g.x) * cellPxW) * invDpr;
                 if (!cellVisible(cellLeft, cellLeft + spanW, rowTop, spanW)) {
                     flushBg();
                     flushTint();
@@ -253,8 +268,25 @@ class Terminal final : public QWidget {
             }
             flushBg();
             flushTint();
-            for (const auto &[rc, col] : rowTints)
+        }
+        if (!pxBgs.empty() || !pxTints.empty()) {
+            p.save();
+            if (!qFuzzyCompare(paintDpr, 1.0))
+                p.scale(invDpr, invDpr);
+            for (const auto &[rc, col] : pxBgs)
                 p.fillRect(rc, col);
+            for (const auto &[rc, col] : pxTints)
+                p.fillRect(rc, col);
+            p.restore();
+        }
+        for (const auto &gt : gutterTags) {
+            const auto accent = tagColor(gt.tag);
+            p.fillRect(QRectF(gt.rect.x(), gt.rect.y() + 2, 2.0, gt.rect.height() - 4), accent);
+            p.setPen(accent);
+            p.setFont(bold);
+            static constexpr const char *symbols[3] = {"!", "×", "‼"};
+            p.drawText(gt.rect.adjusted(2, 0, 0, 0), Qt::AlignCenter,
+                       QString::fromUtf8(symbols[gt.tag - 1]));
         }
         // Pass 2: batched glyph atlas fragments, non-BMP/combining fallbacks, and underline runs.
         auto &atlas = GlyphAtlas::sharedFor(this, regular, bold, cw, ch, baseline);
@@ -267,14 +299,16 @@ class Terminal final : public QWidget {
             uint32_t start, len;
         };
         struct UnderlineRun {
-            qreal x, y, w;
+            QRect pxRect;
             QColor fg;
         };
         std::vector<FallbackGlyph> fallbacks;
         std::vector<UnderlineRun> underlines;
+        const int ulThick = qMax(1, qRound(paintDpr));
         for (const auto &row : lines) {
-            const qreal rowTop = 6 + row.y * ch;
-            const qreal rowBot = rowTop + ch;
+            const int rowPxY = pxTop + int(row.y) * cellPxH;
+            const qreal rowTop = rowPxY * invDpr;
+            const qreal rowBot = (rowPxY + cellPxH) * invDpr;
             if (hasClip && (rowBot < clipRect.top() || rowTop > clipRect.bottom()))
                 continue;
             bool ulOpen = false;
@@ -282,9 +316,10 @@ class Terminal final : public QWidget {
             QColor ulColor;
             auto flushUl = [&] {
                 if (ulOpen) {
-                    underlines.push_back(
-                        UnderlineRun{margin + ulStartX * cw, rowBot - 1.0, (ulEndX - ulStartX) * cw,
-                                     ulColor});
+                    underlines.push_back(UnderlineRun{
+                        QRect(pxMargin + ulStartX * cellPxW, rowPxY + cellPxH - ulThick,
+                              (ulEndX - ulStartX) * cellPxW, ulThick),
+                        ulColor});
                     ulOpen = false;
                 }
             };
@@ -296,8 +331,8 @@ class Terminal final : public QWidget {
                     continue;
                 }
                 const int spanCols = g.wide ? 2 : 1;
-                const qreal spanW = spanCols * cw;
-                const qreal cellLeft = margin + g.x * cw;
+                const qreal spanW = spanCols * cellPxW * invDpr;
+                const qreal cellLeft = (pxMargin + int(g.x) * cellPxW) * invDpr;
                 if (!cellVisible(cellLeft, cellLeft + spanW, rowTop, spanW)) {
                     flushUl();
                     continue;
@@ -342,19 +377,20 @@ class Terminal final : public QWidget {
             p.drawText(QPointF(fb.x, fb.y),
                        QString::fromUtf8(fb.row->text.data() + fb.start, fb.len));
         }
-        for (const auto &ul : underlines)
-            p.fillRect(QRectF(ul.x, ul.y, ul.w, 1.0), ul.fg);
-        auto caret = cell(frame.x, frame.y);
-        if (phase == Phase::Online && frame.cursor && hasFocus()) {
-            const qreal stroke = 1.0;
-            const QColor caretColor = color(256);
-            p.fillRect(QRectF(caret.left(), caret.top(), caret.width(), stroke), caretColor);
-            p.fillRect(QRectF(caret.left(), caret.bottom() - stroke, caret.width(), stroke),
-                       caretColor);
-            p.fillRect(QRectF(caret.left(), caret.top(), stroke, caret.height()), caretColor);
-            p.fillRect(QRectF(caret.right() - stroke, caret.top(), stroke, caret.height()),
-                       caretColor);
+        if (!underlines.empty()) {
+            p.save();
+            if (!qFuzzyCompare(paintDpr, 1.0))
+                p.scale(invDpr, invDpr);
+            for (const auto &ul : underlines)
+                p.fillRect(ul.pxRect, ul.fg);
+            p.restore();
         }
+        const QRect pxCaret(pxMargin + int(frame.x) * cellPxW, pxTop + int(frame.y) * cellPxH,
+                            cellPxW, cellPxH);
+        QRectF caret(pxCaret.x() * invDpr, pxCaret.y() * invDpr, pxCaret.width() * invDpr,
+                     pxCaret.height() * invDpr);
+        if (phase == Phase::Online && frame.cursor && hasFocus())
+            drawCaretBox(p, pxCaret, paintDpr);
         if (!preedit.isEmpty()) {
             p.setFont(regular);
             caret.setWidth(fontMetrics().horizontalAdvance(preedit) + 3);
@@ -364,15 +400,34 @@ class Terminal final : public QWidget {
             p.drawLine(caret.bottomLeft(), caret.bottomRight());
         }
     }
+    void drawCaretBox(QPainter &p, const QRect &pxCaret, qreal paintDpr) const {
+        const int stroke = qMax(1, qRound(paintDpr));
+        const QColor caretColor = color(256);
+        p.save();
+        if (!qFuzzyCompare(paintDpr, 1.0)) {
+            const qreal invDpr = 1.0 / paintDpr;
+            p.scale(invDpr, invDpr);
+        }
+        p.fillRect(QRect(pxCaret.x(), pxCaret.y(), pxCaret.width(), stroke), caretColor);
+        p.fillRect(QRect(pxCaret.x(), pxCaret.y() + pxCaret.height() - stroke, pxCaret.width(),
+                         stroke),
+                   caretColor);
+        p.fillRect(QRect(pxCaret.x(), pxCaret.y(), stroke, pxCaret.height()), caretColor);
+        p.fillRect(QRect(pxCaret.x() + pxCaret.width() - stroke, pxCaret.y(), stroke,
+                         pxCaret.height()),
+                   caretColor);
+        p.restore();
+    }
     void metricsChanged() {
         QFontMetricsF fm(font(), this);
-        const auto scale = devicePixelRatioF();
-        auto snap = [scale](qreal value) { return qCeil(value * scale) / scale; };
-        cw = snap(fm.horizontalAdvance('M'));
-        ch = snap(fm.height() + 2);
-        baseline = snap(fm.ascent() + 1);
-        const int cols = qBound(2, int((width() - leftMargin() - 6) / cw), 500);
-        const int heightInRows = qBound(1, int((height() - 12) / ch), 250);
+        dpr = qMax<qreal>(1.0, devicePixelRatioF());
+        pxCw = qMax(1, qCeil(fm.horizontalAdvance('M') * dpr));
+        pxCh = qMax(1, qCeil((fm.height() + 2) * dpr));
+        cw = pxCw / dpr;
+        ch = pxCh / dpr;
+        baseline = qCeil((fm.ascent() + 1) * dpr) / dpr;
+        const int cols = qBound(2, int((width() - gridOriginX() - 6) / cw), 500);
+        const int heightInRows = qBound(1, int((height() - gridOriginY() - 6) / ch), 250);
         if (cols != columns || heightInRows != rows) {
             columns = cols;
             rows = heightInRows;
@@ -965,12 +1020,19 @@ class Terminal final : public QWidget {
     void finishMove() {
         if (std::exchange(movingGpu, false))
             enableGpu();
+        metricsChanged();
     }
+    void refreshMetrics() { metricsChanged(); }
     void simulateFailure() { fallback(); }
 
   protected:
     void resizeEvent(QResizeEvent *) override { metricsChanged(); }
-    void showEvent(QShowEvent *) override { dirty(); }
+    void showEvent(QShowEvent *) override {
+        if (!qFuzzyCompare(dpr, qMax<qreal>(1.0, devicePixelRatioF())))
+            metricsChanged();
+        else
+            dirty();
+    }
     void hideEvent(QHideEvent *e) override {
         cancelPasteReturn();
         QWidget::hideEvent(e);
@@ -1012,7 +1074,9 @@ class Terminal final : public QWidget {
         e->accept();
     }
     bool event(QEvent *e) override {
-        if (e->type() == QEvent::DevicePixelRatioChange)
+        if (e->type() == QEvent::DevicePixelRatioChange ||
+            (e->type() == QEvent::ParentChange &&
+             !qFuzzyCompare(dpr, qMax<qreal>(1.0, devicePixelRatioF()))))
             metricsChanged();
         if (e->type() == QEvent::ShortcutOverride &&
             clipboardAction(*static_cast<QKeyEvent *>(e)) != ClipboardAction::None) {

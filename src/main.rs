@@ -315,6 +315,15 @@ mod ffi {
             name: String,
             local: String,
         ) -> bool;
+        fn file_transfer(
+            self: &Core,
+            id: Token,
+            revision: u64,
+            upload: bool,
+            items: Vec<String>,
+            expected_dirs: Vec<bool>,
+            local_dir: String,
+        ) -> bool;
         fn screen_changed(self: &Core) -> bool;
         fn new_core(root: String) -> Box<Core>;
         fn set_restored_output(self: &Core, id: Token, text: String);

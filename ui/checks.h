@@ -251,6 +251,126 @@ inline bool Terminal::checkClipboard() {
             img.pixelColor(midX, aboveY) != bg)
             return false;
     }
+    // Regression check for fractional DPI (150% / 125%) 1px horizontal seams when detached
+    // at an odd logical widget Y offset (reproducing 4K 150% full-screen colored TUI).
+    {
+        const auto savedPhase = phase;
+        const auto savedLight = light;
+        const auto savedDpr = dpr;
+        const auto savedPxCw = pxCw;
+        const auto savedPxCh = pxCh;
+        const auto savedCw = cw;
+        const auto savedCh = ch;
+        const auto savedBaseline = baseline;
+        const auto savedLines = std::move(lines);
+        phase = Phase::Online;
+        light = false;
+        lines.clear();
+        lines.resize(75);
+        for (int y = 0; y < 75; ++y) {
+            Row r;
+            r.y = y;
+            r.text = rs("        ");
+            for (int x = 0; x < 8; ++x) {
+                Glyph g{};
+                g.x = x;
+                g.y = y;
+                g.start = x;
+                g.len = 1;
+                g.fg = 7;
+                g.bg = 4; // ANSI blue (#528ae1)
+                r.cells.push_back(g);
+            }
+            lines[y] = std::move(r);
+        }
+        const QColor expectedBlue = Theme::color(4, false);
+        const QColor expectedCaret = Theme::color(256, false);
+        const auto savedFrame = frame;
+        bool seamlessOk = true;
+        for (const auto &[scale, tileH, tileW] :
+             std::initializer_list<std::tuple<qreal, int, int>>{{1.5, 26, 13}, {1.25, 22, 11}}) {
+            dpr = scale;
+            pxCh = tileH;
+            pxCw = tileW;
+            ch = pxCh / dpr;
+            cw = pxCw / dpr;
+            baseline = qCeil(14.0 * dpr) / dpr;
+            const int oddWidgetY = 45;
+            const int imgH = qCeil((oddWidgetY + 20 + 75 * ch) * scale);
+            QImage img(400, imgH, QImage::Format_ARGB32_Premultiplied);
+            img.setDevicePixelRatio(scale);
+            img.fill(Theme::ink);
+            QPainter p(&img);
+            p.translate(0, oddWidgetY);
+            draw(p);
+            p.end();
+            const int pxStartY = qRound(oddWidgetY * scale) + originPxY(scale);
+            const int pxEndY = pxStartY + 75 * pxCh;
+            const int sampleX = originPxX(scale) + 2 * pxCw;
+            if (img.pixelColor(sampleX, pxStartY - 1) == expectedBlue ||
+                img.pixelColor(sampleX, pxEndY) == expectedBlue) {
+                seamlessOk = false;
+                break;
+            }
+            for (int py = pxStartY; py < pxEndY; ++py) {
+                if (img.pixelColor(sampleX, py) != expectedBlue) {
+                    seamlessOk = false;
+                    break;
+                }
+            }
+            if (!seamlessOk)
+                break;
+            // Verify cell rect, IME micro-focus rect, caret border, and mouse hit-testing
+            // share the exact snapped physical pixel grid origin at fractional DPI.
+            frame.x = 2;
+            frame.y = 3;
+            frame.cursor = true;
+            const QRectF c = cell(2, 3);
+            const qreal expectX = (originPxX(scale) + 2 * pxCw) / scale;
+            const qreal expectY = (originPxY(scale) + 3 * pxCh) / scale;
+            if (!qFuzzyCompare(c.x(), expectX) || !qFuzzyCompare(c.y(), expectY) ||
+                inputMethodQuery(Qt::ImCursorRectangle).toRectF() != c) {
+                seamlessOk = false;
+                break;
+            }
+            const QPoint inside(qCeil(c.left()), qCeil(c.top()));
+            const QPoint prevCell(qFloor(c.left()) - 1, qFloor(c.top()) - 1);
+            if (position(inside) != QPoint(2, 3) || position(prevCell) != QPoint(1, 2)) {
+                seamlessOk = false;
+                break;
+            }
+            QImage caretImg(400, 300, QImage::Format_ARGB32_Premultiplied);
+            caretImg.setDevicePixelRatio(scale);
+            caretImg.fill(Theme::ink);
+            QPainter cp(&caretImg);
+            draw(cp);
+            const QRect pxCaret(originPxX(scale) + 2 * pxCw, originPxY(scale) + 3 * pxCh, pxCw,
+                                pxCh);
+            drawCaretBox(cp, pxCaret, scale);
+            cp.end();
+            if (caretImg.pixelColor(pxCaret.left(), pxCaret.top()) != expectedCaret ||
+                caretImg.pixelColor(pxCaret.right(), pxCaret.bottom()) != expectedCaret ||
+                caretImg.pixelColor(pxCaret.left() - 1, pxCaret.top()) != expectedBlue ||
+                caretImg.pixelColor(pxCaret.right() + 1, pxCaret.bottom()) != expectedBlue ||
+                caretImg.pixelColor(pxCaret.left(), pxCaret.top() - 1) != expectedBlue ||
+                caretImg.pixelColor(pxCaret.right(), pxCaret.bottom() + 1) != expectedBlue) {
+                seamlessOk = false;
+                break;
+            }
+        }
+        frame = savedFrame;
+        lines = std::move(savedLines);
+        phase = savedPhase;
+        light = savedLight;
+        dpr = savedDpr;
+        pxCw = savedPxCw;
+        pxCh = savedPxCh;
+        cw = savedCw;
+        ch = savedCh;
+        baseline = savedBaseline;
+        if (!seamlessOk)
+            return false;
+    }
     hasSelection = true;
     selAnchor = {0, 0};
     selTip = {0, 1};
@@ -2317,6 +2437,110 @@ inline bool Window::check() {
     }
     if (QFileInfo::exists(folderPath))
         return uiCheckFailed(__LINE__);
+    // Multi-file & folder SFTP UI regression checks: ExtendedSelection, draggable folders,
+    // folder right-click download enabled, multi-item FileExport, and multi-item drop confirm.
+    if (tree->selectionMode() != QAbstractItemView::ExtendedSelection)
+        return uiCheckFailed(__LINE__);
+    {
+        Entry dirEntry;
+        dirEntry.name = rs("묶음 폴더");
+        dirEntry.directory = true;
+        dirEntry.regular = false;
+        panel.entries.push_back(std::move(dirEntry));
+        ++panel.revision;
+        first->files->displayPanel(panel);
+        if (tree->topLevelItemCount() != 2)
+            return uiCheckFailed(__LINE__);
+        auto dirItem = tree->topLevelItem(1);
+        if (!(dirItem->flags() & Qt::ItemIsDragEnabled))
+            return uiCheckFailed(__LINE__);
+        if (QGuiApplication::platformName() == "offscreen") {
+            bool dirDownloadEnabled = false;
+            QTimer::singleShot(0, tree, [&] {
+                if (auto menu = qobject_cast<QMenu *>(QApplication::activePopupWidget())) {
+                    const auto choices = menu->actions();
+                    dirDownloadEnabled = choices.size() == 3 && choices.at(2)->isEnabled();
+                    menu->close();
+                }
+            });
+            tree->customContextMenuRequested(tree->visualItemRect(dirItem).center());
+            if (!dirDownloadEnabled)
+                return uiCheckFailed(__LINE__);
+        }
+        auto batchExport = std::make_shared<FileExport>(
+            original, 4, QStringList{QStringLiteral("proj"), QStringLiteral("note.txt")});
+        const QDir expDir(batchExport->directory());
+        if (!expDir.mkdir(QStringLiteral("proj")))
+            return uiCheckFailed(__LINE__);
+        QFile noteFile(expDir.filePath(QStringLiteral("note.txt")));
+        if (!noteFile.open(QIODevice::WriteOnly) || noteFile.write("hi") != 2)
+            return uiCheckFailed(__LINE__);
+        noteFile.close();
+        batchExport->prepared = true;
+        const auto batchUrls = batchExport->urls();
+        if (batchUrls.size() != 2)
+            return uiCheckFailed(__LINE__);
+        QMimeData multiDrop;
+        multiDrop.setUrls(batchUrls);
+        QDragEnterEvent multiEnter(QPointF(10, 10), Qt::CopyAction, &multiDrop, Qt::LeftButton,
+                                   Qt::NoModifier);
+        QApplication::sendEvent(first->files, &multiEnter);
+        if (!multiEnter.isAccepted())
+            return uiCheckFailed(__LINE__);
+        bool batchPrompted = false;
+        dialogs.inspect = [&](QDialog *dialog) {
+            QStringList texts;
+            for (auto label : dialog->findChildren<QLabel *>())
+                texts.append(label->text());
+            auto preview = dialog->findChild<QPlainTextEdit *>();
+            const QString previewText = preview ? preview->toPlainText() : QString();
+            batchPrompted = dialog->windowTitle() == "파일 업로드 확인" &&
+                            texts.contains("2개 항목 (폴더 1, 파일 1)") &&
+                            previewText.contains("-> /home/demo/proj/") &&
+                            previewText.contains("-> /home/demo/note.txt");
+            dialog->reject();
+        };
+        QDropEvent multiEvt(QPointF(10, 10), Qt::CopyAction, &multiDrop, Qt::LeftButton,
+                            Qt::NoModifier);
+        QApplication::sendEvent(first->files, &multiEvt);
+        qApp->processEvents();
+        if (!batchPrompted || !multiEvt.isAccepted())
+            return uiCheckFailed(__LINE__);
+        // Multi-folder drop must show each full local source path and final remote destination.
+        QTemporaryDir multiA, multiB;
+        QFile fA(multiA.filePath("alpha.txt"));
+        QFile fB(multiB.filePath("beta.txt"));
+        if (!fA.open(QIODevice::WriteOnly) || fA.write("a") != 1 ||
+            !fB.open(QIODevice::WriteOnly) || fB.write("b") != 1)
+            return uiCheckFailed(__LINE__);
+        fA.close();
+        fB.close();
+        QMimeData multiFolderDrop;
+        multiFolderDrop.setUrls(
+            {QUrl::fromLocalFile(fA.fileName()), QUrl::fromLocalFile(fB.fileName())});
+        bool multiFolderPrompted = false;
+        dialogs.inspect = [&](QDialog *dialog) {
+            auto preview = dialog->findChild<QPlainTextEdit *>();
+            const QString previewText = preview ? preview->toPlainText() : QString();
+            multiFolderPrompted =
+                previewText.contains(QDir::toNativeSeparators(QFileInfo(fA.fileName()).absoluteFilePath()) +
+                                     " -> /home/demo/alpha.txt") &&
+                previewText.contains(QDir::toNativeSeparators(QFileInfo(fB.fileName()).absoluteFilePath()) +
+                                     " -> /home/demo/beta.txt");
+            dialog->reject();
+        };
+        QDragEnterEvent multiFolderEnter(QPointF(10, 10), Qt::CopyAction, &multiFolderDrop,
+                                         Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(first->files, &multiFolderEnter);
+        if (!multiFolderEnter.isAccepted())
+            return uiCheckFailed(__LINE__);
+        QDropEvent multiFolderEvt(QPointF(10, 10), Qt::CopyAction, &multiFolderDrop,
+                                  Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(first->files, &multiFolderEvt);
+        qApp->processEvents();
+        if (!multiFolderPrompted || !multiFolderEvt.isAccepted())
+            return uiCheckFailed(__LINE__);
+    }
     for (auto button : first->files->findChildren<QToolButton *>()) {
         if (button->text() == "다시 연결" || (button->text() == "보내기" && !button->isEnabled()))
             return uiCheckFailed(__LINE__);

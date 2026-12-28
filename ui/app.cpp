@@ -364,6 +364,8 @@ class Window final : public QMainWindow {
         other->raise();
         other->activateWindow();
         other->selectPage();
+        if (auto cur = other->current())
+            cur->term->refreshMetrics();
         if (other != this && desk.outputEnabled() &&
             std::any_of(pages.cbegin(), pages.cend(), [](Page *page) { return page->locked; }))
             desk.refreshAccess();

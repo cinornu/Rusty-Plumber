@@ -187,6 +187,32 @@ struct NativeModalGuard {
     NativeModalGuard &operator=(const NativeModalGuard &) = delete;
 };
 
+inline QStringList chooseLocalPaths(QWidget *parent, const QString &title) {
+    if (nativeModalDepth() > 0)
+        return {};
+#ifdef Q_OS_WIN
+    if (QGuiApplication::platformName() == "windows" && !qApp->property("selfTest").toBool()) {
+        std::vector<std::wstring> paths;
+        NativeModalGuard guard;
+        if (windowsPaths(reinterpret_cast<HWND>(parent->window()->winId()), title.toStdWString(),
+                         paths)) {
+            QStringList out;
+            out.reserve(int(paths.size()));
+            for (const auto &p : paths)
+                out.append(QString::fromStdWString(p));
+            return out;
+        }
+    }
+    QFileDialog dialog(parent, title);
+    dialog.setOption(QFileDialog::DontUseNativeDialog);
+    dialog.setFileMode(QFileDialog::ExistingFiles);
+    addLocalPlaces(dialog);
+    return dialog.exec() == QDialog::Accepted ? dialog.selectedFiles() : QStringList();
+#else
+    return QFileDialog::getOpenFileNames(parent, title);
+#endif
+}
+
 inline QString chooseLocalPath(QWidget *parent, const QString &title, bool folder = false) {
     if (nativeModalDepth() > 0)
         return {};
