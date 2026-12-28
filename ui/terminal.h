@@ -456,7 +456,7 @@ class Terminal final : public QWidget {
         blocked = true;
         dropSurface();
         renderer = UiText::tr(
-            "CPU Raster · OpenGL initialization failed, software rendering detected or device lost");
+            "CPU (S/W) · OpenGL initialization failed, software rendering detected or device lost");
         dirty();
     }
     void enableGpu() {
@@ -889,7 +889,7 @@ class Terminal final : public QWidget {
         if (hasFocus())
             QGuiApplication::inputMethod()->update(Qt::ImCursorRectangle);
     }
-    QString endpoint, renderer = "CPU Raster";
+    QString endpoint, renderer = UiText::tr("CPU (S/W)");
     Phase phase = Phase::Idle;
     Token id{};
     QDialog *previewDialog = nullptr;
@@ -979,14 +979,14 @@ class Terminal final : public QWidget {
         if (!gpuRequested(cfg)) {
             blocked = false;
             dropSurface();
-            renderer = "CPU Raster";
+            renderer = UiText::tr("CPU (S/W)");
         } else if (!blocked && !gl)
             enableGpu();
         else if (gl)
             renderer =
                 gl->displayed ? UiText::tr("OpenGL (frame displayed)") : UiText::tr("Checking OpenGL");
         else if (blocked)
-            renderer = UiText::tr("CPU Raster · Turn GPU off and back on to retry");
+            renderer = UiText::tr("CPU (S/W) · Turn GPU off and back on to retry");
         metricsChanged();
     }
     void transition(const State &s) {

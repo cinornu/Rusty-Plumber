@@ -484,6 +484,10 @@
         <translation>업데이트 확인 시각을 저장하지 못했습니다(읽기 전용 폴더).</translation>
     </message>
     <message>
+        <source>SSH accounts</source>
+        <translation>SSH 계정 관리</translation>
+    </message>
+    <message>
         <source>Could not save settings. Check folder permissions.</source>
         <translation>설정을 저장하지 못했습니다. 폴더 권한을 확인하세요.</translation>
     </message>
@@ -778,6 +782,10 @@
         <translation>마스터 비밀번호</translation>
     </message>
     <message>
+        <source>Current password</source>
+        <translation>기존 비밀번호</translation>
+    </message>
+    <message>
         <source>New master password</source>
         <translation>새 마스터 비밀번호</translation>
     </message>
@@ -786,16 +794,8 @@
         <translation>비밀번호 확인</translation>
     </message>
     <message>
-        <source>Use a long, unique password. If you forget it, resetting will delete all saved accounts.</source>
-        <translation>길고 고유한 비밀번호를 사용하세요. 비밀번호를 잊어 초기화하면 저장된 계정이 모두 삭제됩니다.</translation>
-    </message>
-    <message>
         <source>Are you sure you want to reset?</source>
         <translation>정말로 초기화하시겠습니까?</translation>
-    </message>
-    <message>
-        <source>All saved usernames and passwords will be permanently deleted. Encrypted terminal output will become unreadable.</source>
-        <translation>저장한 모든 계정과 비밀번호가 영구 삭제되며 암호화한 터미널 출력도 읽을 수 없게 됩니다.</translation>
     </message>
     <message>
         <source>Password or passphrase exceeds the 4,096-character limit.</source>
@@ -828,6 +828,16 @@
     <message>
         <source>New password</source>
         <translation>새 비밀번호</translation>
+    </message>
+    <message>
+        <source>Resetting will delete all saved accounts.
+Passwords can be up to 4,096 characters long.</source>
+        <translation>초기화 시 저장된 계정이 모두 삭제됩니다.
+비밀번호는 최대 4,096자리까지 설정 가능합니다.</translation>
+    </message>
+    <message>
+        <source>All saved accounts and passwords will be permanently deleted upon reset.</source>
+        <translation>초기화 시 저장된 모든 계정과 비밀번호가 영구적으로 삭제됩니다.</translation>
     </message>
     <message>
         <source>Leave blank to keep the password. Changing the username requires a new password.</source>
@@ -1162,10 +1172,6 @@
         <translation>사용자 지정 데이터 폴더 (--data-dir)</translation>
     </message>
     <message>
-        <source>Storage mode</source>
-        <translation>저장 모드</translation>
-    </message>
-    <message>
         <source>Data folder</source>
         <translation>데이터 폴더</translation>
     </message>
@@ -1244,14 +1250,6 @@
     <message>
         <source>OpenGL · Could not identify device</source>
         <translation>OpenGL · 장치 조회 실패</translation>
-    </message>
-    <message>
-        <source>CPU Raster · OpenGL software renderer</source>
-        <translation>CPU Raster · OpenGL 소프트웨어 렌더러</translation>
-    </message>
-    <message>
-        <source>OpenGL · Will apply when a session starts</source>
-        <translation>OpenGL · 세션 시작 시 적용</translation>
     </message>
     <message>
         <source>Unavailable</source>
@@ -1354,16 +1352,12 @@
         <translation>사용 안 함</translation>
     </message>
     <message>
-        <source>After a crash only</source>
-        <translation>비정상 종료 후에만</translation>
-    </message>
-    <message>
         <source>Ask on startup</source>
-        <translation>시작할 때 확인</translation>
+        <translation>시작 시 확인</translation>
     </message>
     <message>
         <source>Restore on startup</source>
-        <translation>시작할 때 자동 복원</translation>
+        <translation>시작 시 복구</translation>
     </message>
     <message>
         <source>Requires connection history. Stores addresses and layout without passwords or output.</source>
@@ -1386,8 +1380,48 @@
         <translation>주의</translation>
     </message>
     <message>
+        <source>Log</source>
+        <translation>로그</translation>
+    </message>
+    <message>
+        <source>Version</source>
+        <translation>버전</translation>
+    </message>
+    <message>
+        <source>Run mode</source>
+        <translation>실행 모드</translation>
+    </message>
+    <message>
         <source>Error</source>
         <translation>오류</translation>
+    </message>
+    <message>
+        <source>CPU (S/W)</source>
+        <translation>CPU (S/W 가속)</translation>
+    </message>
+    <message>
+        <source>CPU (S/W) · OpenGL software renderer</source>
+        <translation>CPU (S/W 가속) · OpenGL 소프트웨어 렌더러</translation>
+    </message>
+    <message>
+        <source>OpenGL</source>
+        <translation>OpenGL</translation>
+    </message>
+    <message>
+        <source>On crash</source>
+        <translation>비정상 종료 시</translation>
+    </message>
+    <message>
+        <source>Session recovery</source>
+        <translation>세션 복구</translation>
+    </message>
+    <message>
+        <source>Start locked on recovery</source>
+        <translation>복구 시 잠금 상태로 시작</translation>
+    </message>
+    <message>
+        <source>Home tab screen</source>
+        <translation>홈탭 화면</translation>
     </message>
     <message>
         <source>Critical</source>
@@ -1428,10 +1462,6 @@
     <message>
         <source>Workspace recovery</source>
         <translation>작업 공간 복구</translation>
-    </message>
-    <message>
-        <source>Welcome screen</source>
-        <translation>빈 세션 화면</translation>
     </message>
     <message>
         <source>Menu</source>
@@ -1522,10 +1552,6 @@
         <translation>새 세션을 선택해 SSH 세션을 시작하세요</translation>
     </message>
     <message>
-        <source>CPU Raster · OpenGL initialization failed, software rendering detected or device lost</source>
-        <translation>CPU Raster · OpenGL 초기화 실패, 소프트웨어 렌더러 또는 장치 손실</translation>
-    </message>
-    <message>
         <source>Checking OpenGL</source>
         <translation>OpenGL 확인 중</translation>
     </message>
@@ -1566,6 +1592,10 @@
         <translation>제어 문자가 포함된 텍스트를 붙여넣으면 명령이 중단되거나 실행될 수 있습니다.</translation>
     </message>
     <message>
+        <source>CPU (S/W) · OpenGL initialization failed, software rendering detected or device lost</source>
+        <translation>CPU (S/W 가속) · OpenGL 초기화 실패, 소프트웨어 렌더러 또는 장치 손실</translation>
+    </message>
+    <message>
         <source>Checking</source>
         <translation>확인 중</translation>
     </message>
@@ -1578,8 +1608,8 @@
         <translation> · 이전 행 삭제 가능</translation>
     </message>
     <message>
-        <source>CPU Raster · Turn GPU off and back on to retry</source>
-        <translation>CPU Raster · GPU를 껐다가 켜면 다시 시도합니다</translation>
+        <source>CPU (S/W) · Turn GPU off and back on to retry</source>
+        <translation>CPU (S/W 가속) · GPU를 껐다가 켜면 다시 시도합니다</translation>
     </message>
     <message>
         <source>Match case</source>
@@ -2144,10 +2174,6 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
         <translation>조작</translation>
     </message>
     <message>
-        <source>Other</source>
-        <translation>기타</translation>
-    </message>
-    <message>
         <source>Settings file path</source>
         <translation>설정 파일 경로</translation>
     </message>
@@ -2178,10 +2204,6 @@ Tabs open disconnected. Choose Later to keep this copy without saving this run.<
     <message>
         <source>Record only successfully connected servers</source>
         <translation>접속에 성공한 서버만 기록</translation>
-    </message>
-    <message>
-        <source>Encrypt and restore recent terminal output</source>
-        <translation>최근 터미널 출력 암호화 및 복구</translation>
     </message>
     <message>
         <source>Image</source>

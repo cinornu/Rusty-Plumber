@@ -1103,7 +1103,7 @@ class Window final : public QMainWindow {
         });
         security->addSeparator();
         auto manage =
-            captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Saved accounts"));
+            captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "SSH accounts"));
         auto lock =
             captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Lock now"));
         connect(security, &QMenu::aboutToShow, this,

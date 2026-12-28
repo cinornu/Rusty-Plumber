@@ -46,14 +46,14 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
     void failure(QWidget *parent) {
         if (!vault->unlocked())
             lock();
-        QMessageBox::warning(parent ? parent->window() : nullptr, UiText::tr("Saved accounts"),
+        QMessageBox::warning(parent ? parent->window() : nullptr, UiText::tr("SSH accounts"),
                              UiText::tr("Could not confirm account changes. Check the saved accounts, "
                                         "other running copies and folder permissions."));
     }
     bool master(QWidget *parent, bool change, bool startup = false) {
         if (!available) {
             QMessageBox::warning(
-                parent, UiText::tr("Saved accounts"),
+                parent, UiText::tr("SSH accounts"),
                 UiText::tr("Windows lock notifications are unavailable. Use manual sign-in."));
             return false;
         }
@@ -81,12 +81,13 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
             form.addRow(name, &edit);
         };
         if (exists)
-            field(UiText::tr("Master password"), current);
+            field(change ? UiText::tr("Current password") : UiText::tr("Master password"), current);
         if (!exists || change) {
-            field(UiText::tr("New master password"), next);
+            field(change ? UiText::tr("New password") : UiText::tr("New master password"), next);
             field(UiText::tr("Confirm password"), repeat);
-            auto hint = new QLabel(UiText::tr("Use a long, unique password. If you forget it, resetting "
-                                              "will delete all saved accounts."));
+            auto hint = new QLabel(
+                UiText::tr("Resetting will delete all saved accounts.\n"
+                           "Passwords can be up to 4,096 characters long."));
             hint->setWordWrap(true);
             form.addRow(hint);
         }
@@ -111,9 +112,8 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         QVBoxLayout confirmLayout(&confirmation);
         auto question = new QLabel(UiText::tr("Are you sure you want to reset?"));
         question->setObjectName("resetQuestion");
-        auto warning =
-            new QLabel(UiText::tr("All saved usernames and passwords will be permanently deleted. "
-                                  "Encrypted terminal output will become unreadable."));
+        auto warning = new QLabel(
+            UiText::tr("All saved accounts and passwords will be permanently deleted upon reset."));
         warning->setWordWrap(true);
         confirmLayout.addWidget(question);
         confirmLayout.addWidget(warning);
@@ -192,7 +192,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                         if (lockedNow) {
                             lock();
                             QMessageBox::warning(
-                                parent ? parent->window() : nullptr, UiText::tr("Saved accounts"),
+                                parent ? parent->window() : nullptr, UiText::tr("SSH accounts"),
                                 UiText::tr("Account changes could not be confirmed. Reopen saved accounts to check."));
                             return;
                         }
@@ -378,7 +378,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
             return;
         QDialog d(parent);
         d.setProperty("accountDialog", true);
-        d.setWindowTitle(UiText::tr("Saved accounts"));
+        d.setWindowTitle(UiText::tr("SSH accounts"));
         QVBoxLayout layout(&d);
         layout.addWidget(new QLabel(d.windowTitle()));
         QTreeWidget list;

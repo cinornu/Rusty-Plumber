@@ -422,17 +422,19 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         return new QFormLayout(page);
     };
     auto general = addTab(UiText::tr("General"));
+    auto security = addTab(UiText::tr("Security"));
     auto hardware = addTab(UiText::tr("Performance"));
     auto appearance = addTab(UiText::tr("Appearance"));
     auto shortcuts = addTab(UiText::tr("Controls"));
-    auto other = addTab(UiText::tr("Other"));
+    auto logTab = addTab(UiText::tr("Log"));
+    auto versionTab = addTab(UiText::tr("Version"));
     QLabel mode;
     mode.setObjectName("storageMode");
     mode.setTextFormat(Qt::PlainText);
     mode.setTextInteractionFlags(Qt::TextSelectableByMouse);
     mode.setText(custom_data_dir() ? UiText::tr("Custom data folder (--data-dir)")
                                    : UiText::tr("Portable (userdata folder)"));
-    general->addRow(UiText::tr("Storage mode"), &mode);
+    general->addRow(UiText::tr("Run mode"), &mode);
     QLabel path;
     path.setObjectName("settingsPath");
     path.setTextFormat(Qt::PlainText);
@@ -460,29 +462,29 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     updateMode.addItem(UiText::tr("Notify only (Default)"), 1);
     updateMode.addItem(UiText::tr("Auto download and apply on exit"), 2);
     updateMode.setCurrentIndex(qBound(0, cfg["update_mode"].toInt(1), 2));
-    general->addRow(UiText::tr("Updates"), &updateMode);
+    versionTab->addRow(UiText::tr("Updates"), &updateMode);
     if (updater) {
-        auto updateInfo = new QLabel(general->parentWidget());
+        auto updateInfo = new QLabel(versionTab->parentWidget());
         updateInfo->setObjectName("updateStatus");
         updateInfo->setTextFormat(Qt::PlainText);
         updateInfo->setWordWrap(true);
         updateInfo->setTextInteractionFlags(Qt::TextSelectableByMouse);
-        general->addRow(updateInfo);
+        versionTab->addRow(updateInfo);
 
-        auto checkNow = new QPushButton(UiText::tr("Check now"), general->parentWidget());
+        auto checkNow = new QPushButton(UiText::tr("Check now"), versionTab->parentWidget());
         checkNow->setObjectName("checkUpdateNow");
         auto downloadBtn =
-            new QPushButton(UiText::tr("Download and stage"), general->parentWidget());
+            new QPushButton(UiText::tr("Download and stage"), versionTab->parentWidget());
         downloadBtn->setObjectName("downloadUpdate");
         auto cancelBtn =
-            new QPushButton(UiText::tr("Postpone / cancel"), general->parentWidget());
+            new QPushButton(UiText::tr("Postpone / cancel"), versionTab->parentWidget());
         cancelBtn->setObjectName("cancelUpdate");
         auto updateButtons = new QHBoxLayout;
         updateButtons->addWidget(checkNow);
         updateButtons->addWidget(downloadBtn);
         updateButtons->addWidget(cancelBtn);
         updateButtons->addStretch(1);
-        general->addRow(updateButtons);
+        versionTab->addRow(updateButtons);
 
         auto formatSize = [](quint64 bytes) -> QString {
             if (bytes >= 1024ULL * 1024ULL)
@@ -597,10 +599,10 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         }
         QString mode = actual;
         if (mode.isEmpty()) {
-            mode = !probe                  ? "CPU Raster"
+            mode = !probe                  ? UiText::tr("CPU (S/W)")
                    : detected.isEmpty()    ? UiText::tr("OpenGL · Could not identify device")
-                   : softwareGpu(detected) ? UiText::tr("CPU Raster · OpenGL software renderer")
-                                           : UiText::tr("OpenGL · Will apply when a session starts");
+                   : softwareGpu(detected) ? UiText::tr("CPU (S/W) · OpenGL software renderer")
+                                           : UiText::tr("OpenGL");
         }
         renderer.setText(mode);
         deviceName.setText(probe ? (detected.isEmpty() ? UiText::tr("Unavailable") : detected)
@@ -654,21 +656,21 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     archive.setObjectName("archiveMiB");
     archive.setRange(4, 16);
     archive.setValue(cfg["archive_mib"].toInt(4));
-    other->addRow(UiText::tr("Scrollback (lines)"), &history);
-    other->addRow(UiText::tr("Previous sessions (MiB)"), &archive);
+    logTab->addRow(UiText::tr("Scrollback (lines)"), &history);
+    logTab->addRow(UiText::tr("Previous sessions (MiB)"), &archive);
     QSpinBox memory;
     memory.setObjectName("memoryWarningMiB");
     memory.setRange(64, 65536);
     memory.setSingleStep(64);
     memory.setValue(cfg["memory_warning_mib"].toInt(1024));
-    other->addRow(UiText::tr("Total history warning (MiB)"), &memory);
+    logTab->addRow(UiText::tr("Total history warning (MiB)"), &memory);
     QCheckBox logEnabled(UiText::tr("Save continuous session logs"));
     logEnabled.setObjectName("logEnabled");
     logEnabled.setChecked(cfg["log_enabled"].toBool(false));
     logEnabled.setToolTip(
         UiText::tr("Off by default. Saves plain-text logs after buffering in RAM; shell output may "
                    "contain sensitive data."));
-    other->addRow(&logEnabled);
+    logTab->addRow(&logEnabled);
     QLineEdit logDir(cfg["log_dir"].toString());
     logDir.setObjectName("logDir");
     logDir.setPlaceholderText(UiText::tr("Default (logs folder)"));
@@ -682,14 +684,14 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     auto logDirRow = new QHBoxLayout;
     logDirRow->addWidget(&logDir, 1);
     logDirRow->addWidget(&chooseLogDir);
-    other->addRow(UiText::tr("Log folder"), logDirRow);
+    logTab->addRow(UiText::tr("Log folder"), logDirRow);
     QSpinBox logBufferMiB;
     logBufferMiB.setObjectName("logBufferMiB");
     logBufferMiB.setRange(1, 32);
     logBufferMiB.setValue(cfg["log_buffer_mib"].toInt(1));
     logBufferMiB.setToolTip(
         UiText::tr("RAM buffer per session before flushing to disk. Larger values reduce SSD wear."));
-    other->addRow(UiText::tr("Log RAM buffer (MiB)"), &logBufferMiB);
+    logTab->addRow(UiText::tr("Log RAM buffer (MiB)"), &logBufferMiB);
     QComboBox logFlushSecs;
     logFlushSecs.setObjectName("logFlushSecs");
     logFlushSecs.addItem(UiText::tr("Buffer full or close only (SSD saver)"), 0);
@@ -702,7 +704,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     if (savedFlush >= 5 && savedFlush <= 600 && logFlushSecs.findData(savedFlush) < 0)
         logFlushSecs.addItem(UiText::tr("%1 s").arg(savedFlush), savedFlush);
     logFlushSecs.setCurrentIndex(qMax(0, logFlushSecs.findData(savedFlush)));
-    other->addRow(UiText::tr("Log flush interval"), &logFlushSecs);
+    logTab->addRow(UiText::tr("Log flush interval"), &logFlushSecs);
     auto updateLogUi = [&] {
         const bool on = logEnabled.isChecked();
         logDir.setEnabled(on);
@@ -721,18 +723,18 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     QCheckBox recordHistory(UiText::tr("Record only successfully connected servers"));
     recordHistory.setObjectName("recordHistory");
     recordHistory.setChecked(cfg["record_history"].toBool(true));
-    general->addRow(&recordHistory);
+    security->addRow(&recordHistory);
     QComboBox workspaceMode;
     workspaceMode.setObjectName("workspaceMode");
-    workspaceMode.addItems({UiText::tr("Off"), UiText::tr("After a crash only"),
+    workspaceMode.addItems({UiText::tr("Off"), UiText::tr("On crash"),
                             UiText::tr("Ask on startup"), UiText::tr("Restore on startup")});
     workspaceMode.setCurrentIndex(cfg["workspace_mode"].toInt());
     workspaceMode.setEnabled(recordHistory.isChecked());
     QObject::connect(&recordHistory, &QCheckBox::toggled, &workspaceMode, &QWidget::setEnabled);
     workspaceMode.setToolTip(UiText::tr(
         "Requires connection history. Stores addresses and layout without passwords or output."));
-    general->addRow(UiText::tr("Workspace recovery"), &workspaceMode);
-    QCheckBox recoverOutput(UiText::tr("Encrypt and restore recent terminal output"));
+    general->addRow(UiText::tr("Session recovery"), &workspaceMode);
+    QCheckBox recoverOutput(UiText::tr("Start locked on recovery"));
     recoverOutput.setObjectName("recoverOutput");
     recoverOutput.setChecked(cfg["recover_output"].toBool());
     auto updateOutput = [&] {
@@ -756,7 +758,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     row->addWidget(&content);
     row->addWidget(&editArt);
     row->addWidget(&clearImage);
-    appearance->addRow(UiText::tr("Welcome screen"), row);
+    appearance->addRow(UiText::tr("Home tab screen"), row);
     auto updateArt = [&] {
         const bool bitmap = kWelcomeImageEnabled && content.currentIndex() == 1;
         editArt.setText(bitmap ? UiText::tr("Load image") : UiText::tr("Edit"));
@@ -793,7 +795,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     QCheckBox highlightPreserve(UiText::tr("Keep server colors and show tags only"));
     highlightPreserve.setObjectName("highlightPreserveColors");
     highlightPreserve.setChecked(cfg["highlight_preserve_colors"].toBool(false));
-    appearance->addRow(UiText::tr("Keyword highlight"), &highlightEnabled);
+    appearance->addRow(&highlightEnabled);
     appearance->addRow(&highlightPreserve);
     QLineEdit highlightWarn(
         cfg["highlight_warn"].toString("CAUTION, WARN, WARNING, 주의, 경고"));
@@ -954,7 +956,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             const auto logDirUtf8 = logDirText.toUtf8();
             if (logDirUtf8.size() > 1024 || logDirUtf8.contains('\0') || logDirUtf8.contains('\n') ||
                 logDirUtf8.contains('\r')) {
-                tabs.setCurrentWidget(other->parentWidget());
+                tabs.setCurrentWidget(logTab->parentWidget());
                 QMessageBox::warning(
                     &d, UiText::tr("Continuous logging"),
                     UiText::tr("Log folder path must be up to 1,024 UTF-8 bytes without line breaks."));

@@ -1316,19 +1316,22 @@ inline bool Window::check() {
         QStringList titles;
         for (int i = 0; i < tabs->count(); ++i)
             titles << tabs->tabText(i);
-        tabs->setCurrentIndex(1);
+        tabs->setCurrentIndex(2);
         QStringList fields;
         for (auto label : d->findChildren<QLabel *>())
             fields.append(label->text());
         auto editor = d->findChild<QKeySequenceEdit *>("copyShortcut");
-        auto extended = tabs->widget(3)->findChild<QCheckBox *>("extendedControls");
-        auto record = d->findChild<QCheckBox *>("recordHistory");
+        auto extended = tabs->widget(4)->findChild<QCheckBox *>("extendedControls");
+        auto record = tabs->widget(1)->findChild<QCheckBox *>("recordHistory");
+        auto versionUpdateMode = tabs->widget(6)->findChild<QComboBox *>("updateMode");
+        auto versionUpdateInfo = tabs->widget(6)->findChild<QLabel *>("updateStatus");
         auto lockMinutes = d->findChild<QSpinBox *>("lockMinutes");
         auto lines = d->findChild<QSpinBox *>("historyLines");
         auto memory = d->findChild<QSpinBox *>("memoryWarningMiB");
         auto recover = d->findChild<QCheckBox *>("recoverOutput");
         auto workspace = d->findChild<QComboBox *>("workspaceMode");
-        if (!recover || recover->isChecked() || recover->isEnabled() || !workspace) {
+        if (!recover || recover->isChecked() || recover->isEnabled() || !workspace ||
+            !versionUpdateMode || !versionUpdateInfo) {
             d->reject();
             return;
         }
@@ -1338,7 +1341,7 @@ inline bool Window::check() {
             return;
         }
         auto archive = d->findChild<QSpinBox *>("archiveMiB");
-        tabs->setCurrentIndex(4);
+        tabs->setCurrentIndex(5);
         if (d->findChild<QCheckBox *>("aiApiEnabled")) {
             d->reject();
             return;
@@ -1369,7 +1372,7 @@ inline bool Window::check() {
             d->reject();
             return;
         }
-        tabs->setCurrentIndex(3);
+        tabs->setCurrentIndex(4);
         if (editor)
             editor->clear();
         settingsShown =
@@ -1382,7 +1385,7 @@ inline bool Window::check() {
             fields.contains("GPU") && fields.contains("Test GPU") && fields.contains("프레임 제한") &&
             fields.contains("설정 파일 경로") && fields.contains("유휴 시 계정 잠금 (분)") &&
             fields.contains("렌더러") && record->text() == "접속에 성공한 서버만 기록" &&
-            titles == QStringList{"일반", "성능", "모양", "조작", "기타"} &&
+            titles == QStringList{"일반", "보안", "성능", "모양", "조작", "로그", "버전"} &&
             extended && !extended->isChecked() && extended->text() == "Rogue 모드" &&
             d->findChild<QLabel *>("rogueModeNote") &&
             d->findChild<QLabel *>("rogueModeNote")->text() ==
@@ -1587,7 +1590,7 @@ inline bool Window::check() {
     bool noSession = false;
     dialogs.inspect = [&](QDialog *d) {
         if (auto tabs = d->findChild<QTabWidget *>())
-            tabs->setCurrentIndex(1);
+            tabs->setCurrentIndex(2);
         QStringList labels;
         for (auto label : d->findChildren<QLabel *>())
             labels.append(label->text());
@@ -1601,7 +1604,7 @@ inline bool Window::check() {
     auto highlightCfg = config;
     dialogs.inspect = [&](QDialog *d) {
         if (auto tabs = d->findChild<QTabWidget *>())
-            tabs->setCurrentIndex(2);
+            tabs->setCurrentIndex(3);
         auto enabled = d->findChild<QCheckBox *>("highlightEnabled");
         auto preserve = d->findChild<QCheckBox *>("highlightPreserveColors");
         auto warn = d->findChild<QLineEdit *>("highlightWarn");
@@ -1648,7 +1651,7 @@ inline bool Window::check() {
                 return;
             }
             if (auto tabs = d->findChild<QTabWidget *>())
-                tabs->setCurrentIndex(2);
+                tabs->setCurrentIndex(3);
             auto welcomeType = d->findChild<QComboBox *>("welcomeType");
             auto editArt = d->findChild<QPushButton *>("editArt");
             auto record = d->findChild<QCheckBox *>("recordHistory");
@@ -1821,7 +1824,7 @@ inline bool Window::check() {
         }
     }
     if (config["gpu"].toBool() || default_fps() != 60 || config["fps"].toInt() != 60 ||
-        term->renderer != "CPU Raster") {
+        term->renderer != UiText::tr("CPU (S/W)")) {
         return uiCheckFailed(__LINE__);
     }
     FrameGate gate;
@@ -2236,7 +2239,7 @@ inline bool Window::check() {
         return uiCheckFailed(__LINE__);
     auto before = second->core->state();
     term->simulateFailure();
-    if (!term->renderer.startsWith("CPU Raster ·") || !sameTarget(before.id, second->core->state().id)) {
+    if (!term->renderer.startsWith(UiText::tr("CPU (S/W)") + " ·") || !sameTarget(before.id, second->core->state().id)) {
         return uiCheckFailed(__LINE__);
     }
     if (testGL) {
