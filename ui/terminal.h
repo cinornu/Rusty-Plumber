@@ -937,7 +937,10 @@ class Terminal final : public QWidget {
         auto f = QFontDatabase::systemFont(QFontDatabase::FixedFont);
         const auto installed = QFontDatabase::families();
         const auto primary = cfg["font"].toString();
-        const auto fallback = cfg["fallback_font"].toString();
+        auto fallback = cfg["fallback_font"].toString();
+        if (fallback == QStringLiteral("Pretendard Variable") && !installed.contains(fallback) &&
+            installed.contains(QStringLiteral("RP Sans")))
+            fallback = QStringLiteral("RP Sans");
         const bool validPrimary =
             installed.contains(primary) && !primary.startsWith(QStringLiteral("Symbols Nerd Font"));
         QStringList families{validPrimary ? primary : Theme::systemMonoFamily()};

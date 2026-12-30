@@ -643,10 +643,13 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     fallback.setObjectName("fallbackFont");
     fallback.addItem(UiText::tr("Automatic"), QString());
     for (const auto &name : QFontDatabase::families())
-        if (name == "Pretendard Variable" || name == "Yeomil Mono" || name == "D2Coding" ||
+        if (name == "RP Sans" || name == "Yeomil Mono" || name == "D2Coding" ||
             !QFontDatabase::isPrivateFamily(name))
             fallback.addItem(name, name);
-    const auto savedFallback = cfg["fallback_font"].toString();
+    auto savedFallback = cfg["fallback_font"].toString();
+    if (savedFallback == "Pretendard Variable" && fallback.findData(savedFallback) < 0 &&
+        fallback.findData("RP Sans") >= 0)
+        savedFallback = "RP Sans";
     if (!savedFallback.isEmpty() && fallback.findData(savedFallback) < 0)
         fallback.addItem(UiText::tr("%1 (unavailable)").arg(savedFallback), savedFallback);
     fallback.setCurrentIndex(qMax(0, fallback.findData(savedFallback)));

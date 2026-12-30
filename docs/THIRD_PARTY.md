@@ -27,7 +27,7 @@ Windows 정적 링크 빌드(`-StaticQt`)는 Qt 6.12.1(`qtbase`)의 Core, Gui, W
 
 ## 내장 글꼴 (별도 저작물 · 별도 라이선스)
 
-아래 세 글꼴은 수정 없이 Qt 리소스(`assets/app.qrc`)로 함께 번들되는 **별도의 저작물**이며, Rusty Plumber 코드의 `GPL-3.0-only`가 아니라 각 글꼴의 고유 라이선스 조건이 적용된다. 각 글꼴의 원본 저작권 고지와 라이선스 고지 문서를 앱 정보와 배포 파일에 그대로 포함한다.
+아래 세 글꼴은 Qt 리소스(`assets/app.qrc`)로 함께 번들되는 **별도의 저작물**이며, Rusty Plumber 코드의 `GPL-3.0-only`가 아니라 각 글꼴의 고유 라이선스 조건이 적용된다. `Yeomil Mono 1.1.2`와 `Nerd Fonts Symbols Only 3.5.1`은 원본 무수정 파일이며, UI용 `RP Sans`는 `Pretendard Variable 1.3.9`에서 정적 서브셋을 생성해 SIL OFL 1.1 조건 3에 따라 개명한 파생본이다. 각 글꼴의 원본 저작권 고지와 라이선스 고지 문서를 앱 정보와 배포 파일에 포함한다.
 
 ### Yeomil Mono 1.1.2 (터미널 기본 고정폭 글꼴)
 
@@ -38,11 +38,12 @@ Windows 정적 링크 빌드(`-StaticQt`)는 Qt 6.12.1(`qtbase`)의 Core, Gui, W
 - Copyright (c) 2026 Taehoon Kwon. 예약 글꼴 이름은 `Yeomil Mono`다. [v1.1.2의 SIL Open Font License 1.1](https://github.com/taevel02/yeomil-mono/blob/v1.1.2/LICENSE)에 따라 글꼴 파일 단독 판매가 금지되며, [저작권 고지와 라이선스 전문](../assets/licenses/YeomilMono-OFL.txt)을 프로그램 정보와 배포 파일에 포함한다. 글꼴에는 이 라이선스를 유지한다.
 - 설정에서 D2Coding이나 운영체제에 설치된 다른 고정폭 글꼴로 자유롭게 변경할 수 있다.
 
-### Pretendard Variable 1.3.9
+### RP Sans (Pretendard Variable 1.3.9 기반 UI 서브셋 파생본)
 
-- 제작자 Kil Hyung-jin의 [공식 릴리스 v1.3.9](https://github.com/orioncactus/pretendard/releases/tag/v1.3.9)에서 [배포용 TTF 원본](https://github.com/orioncactus/pretendard/blob/v1.3.9/packages/pretendard/dist/public/variable/PretendardVariable.ttf)을 수정 없이 프로젝트(`assets/Pretendard/PretendardVariable.ttf`)에 포함했다. SHA-256은 `3090ccde0442bb347aa7685d9ba8b17436a60682df6e8f92a9a670de14056e22`이다.
-- Copyright (c) 2021, Kil Hyung-jin. 예약 글꼴 이름은 Pretendard다. [v1.3.9의 SIL Open Font License 1.1](https://github.com/orioncactus/pretendard/blob/v1.3.9/LICENSE)에 따라 글꼴 파일 단독 판매가 금지되며, [저작권 고지와 라이선스 전문](../assets/licenses/Pretendard-OFL.txt)을 프로그램 정보와 배포 파일에 포함한다. 글꼴에는 이 라이선스를 유지한다.
-- UI에 쓰는 가변 글꼴은 굵기를 조절할 수 있다. 숫자 고정폭 기능은 영문자와 기호의 폭까지 통일하지 않는다. [고정폭 관련 개발자 답변](https://github.com/orioncactus/pretendard/discussions/44)도 참고할 수 있다.
+- 제작자 Kil Hyung-jin의 [공식 릴리스 v1.3.9](https://github.com/orioncactus/pretendard/releases/tag/v1.3.9) [PretendardVariable.ttf 원본](https://github.com/orioncactus/pretendard/blob/v1.3.9/packages/pretendard/dist/public/variable/PretendardVariable.ttf)(SHA-256 `3090ccde0442bb347aa7685d9ba8b17436a60682df6e8f92a9a670de14056e22`)에서 UI에 사용하는 Regular(400)·Bold(700) 정적 굵기와 KS X 1001 한글 2,350자·UI 문자·ASCII/기호를 추출해 프로젝트(`assets/RPSans/`)에 포함했다.
+  - `RPSans-Regular.ttf` SHA-256: `ff5e89b7e6c76d0261ca0ad646e24c6789ccbc4af47b7e38bcfb04a781d7a205`
+  - `RPSans-Bold.ttf` SHA-256: `bc591b4d860c873379dc86b323fbabc1980fac0a2c251c09050ce71247429f26`
+- Copyright (c) 2021, Kil Hyung-jin. 원본의 예약 글꼴 이름(Reserved Font Name)은 `Pretendard`이며, [SIL Open Font License 1.1](https://github.com/orioncactus/pretendard/blob/v1.3.9/LICENSE) 제3조에 따라 수정 파생본의 글꼴 이름을 `RP Sans`로 변경했다. 글꼴 파일 단독 판매가 금지되며 [원본 저작권 고지와 라이선스 전문](../assets/licenses/Pretendard-OFL.txt)을 프로그램 정보와 배포 파일에 포함한다. 파생 글꼴에도 SIL OFL 1.1 라이선스를 유지한다.
 
 ### Nerd Fonts Symbols Only 3.5.1
 

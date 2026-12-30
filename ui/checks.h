@@ -1363,7 +1363,7 @@ inline bool Window::check() {
     if (expectedMono != QStringLiteral("Yeomil Mono") ||
         !Theme::isSelectableMonoFamily(QStringLiteral("Yeomil Mono")) ||
         ui.book->count() != 2 || pages.size() != 2 || current() != second ||
-        ui.tabs->font().family() != "Pretendard Variable" || ui.tabs->font().pointSize() != 11 ||
+        ui.tabs->font().family() != "RP Sans" || ui.tabs->font().pointSize() != 11 ||
         term->font().pointSize() != 10 || term->font().family() != expectedMono) {
         return uiCheckFailed(__LINE__);
     }
@@ -1674,13 +1674,50 @@ inline bool Window::check() {
     if (!softwareGpu("Mesa llvmpipe") || !softwareGpu("Microsoft Basic Render Driver") ||
         softwareGpu("Example GPU"))
         return uiCheckFailed(__LINE__);
+    if (!QFontDatabase::families().contains("RP Sans"))
+        return uiCheckFailed(__LINE__);
+    {
+        bool hasRegular = false, hasBold = false;
+        for (const auto &style : QFontDatabase::styles("RP Sans")) {
+            const int w = QFontDatabase::weight("RP Sans", style);
+            if (w == QFont::Normal)
+                hasRegular = true;
+            if (w == QFont::Bold)
+                hasBold = true;
+        }
+        if (!hasRegular || !hasBold)
+            return uiCheckFailed(__LINE__);
+    }
     auto fallbackConfig = config;
     const auto symbolFamily = Theme::symbolFallbackFamily();
-    fallbackConfig["fallback_font"] = "Pretendard Variable";
+    fallbackConfig["fallback_font"] = "RP Sans";
     term->apply(fallbackConfig);
     const QFont withUserFallback = term->font();
-    if (withUserFallback.families() != QStringList{expectedMono, "Pretendard Variable", symbolFamily})
+    if (withUserFallback.families() != QStringList{expectedMono, "RP Sans", symbolFamily})
         return uiCheckFailed(__LINE__);
+    {
+        const bool hasLegacyPretendard =
+            QFontDatabase::families().contains("Pretendard Variable") &&
+            !QFontDatabase::isPrivateFamily("Pretendard Variable");
+        const QString expectedLegacy =
+            hasLegacyPretendard ? QStringLiteral("Pretendard Variable") : QStringLiteral("RP Sans");
+        fallbackConfig["fallback_font"] = "Pretendard Variable";
+        term->apply(fallbackConfig);
+        if (term->font().families() != QStringList{expectedMono, expectedLegacy, symbolFamily})
+            return uiCheckFailed(__LINE__);
+        auto legacyCfg = desk.config;
+        legacyCfg["complete"] = true;
+        legacyCfg["fallback_font"] = "Pretendard Variable";
+        bool legacyDialogOk = false;
+        dialogs.inspect = [&](QDialog *d) {
+            auto box = d->findChild<QComboBox *>("fallbackFont");
+            legacyDialogOk = box && box->currentData().toString() == expectedLegacy;
+            d->accept();
+        };
+        if (!configure(this, desk.root, legacyCfg, {}) || !legacyDialogOk ||
+            legacyCfg["fallback_font"].toString() != expectedLegacy)
+            return uiCheckFailed(__LINE__);
+    }
     fallbackConfig["fallback_font"] = "Unavailable sample family xyz";
     term->apply(fallbackConfig);
     const QFont withoutUserFallback = term->font();
@@ -1809,7 +1846,7 @@ inline bool Window::check() {
             auto box = d->findChild<QComboBox *>("language");
             auto fallback = d->findChild<QComboBox *>("fallbackFont");
             if (!box || box->findData(code) < 0 || !fallback ||
-                fallback->findData("Pretendard Variable") < 0) {
+                fallback->findData("RP Sans") < 0) {
                 d->reject();
                 return;
             }
@@ -1831,7 +1868,7 @@ inline bool Window::check() {
             };
             editArt->click();
             record->setChecked(code != "en");
-            fallback->setCurrentIndex(code == "en" ? fallback->findData("Pretendard Variable") : 0);
+            fallback->setCurrentIndex(code == "en" ? fallback->findData("RP Sans") : 0);
             box->setCurrentIndex(box->findData(code));
             d->accept();
         };
@@ -1843,7 +1880,7 @@ inline bool Window::check() {
                artwork->text() == (code == "en" ? "   <test>\n  /--/" : "") &&
                stored["language"].toString() == code &&
                stored["record_history"].toBool() == (code != "en") &&
-               stored["fallback_font"].toString() == (code == "en" ? "Pretendard Variable" : "");
+               stored["fallback_font"].toString() == (code == "en" ? "RP Sans" : "");
     };
     auto fileToolsMatch = [](FilePanel *files, const QStringList &tips) {
         auto bar = files->findChild<QToolBar *>("fileActions");
@@ -2541,7 +2578,7 @@ inline bool Window::check() {
         pathEdit->placeholderText() != "원격 폴더" || !pathEdit->isEnabled() ||
         layout->indexOf(actions) >= layout->indexOf(pathEdit) ||
         layout->indexOf(pathEdit) >= layout->indexOf(tree) || tree->font().pointSize() != 9 ||
-        tree->font().family() != "Pretendard Variable" ||
+        tree->font().family() != "RP Sans" ||
         tree->iconSize().height() != tree->fontMetrics().height() || tree->topLevelItemCount() != 1)
         return uiCheckFailed(__LINE__);
     panel.stale = true;
@@ -4079,7 +4116,7 @@ inline bool Window::check() {
         std::puts("PASS AI API default-off, status button, sanitize/cap, revoke, cleanup");
     }
     std::puts(
-        "PASS tab wheel, fallback font, clipboard, Pretendard, sign-in modes, licenses, file drag, "
+        "PASS tab wheel, fallback font, clipboard, RP Sans, sign-in modes, licenses, file drag, "
         "split panes, focus, merged "
         "frames, tab addresses, file toolbar, history icons, remote path, file icons, exit summary, "
         "icon, tab menu, ping, IEC units, languages, Rust action, layout, dividers, defaults, timer "

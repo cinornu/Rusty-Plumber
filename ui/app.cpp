@@ -1871,7 +1871,7 @@ class Window final : public QMainWindow {
                                 read("LGPL-3.0-only.txt"));
 #endif
             addText("Yeomil Mono 1.1.2 · OFL 1.1", read("YeomilMono-OFL.txt"));
-            addText("Pretendard 1.3.9 · OFL 1.1", read("Pretendard-OFL.txt"));
+            addText("RP Sans (Pretendard 1.3.9) · OFL 1.1", read("Pretendard-OFL.txt"));
             addText("Nerd Fonts Symbols Only 3.5.1", read("NerdFontsSymbolsOnly.txt"));
             auto find = new QLineEdit(licensePane);
             find->setPlaceholderText(UiText::tr("Find in this tab · Enter for next match"));
@@ -2243,9 +2243,11 @@ int32_t run_ui(bool test, bool safe) {
     app.setApplicationVersion(QString::fromUtf8(version.data(), version.size()));
     app.setDesktopFileName("rusty-plumber");
     app.setWindowIcon(QIcon(":/rusty-plumber.png"));
-    const int uiId = QFontDatabase::addApplicationFont(":/Pretendard/PretendardVariable.ttf");
-    const auto families = QFontDatabase::applicationFontFamilies(uiId);
-    if (!families.contains("Pretendard Variable") && test)
+    const int uiRegularId = QFontDatabase::addApplicationFont(":/RPSans/RPSans-Regular.ttf");
+    const int uiBoldId = QFontDatabase::addApplicationFont(":/RPSans/RPSans-Bold.ttf");
+    const auto uiRegularFamilies = QFontDatabase::applicationFontFamilies(uiRegularId);
+    const auto uiBoldFamilies = QFontDatabase::applicationFontFamilies(uiBoldId);
+    if ((!uiRegularFamilies.contains("RP Sans") || !uiBoldFamilies.contains("RP Sans")) && test)
         return 3;
     const int monoRegularId =
         QFontDatabase::addApplicationFont(":/YeomilMono/YeomilMono-Regular.ttf");
@@ -2262,8 +2264,8 @@ int32_t run_ui(bool test, bool safe) {
     if (!symbolFamilies.contains(Theme::symbolFallbackFamily()) && test)
         return 3;
     auto uiFont = app.font();
-    if (families.contains("Pretendard Variable"))
-        uiFont.setFamily("Pretendard Variable");
+    if (uiRegularFamilies.contains("RP Sans"))
+        uiFont.setFamily("RP Sans");
     uiFont.setPointSize(11);
     Theme::smooth(uiFont);
     app.setFont(uiFont);

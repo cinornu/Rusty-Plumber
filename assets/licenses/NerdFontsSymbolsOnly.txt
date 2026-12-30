@@ -66,7 +66,7 @@ Bundled Upstream Icon Sets (from NerdFontsSymbolsOnly v3.5.1 README.md)
 
 Additional license references:
 - CC BY 4.0: https://creativecommons.org/licenses/by/4.0/
-- SIL OFL 1.1: see the "Pretendard 1.3.9 · OFL 1.1" tab in About Rusty Plumber
+- SIL OFL 1.1: see the "RP Sans (Pretendard 1.3.9) · OFL 1.1" tab in About Rusty Plumber
   (distributed as assets/licenses/Pretendard-OFL.txt)
 - Apache-2.0: see the "Rust dependencies" tab in About Rusty Plumber
   (distributed as assets/licenses/Apache-2.0.txt)
