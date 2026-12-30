@@ -1,3 +1,7 @@
+<p align="center">
+  <a href="../en/AI_API.md">English</a> · <strong>한국어</strong>
+</p>
+
 # Rusty Plumber AI Read-Only API & MCP Integration Guide
 
 이 문서는 **다른 AI 에이전트, MCP 호스트(Claude Desktop, Codex, Cursor, OpenClaw 등), 또는 로컬 LLM 도구**에 그대로 전달하여 Rusty Plumber의 읽기 전용 터미널 출력 인터페이스에 연동할 수 있도록 작성된 기술 매뉴얼이다.

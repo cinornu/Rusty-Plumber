@@ -595,7 +595,7 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         }
         $env:PATH = $oldPath
 
-        foreach ($file in 'LICENSE', 'docs/AI_API.md') {
+        foreach ($file in 'LICENSE', 'docs/en/AI_API.md') {
             Copy-Item -LiteralPath $file -Destination $stage
         }
         $thirdParty = (Get-Content -LiteralPath 'docs/THIRD_PARTY.md' -Raw).Replace('](../', '](')
@@ -673,7 +673,7 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         }
         $env:PATH = $oldPath
 
-        foreach ($file in 'LICENSE', 'docs/AI_API.md') {
+        foreach ($file in 'LICENSE', 'docs/en/AI_API.md') {
             Copy-Item -LiteralPath $file -Destination $stage
         }
         $thirdParty = (Get-Content -LiteralPath 'docs/THIRD_PARTY.md' -Raw).Replace('](../', '](')

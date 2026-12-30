@@ -1,6 +1,6 @@
 # 제3자 구성 요소와 라이선스
 
-Rusty Plumber의 [GPL-3.0-only 원문](../LICENSE)과 아래 구성 요소의 고지는 앱의 **도움말 → Rusty Plumber 정보**에서 확인할 수 있다. 아이콘 출처와 변환 기록은 소스 저장소의 `docs/ICON.md`에 기록했다.
+Rusty Plumber의 [GPL-3.0-only 원문](../LICENSE)과 아래 구성 요소의 고지는 앱의 **도움말 → Rusty Plumber 정보**에서 확인할 수 있다.
 
 ## Rust와 네이티브 의존성
 
