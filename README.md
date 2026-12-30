@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/download-v0.1.1-e86a17?style=flat&labelColor=2b2d30" alt="download v0.1.1" /></a>
+  <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/download-v0.1.2-e86a17?style=flat&labelColor=2b2d30" alt="download v0.1.2" /></a>
   <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/Windows-x64-4f5259?style=flat&labelColor=2b2d30" alt="Windows x64" /></a>
   <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/Linux-x86--64-4f5259?style=flat&labelColor=2b2d30" alt="Linux x86-64" /></a>
   <br />
@@ -36,7 +36,7 @@ This project started from thinking, *"I wish there were a feature like this… I
 I wrote the specification and designed the interface myself, and completed the code implementation with the help of AI (Codex, Antigravity, Qwen4).<br />
 Rather than AI slop, I hope this helps smooth out real inconveniences and makes things a little more convenient for everyone.
 
-I am a hardware engineer with only modest software knowledge, so I do not understand every aspect of programming completely. I plan to keep using it myself to fix bugs and rough edges, and if you have suggestions or improvements, please feel free to open a Pull Request.
+I am a hardware engineer with only modest software knowledge, so I do not understand every aspect of programming completely. I plan to keep using it myself to fix bugs and rough edges, and if you have suggestions or improvements, please feel free to open an Issue.
 
 ---
 
@@ -65,13 +65,13 @@ If file verification is needed, also download the corresponding `.sha256` file.
 
 ```sh
 # Linux
-sha256sum -c rusty-plumber-v0.1.1-linux-x64.tar.gz.sha256
+sha256sum -c rusty-plumber-v0.1.2-linux-x64.tar.gz.sha256
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\rusty-plumber-v0.1.1-windows-x64-portable.zip -Algorithm SHA256
-Get-Content .\rusty-plumber-v0.1.1-windows-x64-portable.zip.sha256
+Get-FileHash .\rusty-plumber-v0.1.2-windows-x64-portable.zip -Algorithm SHA256
+Get-Content .\rusty-plumber-v0.1.2-windows-x64-portable.zip.sha256
 ```
 
 ---

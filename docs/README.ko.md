@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/download-v0.1.1-e86a17?style=flat&labelColor=2b2d30" alt="download v0.1.1" /></a>
+  <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/download-v0.1.2-e86a17?style=flat&labelColor=2b2d30" alt="download v0.1.2" /></a>
   <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/Windows-x64-4f5259?style=flat&labelColor=2b2d30" alt="Windows x64" /></a>
   <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/Linux-x86--64-4f5259?style=flat&labelColor=2b2d30" alt="Linux x86-64" /></a>
   <br />
@@ -36,7 +36,7 @@
 본 프로젝트는 제가 사양서를 작성하고 디자인을 설계했으며, 코드 작성은 AI(Codex, Antigravity, Qwen4)의 도움을 받아 완성하게 되었습니다.<br />
 AI 슬롭이 아닌, 불편한 것들을 개선하여 모두가 조금이나마 더 편리해질 수 있는 세상이 되었으면 좋겠네요.
 
-안타깝게도 저는 소프트웨어에 대한 지식이 약간밖에 없는 하드웨어 엔지니어이기에 프로그래밍에 대해 완벽히 이해하진 못했습니다. 직접 사용하며 버그와 불편한 점들을 개선해나갈 생각이지만, 혹시나 건의 사항이 있으시다면 PR을 이용해주세요.
+안타깝게도 저는 소프트웨어에 대한 지식이 약간밖에 없는 하드웨어 엔지니어이기에 프로그래밍에 대해 완벽히 이해하진 못했습니다. 직접 사용하며 버그와 불편한 점들을 개선해나갈 생각이지만, 혹시나 건의 사항이 있으시다면 Issues를 이용해주세요.
 
 ---
 
@@ -65,13 +65,13 @@ AI 슬롭이 아닌, 불편한 것들을 개선하여 모두가 조금이나마 
 
 ```sh
 # Linux
-sha256sum -c rusty-plumber-v0.1.1-linux-x64.tar.gz.sha256
+sha256sum -c rusty-plumber-v0.1.2-linux-x64.tar.gz.sha256
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\rusty-plumber-v0.1.1-windows-x64-portable.zip -Algorithm SHA256
-Get-Content .\rusty-plumber-v0.1.1-windows-x64-portable.zip.sha256
+Get-FileHash .\rusty-plumber-v0.1.2-windows-x64-portable.zip -Algorithm SHA256
+Get-Content .\rusty-plumber-v0.1.2-windows-x64-portable.zip.sha256
 ```
 
 ---

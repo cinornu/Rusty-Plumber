@@ -9,7 +9,6 @@ const MAX_APP_VERSION_BYTES: usize = 32;
 const MAX_LANGUAGE_BYTES: usize = 16;
 const MAX_FONT_BYTES: usize = 256;
 const MAX_SHORTCUT_BYTES: usize = 64;
-const DEFAULT_MONO_FONT: &str = "Yeomil Mono";
 
 fn legacy_app_version() -> String {
     String::new()
@@ -263,7 +262,7 @@ pub fn load_settings(root: String) -> io::Result<String> {
     let path = crate::paths::settings_read_path(Path::new(&root));
     crate::paths::check_directory(path.parent().unwrap())?;
     crate::paths::check_entry(&path)?;
-    let (mut s, from_disk): (Settings, bool) = match std::fs::File::open(&path) {
+    let s: Settings = match std::fs::File::open(&path) {
         Ok(file) => {
             if !file.metadata()?.is_file() {
                 return Err(io::Error::other("Invalid settings file"));
@@ -275,20 +274,12 @@ pub fn load_settings(root: String) -> io::Result<String> {
             }
             let text = String::from_utf8(bytes)
                 .map_err(|_| io::Error::other("Invalid UTF-8 in settings"))?;
-            (
-                toml::from_str(&text).map_err(|_| io::Error::other("Invalid TOML"))?,
-                true,
-            )
+            toml::from_str(&text).map_err(|_| io::Error::other("Invalid TOML"))?
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (Settings::default(), false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
         Err(e) => return Err(e),
     };
     s.validate()?;
-    if from_disk && (s.app_version.is_empty() || s.app_version == "0.1.0") {
-        s.font = DEFAULT_MONO_FONT.into();
-        s.app_version = env!("CARGO_PKG_VERSION").into();
-        let _ = write_settings_file(&path, &s);
-    }
     Ok(serde_json::to_string(&s)?)
 }
 pub fn store_settings(root: String, data: String) -> io::Result<()> {
@@ -610,39 +601,34 @@ fn audit3_o2_m11_settings_size_and_string_field_bounds() {
 }
 
 #[test]
-fn migrates_v0_1_0_font_to_yeomil_once_and_preserves_newer_choice() {
+fn preserves_existing_font_across_versions() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_str().unwrap().to_owned();
     let settings_path = dir.path().join("settings.toml");
 
-    // v0.1.0 settings.toml had no app_version field and persisted the old default font.
+    // Existing settings without app_version or with 0.1.0/0.1.1 must keep their saved font.
     std::fs::write(
         &settings_path,
         "schema = 1\ncomplete = true\nfont = \"Cascadia Mono\"\n",
     )
     .unwrap();
-    let migrated: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
-    assert_eq!(migrated.font, DEFAULT_MONO_FONT);
-    assert_eq!(migrated.app_version, env!("CARGO_PKG_VERSION"));
-    let persisted = std::fs::read_to_string(&settings_path).unwrap();
-    assert!(persisted.contains("font = \"Yeomil Mono\""));
-    assert!(persisted.contains(&format!("app_version = \"{}\"", env!("CARGO_PKG_VERSION"))));
+    let legacy: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
+    assert_eq!(legacy.font, "Cascadia Mono");
 
-    // After migration, changing font in 0.1.1+ must be preserved on reload.
-    let mut custom = migrated;
-    custom.font = "D2Coding".into();
-    store_settings(root.clone(), serde_json::to_string(&custom).unwrap()).unwrap();
-    let reloaded: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
-    assert_eq!(reloaded.font, "D2Coding");
-    assert_eq!(reloaded.app_version, env!("CARGO_PKG_VERSION"));
-
-    // Explicit app_version = "0.1.0" also migrates to Yeomil Mono.
     std::fs::write(
         &settings_path,
         "schema = 1\napp_version = \"0.1.0\"\ncomplete = true\nfont = \"Consolas\"\n",
     )
     .unwrap();
-    let explicit: Settings = serde_json::from_str(&load_settings(root).unwrap()).unwrap();
-    assert_eq!(explicit.font, DEFAULT_MONO_FONT);
-    assert_eq!(explicit.app_version, env!("CARGO_PKG_VERSION"));
+    let v010: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
+    assert_eq!(v010.font, "Consolas");
+
+    std::fs::write(
+        &settings_path,
+        "schema = 1\napp_version = \"0.1.1\"\ncomplete = true\nfont = \"D2Coding\"\n",
+    )
+    .unwrap();
+    let v011: Settings = serde_json::from_str(&load_settings(root).unwrap()).unwrap();
+    assert_eq!(v011.font, "D2Coding");
+    assert_eq!(v011.app_version, "0.1.1");
 }
