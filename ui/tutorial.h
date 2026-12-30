@@ -172,18 +172,19 @@ class TutorialOverlay final : public QWidget {
 
         const qreal c2Y =
             qMax<qreal>(g.card1.bottom() + 16.0, g.aiPillRect.center().y() - s2.height() * 0.35);
-        const qreal c2X = qBound<qreal>(12.0, g.menuRect.right() + 56.0, W - s2.width() - 16.0);
+        const qreal c2X = qBound<qreal>(12.0, g.menuRect.right() + 56.0, qMax<qreal>(12.0, W - s2.width() - 16.0));
         g.card2 = QRectF(c2X, c2Y, s2.width(), s2.height());
 
-        const qreal c4X = qBound<qreal>(12.0, g.sftpRect.right() + 56.0, W - s4.width() - 16.0);
+        const qreal c4X = qBound<qreal>(12.0, g.sftpRect.right() + 56.0, qMax<qreal>(12.0, W - s4.width() - 16.0));
         qreal c4Y = g.sftpRect.center().y() - s4.height() * 0.5;
-        c4Y = qBound<qreal>(g.card2.bottom() + 18.0, c4Y, H - s4.height() - 48.0);
+        c4Y = qBound<qreal>(g.card2.bottom() + 18.0, c4Y, qMax<qreal>(g.card2.bottom() + 18.0, H - s4.height() - 48.0));
         g.card4 = QRectF(c4X, c4Y, s4.width(), s4.height());
 
         const qreal c3X =
-            qBound<qreal>(12.0, g.lockCenter.x() - s3.width() - 36.0, W - s3.width() - 24.0);
+            qBound<qreal>(12.0, g.lockCenter.x() - s3.width() - 36.0, qMax<qreal>(12.0, W - s3.width() - 24.0));
         const qreal c3Y =
-            qBound<qreal>(12.0, g.lockCenter.y() - g.lockRadius - s3.height() - 56.0, H - s3.height() - 48.0);
+            qBound<qreal>(12.0, g.lockCenter.y() - g.lockRadius - s3.height() - 56.0,
+                   qMax<qreal>(12.0, H - s3.height() - 48.0));
         g.card3 = QRectF(c3X, c3Y, s3.width(), s3.height());
 
         return g;
@@ -269,6 +270,14 @@ class TutorialOverlay final : public QWidget {
     }
 
   protected:
+    bool focusNextPrevChild(bool) override { return false; }
+    bool event(QEvent *e) override {
+        if (e->type() == QEvent::ShortcutOverride) {
+            e->accept();
+            return true;
+        }
+        return QWidget::event(e);
+    }
     bool eventFilter(QObject *obj, QEvent *ev) override {
         if (obj == host && ev->type() == QEvent::Resize) {
             setGeometry(host->rect());
@@ -397,12 +406,14 @@ class TutorialOverlay final : public QWidget {
             QPointF(g.lockCenter.x() - 18.0, (g.card3.bottom() + g.lockCenter.y()) * 0.5),
             QPointF(g.lockCenter.x() - 3.0, g.lockCenter.y() - g.lockRadius - 6.0));
 
-        drawCallout(p, g.card4, 4, UiText::tr("SFTP file panel"),
-                    UiText::tr("Upload and download files via SFTP."));
-        drawCurvedArrow(
-            p, QPointF(g.card4.left() - 4.0, g.card4.center().y()),
-            QPointF((g.card4.left() + g.sftpRect.right()) * 0.5, g.card4.center().y()),
-            QPointF(g.sftpRect.right() + 7.0, g.card4.center().y()));
+        if (!g.sftpRect.isEmpty()) {
+            drawCallout(p, g.card4, 4, UiText::tr("SFTP file panel"),
+                        UiText::tr("Upload and download files via SFTP."));
+            drawCurvedArrow(
+                p, QPointF(g.card4.left() - 4.0, g.card4.center().y()),
+                QPointF((g.card4.left() + g.sftpRect.right()) * 0.5, g.card4.center().y()),
+                QPointF(g.sftpRect.right() + 7.0, g.card4.center().y()));
+        }
     }
 
   public:

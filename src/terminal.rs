@@ -41,6 +41,7 @@ pub const RECOVERY_BYTES: usize = 2 * MIB;
 const MIB: usize = 1024 * 1024;
 const MAX_CELL_ZEROWIDTH: usize = 16;
 const MAX_OSC_BYTES: usize = 16 * 1024;
+const MAX_OSC_BUFFER_BYTES: usize = 64 * 1024;
 const FEED_CHUNK_BYTES: usize = 4096;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,6 +222,7 @@ pub struct Screen {
     term: Term<Replies>,
     parser: Processor,
     osc_cap: OscCap,
+    osc_buf: Vec<u8>,
     previous: String,
     history: usize,
     archive_bytes: usize,
@@ -266,6 +268,7 @@ impl Screen {
             term: Term::new(cfg, &size, Replies(replies)),
             parser: Processor::new(),
             osc_cap: OscCap::new(),
+            osc_buf: Vec::new(),
             previous: String::new(),
             history: HISTORY,
             archive_bytes: 4 * MIB,
@@ -296,22 +299,30 @@ impl Screen {
         self.trim_previous();
     }
     pub fn feed(&mut self, data: &[u8]) {
-        let mut filtered = Vec::new();
-        let input = if self.osc_cap.filter(data, &mut filtered) {
-            &filtered
+        let input = if self.osc_cap.filter(data, &mut self.osc_buf) {
+            self.osc_buf.as_slice()
         } else {
             data
         };
         for chunk in input.chunks(FEED_CHUNK_BYTES) {
+            // ASCII cannot finish a split UTF-8 mark, but it can flush buffered
+            // Unicode during synchronized updates or expose the other screen.
+            let needs_cap = !chunk.is_ascii() || self.sync_deadline().is_some();
+            let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
             self.parser.advance(&mut self.term, chunk);
-            self.cap_screen_zerowidth();
+            if needs_cap || alt != self.term.mode().contains(TermMode::ALT_SCREEN) {
+                Self::cap_screen_zerowidth(&mut self.term);
+            }
+        }
+        if self.osc_buf.capacity() > MAX_OSC_BUFFER_BYTES {
+            self.osc_buf = Vec::new();
         }
         self.bytes += data.len() as u64;
     }
-    fn cap_screen_zerowidth(&mut self) {
-        let rows = self.term.screen_lines();
-        let cols = self.term.columns();
-        let grid = self.term.grid_mut();
+    fn cap_screen_zerowidth(term: &mut Term<Replies>) {
+        let rows = term.screen_lines();
+        let cols = term.columns();
+        let grid = term.grid_mut();
         for y in 0..rows {
             let row = &mut grid[Line(y as i32)];
             for x in 0..cols {
@@ -328,14 +339,16 @@ impl Screen {
     pub fn flush_sync(&mut self) -> bool {
         if self.parser.sync_timeout().sync_timeout().is_some() {
             self.parser.stop_sync(&mut self.term);
-            self.cap_screen_zerowidth();
+            Self::cap_screen_zerowidth(&mut self.term);
             true
         } else {
             false
         }
     }
     pub fn resize(&mut self, size: Size) {
-        self.term.resize(size)
+        self.term.resize(size);
+        // Growing the grid can bring previously scrolled cells back into view.
+        Self::cap_screen_zerowidth(&mut self.term);
     }
     pub fn scroll(&mut self, delta: i32) {
         self.term.scroll_display(Scroll::Delta(delta))
@@ -470,7 +483,7 @@ impl Screen {
             .is_some_and(|deadline| deadline <= std::time::Instant::now())
         {
             self.parser.stop_sync(&mut self.term);
-            self.cap_screen_zerowidth();
+            Self::cap_screen_zerowidth(&mut self.term);
         }
         let rows = self.term.screen_lines();
         let alt = self.term.mode().contains(TermMode::ALT_SCREEN);
@@ -1224,5 +1237,28 @@ mod tests {
         assert!(screen.sync_deadline().is_none());
         let frame = screen.snapshot();
         assert!(frame.changes.iter().any(|r| r.text.contains("SYNC_TEXT")));
+
+        // ASCII fast-path still caps combining marks when DEC 2026 sync closes via ASCII sequence,
+        // and shrinks oversized reusable OSC buffers back below MAX_OSC_BUFFER_BYTES.
+        let mut sync_comb = String::from("\x1b[?2026h\r\nb");
+        for _ in 0..200 {
+            sync_comb.push('\u{0301}');
+        }
+        screen.feed(sync_comb.as_bytes());
+        assert!(screen.sync_deadline().is_some());
+        screen.feed(b"\x1b[?2026l");
+        assert!(screen.sync_deadline().is_none());
+        let grid = screen.term.grid();
+        for y in 0..screen.term.screen_lines() {
+            for x in 0..screen.term.columns() {
+                let c = &grid[Line(y as i32)][Column(x)];
+                assert!(c.zerowidth().map_or(0, |z| z.len()) <= MAX_CELL_ZEROWIDTH);
+            }
+        }
+        let mut huge_osc2 = b"\x1b]0;".to_vec();
+        huge_osc2.resize(MAX_OSC_BUFFER_BYTES + 4096, b'Y');
+        huge_osc2.push(0x07);
+        screen.feed(&huge_osc2);
+        assert!(screen.osc_buf.capacity() <= MAX_OSC_BUFFER_BYTES);
     }
 }

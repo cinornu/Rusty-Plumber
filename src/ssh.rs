@@ -183,6 +183,8 @@ impl Engine for Russh {
         let config = client::Config {
             keepalive_interval: Some(Duration::from_secs(15)),
             keepalive_max: 3,
+            window_size: 4 * 1024 * 1024,
+            nodelay: true,
             ..Default::default()
         };
         let trust = Trust::new(keys, &host, port);

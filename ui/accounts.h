@@ -191,11 +191,17 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                     if (!watcher->result())
                         status.setText(UiText::tr("Please check your password again."));
                     else if (vault->apply_master(std::move(*job))) {
+                        const bool warnMigration = vault->take_migration_warning();
                         if (idle.interval())
                             idle.start();
                         if (accessChanged)
                             accessChanged();
                         d.accept();
+                        if (warnMigration) {
+                            QMessageBox::warning(
+                                parent ? parent->window() : nullptr, UiText::tr("SSH accounts"),
+                                UiText::tr("Unlocked successfully, but could not save the upgraded vault format. Check folder permissions and try again later."));
+                        }
                         return;
                     } else {
                         const bool lockedNow = !vault->unlocked();

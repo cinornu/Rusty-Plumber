@@ -5,7 +5,7 @@ use crate::{
 };
 use russh::{ChannelMsg, client::Handle};
 use russh_sftp::{
-    client::{SftpSession, error::Error as SftpError},
+    client::{Config as SftpConfig, SftpSession, error::Error as SftpError},
     protocol::{FileAttributes, OpenFlags, StatusCode},
 };
 use std::{
@@ -36,6 +36,8 @@ const SLOW: &str = "SFTP request timed out. Refresh to check the remote state.";
 const LIST_BYTES: usize = 4 * 1024 * 1024;
 const LIST_ENTRIES: usize = 10000;
 const LIST_TIME: Duration = Duration::from_secs(30);
+const TRANSFER_WINDOW: usize = 32;
+const COPY_BUFFER_BYTES: usize = 256 * 1024;
 const MAX_TRANSFER_DEPTH: usize = 64;
 const MAX_TRANSFER_ITEMS: usize = 10_000;
 const SKIPPED_SYMLINKS_MSG: &str = "Complete (symlinks skipped)";
@@ -78,9 +80,18 @@ impl Sftp {
             reader,
             remaining: remaining.clone(),
         };
-        let client = SftpSession::new(tokio::io::join(input, writer))
-            .await
-            .map_err(|_| "SFTP initialization failed")?;
+        // Files in this session pipeline offset reads (retrying short reads) and
+        // writes (draining acknowledgments on shutdown), within negotiated limits.
+        let client = SftpSession::new_with_config(
+            tokio::io::join(input, writer),
+            SftpConfig {
+                max_concurrent_reads: TRANSFER_WINDOW,
+                max_concurrent_writes: TRANSFER_WINDOW,
+                ..SftpConfig::default()
+            },
+        )
+        .await
+        .map_err(|_| "SFTP initialization failed")?;
         Ok(Self { client, remaining })
     }
 }
@@ -710,7 +721,9 @@ async fn copy_into(
     base_done: u64,
     batch_total: u64,
 ) -> Result<()> {
-    let mut buf = vec![0; 32768];
+    // Batch local I/O and amortize the short tail caused by SFTP write framing.
+    // Keep room to detect a growing source without overallocating for small files.
+    let mut buf = vec![0; file_total.saturating_add(1).min(COPY_BUFFER_BYTES as u64) as usize];
     let mut done = 0u64;
     {
         let mut panel = r.panel.lock().unwrap();
@@ -1787,13 +1800,24 @@ mod tests {
     #[tokio::test]
     async fn count_and_cancel() {
         let r = Remote::default();
-        let data = vec![1u8; 70000];
+        let data = vec![1u8; COPY_BUFFER_BYTES + 70000];
         let mut out = vec![];
-        copy(&r, &data[..], &mut out, 70000).await.unwrap();
+        copy(&r, &data[..], &mut out, data.len() as u64)
+            .await
+            .unwrap();
         assert_eq!(out, data);
-        assert_eq!(r.panel.lock().unwrap().done, 70000);
+        assert_eq!(r.panel.lock().unwrap().done, data.len() as u64);
+        // Zero-byte expected total still detects a growing source.
+        let mut empty_out = vec![];
+        assert_eq!(
+            copy(&r, &b"x"[..], &mut empty_out, 0).await,
+            Err("Source size changed during transfer")
+        );
         r.cancel.store(true, Ordering::Relaxed);
-        assert_eq!(copy(&r, &data[..], &mut out, 70000).await, Err(CANCELLED));
+        assert_eq!(
+            copy(&r, &data[..], &mut out, data.len() as u64).await,
+            Err(CANCELLED)
+        );
     }
 
     #[test]

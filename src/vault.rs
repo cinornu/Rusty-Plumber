@@ -326,6 +326,7 @@ pub struct Vault {
     opened: Option<Opened>,
     revision: u64,
     pending: Vec<Pending>,
+    migration_warning: bool,
 }
 pub fn new_vault(root: String) -> Box<Vault> {
     let root = PathBuf::from(root);
@@ -335,6 +336,7 @@ pub fn new_vault(root: String) -> Box<Vault> {
         opened: None,
         revision: 0,
         pending: Vec::new(),
+        migration_warning: false,
     })
 }
 impl Vault {
@@ -376,7 +378,11 @@ impl Vault {
     pub fn lock_accounts(&mut self) {
         self.opened = None;
         self.pending.clear();
+        self.migration_warning = false;
         self.revision += 1;
+    }
+    pub fn take_migration_warning(&mut self) -> bool {
+        std::mem::take(&mut self.migration_warning)
     }
     pub fn reset_accounts(&mut self) -> bool {
         self.lock_accounts();
@@ -448,15 +454,17 @@ impl Vault {
         if create == self.initialized() {
             return false;
         }
+        let mut migration_warning = false;
         if create || self.unlocked() {
             if opened.write(&self.path, &opened.accounts, create).is_none() {
                 self.lock_accounts();
                 return false;
             }
-        } else if job.migrate {
-            let _ = opened.write(&self.path, &opened.accounts, false);
+        } else if job.migrate && opened.write(&self.path, &opened.accounts, false).is_none() {
+            migration_warning = true;
         }
         self.opened = Some(opened);
+        self.migration_warning = migration_warning;
         self.revision += 1;
         true
     }
@@ -756,6 +764,7 @@ mod tests {
             opened: None,
             revision: 0,
             pending: Vec::new(),
+            migration_warning: false,
         };
         assert!(master(&mut legacy_vault, "", "legacy-master"));
         assert!(legacy_vault.replace(0, Some(entry())));
@@ -768,6 +777,7 @@ mod tests {
             opened: None,
             revision: 0,
             pending: Vec::new(),
+            migration_warning: false,
         };
         assert!(master(&mut std_vault, "", "standard-master"));
         assert!(std_vault.replace(0, Some(entry())));
@@ -916,7 +926,35 @@ mod tests {
 
         assert!(master(&mut v, "legacy-no-out", ""));
         assert!(fs::read(&v.path).unwrap().starts_with(FORMAT_V2));
+        assert!(!v.take_migration_warning());
         assert!(v.output_key().upgrade().is_none());
         assert_eq!(v.profiles().len(), 1);
+    }
+
+    #[test]
+    fn legacy_rpv1_migration_write_failure_unlocks_and_sets_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut v = new_vault(root);
+        let original_path = v.path.clone();
+        let saved_output_key = [0x24u8; 32];
+        write_legacy_v1(&v.path, "legacy-ro", &[entry()], Some(&saved_output_key));
+        let legacy_bytes = fs::read(&original_path).unwrap();
+
+        let mut job = v.prepare_master("legacy-ro".into(), String::new()).unwrap();
+        assert!(job.derive_master());
+        let unwritable = original_path.join("unwritable");
+        v.path = unwritable.clone();
+        job.path = unwritable;
+        assert!(v.apply_master(job));
+        assert!(v.unlocked());
+        assert!(v.take_migration_warning());
+        assert!(!v.take_migration_warning());
+        assert_eq!(
+            v.output_key().upgrade().unwrap().as_slice(),
+            &saved_output_key
+        );
+        assert_eq!(v.profiles().len(), 1);
+        assert_eq!(fs::read(&original_path).unwrap(), legacy_bytes);
     }
 }

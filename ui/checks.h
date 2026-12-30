@@ -1001,6 +1001,24 @@ inline bool Window::check() {
         QApplication::sendEvent(tutorial, &bgClick);
         if (!tutorial || !tutorial->isVisible())
             return uiCheckFailed(__LINE__);
+        // Tab must not move focus outside the overlay, and ShortcutOverride must be accepted.
+        QKeyEvent tabKey(QEvent::KeyPress, Qt::Key_Tab, Qt::NoModifier);
+        QApplication::sendEvent(tutorial, &tabKey);
+        if (!tutorial || !tutorial->isVisible())
+            return uiCheckFailed(__LINE__);
+        if (QWidget *fw = QApplication::focusWidget(); fw && !tutorial->isAncestorOf(fw) && fw != tutorial)
+            return uiCheckFailed(__LINE__);
+        QKeyEvent shortcutCheck(QEvent::ShortcutOverride, Qt::Key_N, Qt::ControlModifier);
+        QApplication::sendEvent(tutorial, &shortcutCheck);
+        if (!shortcutCheck.isAccepted() || !tutorial || !tutorial->isVisible())
+            return uiCheckFailed(__LINE__);
+        // Painting on a small window size must not assert or crash.
+        const QSize savedWinSize = size();
+        resize(360, 320);
+        qApp->processEvents();
+        tutorial->grab();
+        resize(savedWinSize);
+        qApp->processEvents();
         // Esc closes the overlay.
         QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
         QApplication::sendEvent(tutorial, &esc);

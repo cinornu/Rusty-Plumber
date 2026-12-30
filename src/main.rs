@@ -276,6 +276,7 @@ mod ffi {
         fn prepare_master(self: &Vault, current: String, next: String) -> Result<Box<MasterJob>>;
         fn derive_master(self: &mut MasterJob) -> bool;
         fn apply_master(self: &mut Vault, job: Box<MasterJob>) -> bool;
+        fn take_migration_warning(self: &mut Vault) -> bool;
         fn profiles(self: &Vault) -> Vec<Profile>;
         fn choices(self: &Vault, core: &Core, id: Token) -> Vec<Profile>;
         fn use_account(self: &Vault, core: &Core, id: Token, selected: u64) -> bool;
