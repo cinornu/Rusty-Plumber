@@ -6,6 +6,7 @@
 class TutorialOverlay final : public QWidget {
     QPointer<QMainWindow> host;
     QPointer<QAction> securityAction;
+    QPointer<QAction> settingsAction;
     QPointer<QWidget> filesPane;
     QPointer<QToolButton> vaultButton;
     QPointer<QLabel> statusLabel;
@@ -23,9 +24,13 @@ class TutorialOverlay final : public QWidget {
 
     struct LayoutGeometry {
         QRectF secTabRect;
-        QRectF menuRect;
-        QVector<QLineF> menuSeps;
-        QVector<MenuItemBox> menuItems;
+        QRectF setTabRect;
+        QRectF secMenuRect;
+        QRectF setMenuRect;
+        QVector<QLineF> secMenuSeps;
+        QVector<QLineF> setMenuSeps;
+        QVector<MenuItemBox> secMenuItems;
+        QVector<MenuItemBox> setMenuItems;
         QRectF sshRect;
         QRectF aiPillRect;
         QRectF sftpRect;
@@ -62,15 +67,25 @@ class TutorialOverlay final : public QWidget {
         mf.setPointSizeF(10.0);
         const QFontMetricsF mfm(mf);
 
-        QRect secLocal;
-        if (host && host->menuBar() && host->menuBar()->isVisible() && securityAction) {
-            const QRect ag = host->menuBar()->actionGeometry(securityAction);
-            if (!ag.isEmpty())
-                secLocal = QRect(host->menuBar()->mapTo(this, ag.topLeft()), ag.size());
+        QRect secLocal, setLocal;
+        if (host && host->menuBar() && host->menuBar()->isVisible()) {
+            if (securityAction) {
+                const QRect ag = host->menuBar()->actionGeometry(securityAction);
+                if (!ag.isEmpty())
+                    secLocal = QRect(host->menuBar()->mapTo(this, ag.topLeft()), ag.size());
+            }
+            if (settingsAction) {
+                const QRect ag = host->menuBar()->actionGeometry(settingsAction);
+                if (!ag.isEmpty())
+                    setLocal = QRect(host->menuBar()->mapTo(this, ag.topLeft()), ag.size());
+            }
         }
         if (secLocal.isEmpty())
-            secLocal = QRect(104, 4, 48, 24);
-        g.secTabRect = QRectF(secLocal).adjusted(-2.0, 0.0, 2.0, 0.0);
+            secLocal = QRect(96, 4, 48, 24);
+        if (setLocal.isEmpty())
+            setLocal = QRect(secLocal.right() + 2, secLocal.top(), 48, secLocal.height());
+        g.secTabRect = QRectF(secLocal).adjusted(-1.0, 0.0, 1.0, 0.0);
+        g.setTabRect = QRectF(setLocal).adjusted(-1.0, 0.0, 1.0, 0.0);
 
         struct RawItem {
             bool isSep;
@@ -79,54 +94,75 @@ class TutorialOverlay final : public QWidget {
             bool selected;
             int tag; // 1 = SSH, 2 = AI, 3 = MCP
         };
-        const QVector<RawItem> entries = {
+        const QVector<RawItem> secEntries = {
             {false, UiText::tr("Host keys"), false, false, 0},
             {true, {}, false, false, 0},
             {false, UiText::tr("SSH accounts"), false, true, 1},
-            {false, UiText::tr("Change master password"), true, false, 0},
-            {false, UiText::tr("Delete master password"), true, false, 0},
-            {false, UiText::tr("Lock now"), true, false, 0},
+        };
+        const QVector<RawItem> setEntries = {
+            {false, UiText::tr("Settings"), false, false, 0},
             {true, {}, false, false, 0},
             {false, UiText::tr("AI sharing"), false, false, 2},
             {false, UiText::tr("MCP JSON setup…"), false, false, 3},
         };
-        qreal maxLabelW = 0.0;
-        for (const auto &e : entries)
-            if (!e.isSep)
-                maxLabelW = qMax(maxLabelW, mfm.horizontalAdvance(e.text));
-        const qreal menuW = qMax<qreal>(188.0, maxLabelW + 40.0);
         const qreal itemH = qMax<qreal>(28.0, mfm.height() + 10.0);
         const qreal sepH = 9.0;
         const qreal padY = 6.0;
-        qreal menuH = padY * 2.0;
-        for (const auto &e : entries)
-            menuH += e.isSep ? sepH : itemH;
-
-        const qreal menuX = qBound<qreal>(6.0, g.secTabRect.left(), qMax<qreal>(6.0, W - menuW - 6.0));
-        const qreal menuY = g.secTabRect.bottom() + 1.0;
-        g.menuRect = QRectF(menuX, menuY, menuW, menuH);
-
-        qreal cy = menuY + padY;
-        QRectF aiTop, aiBot;
-        for (const auto &e : entries) {
-            if (e.isSep) {
-                const qreal sy = cy + sepH * 0.5;
-                g.menuSeps.append(QLineF(menuX + 8.0, sy, menuX + menuW - 8.0, sy));
-                cy += sepH;
-            } else {
-                const QRectF box(menuX + 4.0, cy, menuW - 8.0, itemH);
-                g.menuItems.append({e.text, box, e.muted, e.selected});
-                if (e.tag == 1)
-                    g.sshRect = box;
-                else if (e.tag == 2)
-                    aiTop = box;
-                else if (e.tag == 3)
-                    aiBot = box;
-                cy += itemH;
+        auto measureMenu = [&](const QVector<RawItem> &entries, qreal minW) {
+            qreal maxLabelW = 0.0;
+            qreal h = padY * 2.0;
+            for (const auto &e : entries) {
+                if (e.isSep)
+                    h += sepH;
+                else {
+                    maxLabelW = qMax(maxLabelW, mfm.horizontalAdvance(e.text));
+                    h += itemH;
+                }
             }
-        }
-        g.aiPillRect = QRectF(aiTop.left() - 5.0, aiTop.top() - 3.0, aiTop.width() + 10.0,
-                              aiBot.bottom() - aiTop.top() + 6.0);
+            return QSizeF(qMax<qreal>(minW, maxLabelW + 34.0), h);
+        };
+        const QSizeF secSize = measureMenu(secEntries, 132.0);
+        const QSizeF setSize = measureMenu(setEntries, 168.0);
+
+        const qreal secMenuX = qBound<qreal>(6.0, g.secTabRect.right() - secSize.width(),
+                                             qMax<qreal>(6.0, W - secSize.width() - 6.0));
+        const qreal secMenuY = g.secTabRect.bottom() + 1.0;
+        g.secMenuRect = QRectF(secMenuX, secMenuY, secSize.width(), secSize.height());
+
+        const qreal setMenuX =
+            qBound<qreal>(6.0, qMax<qreal>(g.setTabRect.left(), g.secMenuRect.right() + 6.0),
+                          qMax<qreal>(6.0, W - setSize.width() - 6.0));
+        const qreal setMenuY = g.setTabRect.bottom() + 1.0;
+        g.setMenuRect = QRectF(setMenuX, setMenuY, setSize.width(), setSize.height());
+
+        auto populateMenu = [&](const QVector<RawItem> &entries, const QRectF &menuRect,
+                                QVector<QLineF> &seps, QVector<MenuItemBox> &items) {
+            qreal cy = menuRect.top() + padY;
+            QRectF aiTop, aiBot;
+            for (const auto &e : entries) {
+                if (e.isSep) {
+                    const qreal sy = cy + sepH * 0.5;
+                    seps.append(QLineF(menuRect.left() + 8.0, sy, menuRect.right() - 8.0, sy));
+                    cy += sepH;
+                } else {
+                    const QRectF box(menuRect.left() + 4.0, cy, menuRect.width() - 8.0, itemH);
+                    items.append({e.text, box, e.muted, e.selected});
+                    if (e.tag == 1)
+                        g.sshRect = box;
+                    else if (e.tag == 2)
+                        aiTop = box;
+                    else if (e.tag == 3)
+                        aiBot = box;
+                    cy += itemH;
+                }
+            }
+            if (!aiTop.isEmpty() && !aiBot.isEmpty()) {
+                g.aiPillRect = QRectF(aiTop.left() - 5.0, aiTop.top() - 3.0, aiTop.width() + 10.0,
+                                      aiBot.bottom() - aiTop.top() + 6.0);
+            }
+        };
+        populateMenu(secEntries, g.secMenuRect, g.secMenuSeps, g.secMenuItems);
+        populateMenu(setEntries, g.setMenuRect, g.setMenuSeps, g.setMenuItems);
 
         if (filesPane && filesPane->isVisible()) {
             const QRect fr(filesPane->mapTo(this, QPoint(0, 0)), filesPane->size());
@@ -166,25 +202,31 @@ class TutorialOverlay final : public QWidget {
             UiText::tr("Upload and download files via SFTP."),
             qMin<qreal>(maxCardW, 310.0));
 
-        const qreal menuRightX = qMin<qreal>(g.menuRect.right() + 56.0, W - s1.width() - 16.0);
-        const qreal c1Y = qMax<qreal>(g.menuRect.top() + 8.0, g.sshRect.center().y() - s1.height() * 0.38);
-        g.card1 = QRectF(qMax<qreal>(12.0, menuRightX), c1Y, s1.width(), s1.height());
+        const qreal c1X =
+            qBound<qreal>(12.0, g.secMenuRect.left(), qMax<qreal>(12.0, W - s1.width() - 16.0));
+        const qreal c1MinY = qMax<qreal>(g.secMenuRect.bottom() + 26.0, g.setMenuRect.bottom() + 14.0);
+        const qreal c1Y = qBound<qreal>(12.0, c1MinY, qMax<qreal>(12.0, H - s1.height() - 48.0));
+        g.card1 = QRectF(c1X, c1Y, s1.width(), s1.height());
 
+        const qreal c2X = qBound<qreal>(12.0, g.setMenuRect.right() + 56.0,
+                                        qMax<qreal>(12.0, W - s2.width() - 16.0));
+        const qreal c2MinY = g.setMenuRect.top() + 8.0;
         const qreal c2Y =
-            qMax<qreal>(g.card1.bottom() + 16.0, g.aiPillRect.center().y() - s2.height() * 0.35);
-        const qreal c2X = qBound<qreal>(12.0, g.menuRect.right() + 56.0, qMax<qreal>(12.0, W - s2.width() - 16.0));
+            qBound<qreal>(c2MinY, g.aiPillRect.center().y() - s2.height() * 0.42,
+                          qMax<qreal>(c2MinY, H - s2.height() - 48.0));
         g.card2 = QRectF(c2X, c2Y, s2.width(), s2.height());
 
-        const qreal c4X = qBound<qreal>(12.0, g.sftpRect.right() + 56.0, qMax<qreal>(12.0, W - s4.width() - 16.0));
+        const qreal c4X = qBound<qreal>(12.0, g.sftpRect.right() + 56.0,
+                                        qMax<qreal>(12.0, W - s4.width() - 16.0));
         qreal c4Y = g.sftpRect.center().y() - s4.height() * 0.5;
-        c4Y = qBound<qreal>(g.card2.bottom() + 18.0, c4Y, qMax<qreal>(g.card2.bottom() + 18.0, H - s4.height() - 48.0));
+        c4Y = qBound<qreal>(g.card2.bottom() + 18.0, c4Y,
+                            qMax<qreal>(g.card2.bottom() + 18.0, H - s4.height() - 48.0));
         g.card4 = QRectF(c4X, c4Y, s4.width(), s4.height());
 
-        const qreal c3X =
-            qBound<qreal>(12.0, g.lockCenter.x() - s3.width() - 36.0, qMax<qreal>(12.0, W - s3.width() - 24.0));
-        const qreal c3Y =
-            qBound<qreal>(12.0, g.lockCenter.y() - g.lockRadius - s3.height() - 56.0,
-                   qMax<qreal>(12.0, H - s3.height() - 48.0));
+        const qreal c3X = qBound<qreal>(12.0, g.lockCenter.x() - s3.width() - 36.0,
+                                        qMax<qreal>(12.0, W - s3.width() - 24.0));
+        const qreal c3Y = qBound<qreal>(12.0, g.lockCenter.y() - g.lockRadius - s3.height() - 56.0,
+                                        qMax<qreal>(12.0, H - s3.height() - 48.0));
         g.card3 = QRectF(c3X, c3Y, s3.width(), s3.height());
 
         return g;
@@ -309,10 +351,12 @@ class TutorialOverlay final : public QWidget {
         scrim.setFillRule(Qt::OddEvenFill);
         scrim.addRect(QRectF(rect()));
 
-        QPainterPath securityCutout;
-        securityCutout.addRect(g.secTabRect);
-        securityCutout.addRoundedRect(g.menuRect.adjusted(-2.0, -2.0, 2.0, 2.0), 5.0, 5.0);
-        scrim.addPath(securityCutout.simplified());
+        QPainterPath menuCutout;
+        menuCutout.addRect(g.secTabRect);
+        menuCutout.addRoundedRect(g.secMenuRect.adjusted(-2.0, -2.0, 2.0, 2.0), 5.0, 5.0);
+        menuCutout.addRect(g.setTabRect);
+        menuCutout.addRoundedRect(g.setMenuRect.adjusted(-2.0, -2.0, 2.0, 2.0), 5.0, 5.0);
+        scrim.addPath(menuCutout.simplified());
 
         if (!g.sftpRect.isEmpty())
             scrim.addRoundedRect(g.sftpRect, 6.0, 6.0);
@@ -322,37 +366,45 @@ class TutorialOverlay final : public QWidget {
         p.setBrush(QColor(8, 13, 21, 168));
         p.drawPath(scrim);
 
-        // 2) Draw simulated open "Security" menu right beneath the Security menu item
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(48, 71, 91));
-        p.drawRect(g.secTabRect);
+        // 2) Draw simulated open "Security" and "Settings" menus right beneath their menu bar tabs
         QFont mf = font();
         mf.setPointSizeF(10.0);
-        p.setFont(mf);
-        p.setPen(QColor("#edf6ff"));
-        p.drawText(g.secTabRect, Qt::AlignCenter, UiText::tr("Security"));
+        auto drawMockMenu = [&](const QRectF &tabRect, const QString &tabTitle,
+                                const QRectF &menuRect, const QVector<QLineF> &seps,
+                                const QVector<MenuItemBox> &items) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(48, 71, 91));
+            p.drawRect(tabRect);
+            p.setFont(mf);
+            p.setPen(QColor("#edf6ff"));
+            p.drawText(tabRect, Qt::AlignCenter, tabTitle);
 
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(0, 0, 0, 115));
-        p.drawRoundedRect(g.menuRect.translated(3.0, 4.0), 5.0, 5.0);
-        p.setBrush(QColor("#1b2634"));
-        p.setPen(QPen(QColor("#405162"), 1.0));
-        p.drawRoundedRect(g.menuRect, 4.0, 4.0);
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0, 0, 0, 115));
+            p.drawRoundedRect(menuRect.translated(3.0, 4.0), 5.0, 5.0);
+            p.setBrush(QColor("#1b2634"));
+            p.setPen(QPen(QColor("#405162"), 1.0));
+            p.drawRoundedRect(menuRect, 4.0, 4.0);
 
-        p.setPen(QPen(QColor("#354657"), 1.0));
-        for (const auto &sep : g.menuSeps)
-            p.drawLine(sep);
+            p.setPen(QPen(QColor("#354657"), 1.0));
+            for (const auto &sep : seps)
+                p.drawLine(sep);
 
-        for (const auto &item : g.menuItems) {
-            if (item.selected) {
-                p.setPen(Qt::NoPen);
-                p.setBrush(QColor(42, 68, 88));
-                p.drawRoundedRect(item.rect, 3.0, 3.0);
+            for (const auto &item : items) {
+                if (item.selected) {
+                    p.setPen(Qt::NoPen);
+                    p.setBrush(QColor(42, 68, 88));
+                    p.drawRoundedRect(item.rect, 3.0, 3.0);
+                }
+                p.setPen(item.muted ? QColor("#8ea0b2") : QColor("#e8f1fa"));
+                p.drawText(item.rect.adjusted(14.0, 0.0, -8.0, 0.0),
+                           Qt::AlignVCenter | Qt::AlignLeft, item.label);
             }
-            p.setPen(item.muted ? QColor("#8ea0b2") : QColor("#e8f1fa"));
-            p.drawText(item.rect.adjusted(14.0, 0.0, -8.0, 0.0), Qt::AlignVCenter | Qt::AlignLeft,
-                       item.label);
-        }
+        };
+        drawMockMenu(g.secTabRect, UiText::tr("Security"), g.secMenuRect, g.secMenuSeps,
+                     g.secMenuItems);
+        drawMockMenu(g.setTabRect, UiText::tr("Settings"), g.setMenuRect, g.setMenuSeps,
+                     g.setMenuItems);
 
         // 3) Draw demo lock icon in the status bar spotlight if vault is not yet initialized
         if (g.drawDemoLock) {
@@ -386,16 +438,16 @@ class TutorialOverlay final : public QWidget {
             p, g.card1, 1, UiText::tr("SSH accounts"),
             UiText::tr("Manage your master password and automatic sign-in under SSH accounts."));
         drawCurvedArrow(
-            p, QPointF(g.card1.left() - 4.0, g.card1.center().y() - 4.0),
-            QPointF((g.card1.left() + g.sshRect.right()) * 0.5, g.sshRect.center().y() + 8.0),
-            QPointF(g.sshRect.right() + 7.0, g.sshRect.center().y()));
+            p, QPointF(g.card1.left() + 56.0, g.card1.top() - 4.0),
+            QPointF(g.sshRect.center().x() - 10.0, (g.card1.top() + g.sshRect.bottom()) * 0.5),
+            QPointF(g.sshRect.center().x(), g.sshRect.bottom() + 6.0));
 
         drawCallout(
             p, g.card2, 2, UiText::tr("AI sharing · MCP JSON setup"),
             UiText::tr("Share session output read-only with multiple AI models via MCP."));
         drawCurvedArrow(
             p, QPointF(g.card2.left() - 4.0, g.card2.center().y() - 4.0),
-            QPointF((g.card2.left() + g.aiPillRect.right()) * 0.5, g.aiPillRect.center().y() + 18.0),
+            QPointF((g.card2.left() + g.aiPillRect.right()) * 0.5, g.aiPillRect.center().y() + 14.0),
             QPointF(g.aiPillRect.right() + 7.0, g.aiPillRect.center().y() + 2.0));
 
         drawCallout(
@@ -419,10 +471,10 @@ class TutorialOverlay final : public QWidget {
   public:
     std::function<void()> closed;
 
-    TutorialOverlay(QMainWindow *window, QAction *security, QWidget *files, QToolButton *vault,
-                    QLabel *status)
-        : QWidget(window), host(window), securityAction(security), filesPane(files),
-          vaultButton(vault), statusLabel(status) {
+    TutorialOverlay(QMainWindow *window, QAction *security, QAction *settings, QWidget *files,
+                    QToolButton *vault, QLabel *status)
+        : QWidget(window), host(window), securityAction(security), settingsAction(settings),
+          filesPane(files), vaultButton(vault), statusLabel(status) {
         setObjectName("tutorialOverlay");
         setFocusPolicy(Qt::StrongFocus);
         setAttribute(Qt::WA_StyledBackground, false);

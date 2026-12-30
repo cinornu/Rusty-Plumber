@@ -850,12 +850,36 @@ inline bool Window::check() {
         };
         if (access.unlock(this) || !checked || access.vault->initialized())
             return uiCheckFailed(__LINE__);
-        // Verify Security menu Change/Delete master password actions and Delete warning confirmation.
+        // Verify top-level menu bar structure (Session, View, Security, Settings, Help) and
+        // Security/Settings submenu contents after moving Settings/AI/MCP and keeping Change/Delete
+        // master password in Settings only.
         {
-            auto *changeAct = findChild<QAction *>("changeMasterMenu");
-            auto *deleteAct = findChild<QAction *>("deleteMasterMenu");
-            if (!changeAct || !deleteAct || changeAct->text() != "마스터 비밀번호 변경" ||
-                deleteAct->text() != "마스터 비밀번호 삭제")
+            const auto topActions = menuBar()->actions();
+            QStringList topTitles;
+            for (auto *a : topActions)
+                topTitles << a->text();
+            if (topTitles != QStringList{"세션", "보기", "보안", "설정", "도움말"})
+                return uiCheckFailed(__LINE__);
+            auto *viewMenu = topActions.at(1)->menu();
+            auto *secMenu = findChild<QMenu *>("securityMenu");
+            auto *setMenu = findChild<QMenu *>("settingsMenu");
+            auto *prefsAct = findChild<QAction *>("preferences");
+            auto *aiAct = findChild<QAction *>("aiSharingMenu");
+            auto *mcpAct = findChild<QAction *>("aiMcpMenu");
+            if (!viewMenu || !secMenu || !setMenu || !prefsAct || !aiAct || !mcpAct ||
+                viewMenu->actions().contains(prefsAct) ||
+                findChild<QAction *>("changeMasterMenu") ||
+                findChild<QAction *>("deleteMasterMenu"))
+                return uiCheckFailed(__LINE__);
+            QStringList secItems, setItems;
+            for (auto *a : secMenu->actions())
+                if (!a->isSeparator())
+                    secItems << a->text();
+            for (auto *a : setMenu->actions())
+                if (!a->isSeparator())
+                    setItems << a->text();
+            if (secItems != QStringList{"호스트 키 관리", "SSH 계정 관리"} ||
+                setItems != QStringList{"설정", "AI 공유", "MCP JSON 설정…"})
                 return uiCheckFailed(__LINE__);
             // Create temporary master password, verify deleteMasterPassword NO keeps vault and YES resets it.
             dialogs.inspect = [&](QDialog *d) {
@@ -885,7 +909,7 @@ inline bool Window::check() {
                 else
                     d->reject();
             };
-            deleteAct->trigger();
+            access.deleteMasterPassword(this);
             if (!sawDeleteDialog || !access.vault->initialized())
                 return uiCheckFailed(__LINE__);
             dialogs.inspect = [&](QDialog *d) {
@@ -894,7 +918,7 @@ inline bool Window::check() {
                 else
                     d->reject();
             };
-            deleteAct->trigger();
+            access.deleteMasterPassword(this);
             if (access.vault->initialized())
                 return uiCheckFailed(__LINE__);
         }

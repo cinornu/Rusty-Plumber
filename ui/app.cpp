@@ -109,7 +109,8 @@ class Window final : public QMainWindow {
     bool floating = false;
     QPointer<Window> origin;
     QByteArray mainGeometry;
-    QAction *reconnect, *stop, *save, *previous, *favorite, *search, *splitAction, *securityMenuAction;
+    QAction *reconnect, *stop, *save, *previous, *favorite, *search, *splitAction,
+        *securityMenuAction, *settingsMenuAction;
     QPointer<QSplitter> emptySplitGroup;
     QPointer<SplitPicker> splitPicker;
     QPointer<TutorialOverlay> tutorial;
@@ -1412,7 +1413,8 @@ class Window final : public QMainWindow {
             tutorial->setFocus();
             return;
         }
-        tutorial = new TutorialOverlay(this, securityMenuAction, ui.files, vaultStatus, status);
+        tutorial = new TutorialOverlay(this, securityMenuAction, settingsMenuAction, ui.files,
+                                       vaultStatus, status);
         tutorial->closed = [this, markSeen] {
             tutorial.clear();
             if (markSeen && !desk.config["tutorial_seen"].toBool(false)) {
@@ -1502,6 +1504,7 @@ class Window final : public QMainWindow {
                          {add, reconnect, stop, save, search, previous, favorite, splitAction, prefs});
         auto security = captions.bind(menuBar()->addMenu(QString()),
                                       QT_TRANSLATE_NOOP("UiText", "Security"), "title");
+        security->setObjectName("securityMenu");
         securityMenuAction = security->menuAction();
         auto keys =
             captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Host keys"));
@@ -1513,39 +1516,21 @@ class Window final : public QMainWindow {
         security->addSeparator();
         auto manage =
             captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "SSH accounts"));
-        auto changeMaster = captions.bind(security->addAction(QString()),
-                                          QT_TRANSLATE_NOOP("UiText", "Change master password"));
-        changeMaster->setObjectName("changeMasterMenu");
-        auto deleteMaster = captions.bind(security->addAction(QString()),
-                                          QT_TRANSLATE_NOOP("UiText", "Delete master password"));
-        deleteMaster->setObjectName("deleteMasterMenu");
-        auto lock =
-            captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Lock now"));
-        connect(security, &QMenu::aboutToShow, this, [this, changeMaster, deleteMaster, lock] {
-            const bool init = desk.accounts.vault->initialized();
-            changeMaster->setEnabled(init);
-            deleteMaster->setEnabled(init);
-            lock->setEnabled(desk.accounts.vault->unlocked());
-        });
         connect(manage, &QAction::triggered, this, [this] {
             desk.accounts.manage(this);
             wake();
         });
-        connect(changeMaster, &QAction::triggered, this, [this] {
-            desk.accounts.changeMasterPassword(this);
-            wake();
-        });
-        connect(deleteMaster, &QAction::triggered, this, [this] {
-            desk.accounts.deleteMasterPassword(this);
-            wake();
-        });
-        connect(lock, &QAction::triggered, this, [this] { desk.accounts.lock(); });
-        security->addSeparator();
-        auto aiSharing =
-            captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "AI sharing"));
+        auto settingsMenu = captions.bind(menuBar()->addMenu(QString()),
+                                          QT_TRANSLATE_NOOP("UiText", "Settings"), "title");
+        settingsMenu->setObjectName("settingsMenu");
+        settingsMenuAction = settingsMenu->menuAction();
+        settingsMenu->addAction(prefs);
+        settingsMenu->addSeparator();
+        auto aiSharing = captions.bind(settingsMenu->addAction(QString()),
+                                       QT_TRANSLATE_NOOP("UiText", "AI sharing"));
         aiSharing->setObjectName("aiSharingMenu");
         connect(aiSharing, &QAction::triggered, this, [this] { openAiSharing(); });
-        auto mcpSetupMenu = captions.bind(security->addAction(QString()),
+        auto mcpSetupMenu = captions.bind(settingsMenu->addAction(QString()),
                                           QT_TRANSLATE_NOOP("UiText", "MCP JSON setup…"));
         mcpSetupMenu->setObjectName("aiMcpMenu");
         connect(mcpSetupMenu, &QAction::triggered, this, [this] { openMcpSetup(); });

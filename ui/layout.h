@@ -179,7 +179,7 @@ inline Layout buildLayout(QMainWindow &w, Captions &captions, const QList<QActio
     captions.bind(w.menuBar()->addMenu(QString()), QT_TRANSLATE_NOOP("UiText", "Session"), "title")
         ->addActions(actions.mid(0, 4));
     captions.bind(w.menuBar()->addMenu(QString()), QT_TRANSLATE_NOOP("UiText", "View"), "title")
-        ->addActions(actions.mid(4));
+        ->addActions(actions.mid(4, 4));
     auto bar =
         captions.bind(w.addToolBar(QString()), QT_TRANSLATE_NOOP("UiText", "Shortcuts"), "windowTitle");
     bar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
