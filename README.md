@@ -32,8 +32,8 @@
 
 ## About Rusty Plumber
 
-This project started from thinking, *"I wish there were a feature like this… I wish this bug didn't exist…"*
-I wrote the specification and designed the interface myself, and completed the code implementation with the help of AI (Codex, Antigravity, Qwen4).
+This project started from thinking, *"I wish there were a feature like this… I wish this bug didn't exist…"*<br />
+I wrote the specification and designed the interface myself, and completed the code implementation with the help of AI (Codex, Antigravity, Qwen4).<br />
 Rather than AI slop, I hope this helps smooth out real inconveniences and makes things a little more convenient for everyone.
 
 I am a hardware engineer with only modest software knowledge, so I do not understand every aspect of programming completely. I plan to keep using it myself to fix bugs and rough edges, and if you have suggestions or improvements, please feel free to open a Pull Request.
