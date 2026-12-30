@@ -2733,5 +2733,9 @@ Please review the content carefully before approving.</source>
         <source>Unlocked successfully, but could not save the upgraded vault format. Check folder permissions and try again later.</source>
         <translation>잠금은 해제되었지만 업그레이드된 저장소 형식을 저장하지 못했습니다. 폴더 권한을 확인한 뒤 다시 시도하세요.</translation>
     </message>
+    <message>
+        <source>Some previous settings will be reset.</source>
+        <translation>일부 이전 설정 값들을 초기화합니다.</translation>
+    </message>
 </context>
 </TS>

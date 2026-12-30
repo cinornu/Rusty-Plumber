@@ -286,9 +286,7 @@ pub fn load_settings(root: String) -> io::Result<String> {
 }
 pub fn store_settings(root: String, data: String) -> io::Result<()> {
     let mut s: Settings = serde_json::from_str(&data)?;
-    if s.app_version.is_empty() {
-        s.app_version = env!("CARGO_PKG_VERSION").into();
-    }
+    s.app_version = env!("CARGO_PKG_VERSION").into();
     s.validate()?;
     let path = crate::paths::settings_write_path(Path::new(&root));
     write_settings_file(&path, &s)

@@ -1382,6 +1382,49 @@ inline bool Window::check() {
     if (!category.isValid() || tabsBefore == ui.tabs->grab().toImage())
         return uiCheckFailed(__LINE__);
     const auto expectedMono = Theme::initialMonoFamily();
+    // Verify legacy font reset for settings.toml versions <= 0.1.2 (and no-op for >= 0.1.3 or incomplete).
+    {
+        if (UiText::tr("Some previous settings will be reset.") !=
+            QStringLiteral("일부 이전 설정 값들을 초기화합니다."))
+            return uiCheckFailed(__LINE__);
+        if (!isVersionAtMost012("") || !isVersionAtMost012("0.1.0") || !isVersionAtMost012("0.1.1") ||
+            !isVersionAtMost012("0.1.2") || !isVersionAtMost012("v0.1.2") ||
+            !isVersionAtMost012("0.1.2-beta.1") || isVersionAtMost012("0.1.3") ||
+            isVersionAtMost012("0.1.4") || isVersionAtMost012("1.0.0") ||
+            isVersionAtMost012("invalid"))
+            return uiCheckFailed(__LINE__);
+        QTemporaryDir migDir;
+        if (!migDir.isValid())
+            return uiCheckFailed(__LINE__);
+        const QString migRoot = migDir.path();
+        QFile sf(migRoot + "/settings.toml");
+        if (!sf.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return uiCheckFailed(__LINE__);
+        sf.write("schema = 1\napp_version = \"0.1.2\"\ncomplete = true\n"
+                 "font = \"OldFont\"\nfallback_font = \"Pretendard Variable\"\nsize = 15\n");
+        sf.close();
+        auto migCfg = QJsonDocument::fromJson(qs(load_settings(rs(migRoot))).toUtf8()).object();
+        if (!migrateLegacyFontSettings(migRoot, migCfg) ||
+            migCfg["font"].toString() != expectedMono ||
+            !migCfg["fallback_font"].toString().isEmpty() || migCfg["size"].toInt() != 10)
+            return uiCheckFailed(__LINE__);
+        auto reloadedMig =
+            QJsonDocument::fromJson(qs(load_settings(rs(migRoot))).toUtf8()).object();
+        if (reloadedMig["font"].toString() != expectedMono ||
+            !reloadedMig["fallback_font"].toString().isEmpty() ||
+            reloadedMig["size"].toInt() != 10 ||
+            migrateLegacyFontSettings(migRoot, reloadedMig))
+            return uiCheckFailed(__LINE__);
+        QJsonObject modernCfg = reloadedMig;
+        modernCfg["app_version"] = "0.1.3";
+        modernCfg["font"] = "CustomFont";
+        modernCfg["fallback_font"] = "RP Sans";
+        modernCfg["size"] = 14;
+        if (migrateLegacyFontSettings(migRoot, modernCfg) ||
+            modernCfg["font"].toString() != "CustomFont" ||
+            modernCfg["fallback_font"].toString() != "RP Sans" || modernCfg["size"].toInt() != 14)
+            return uiCheckFailed(__LINE__);
+    }
     if (expectedMono != QStringLiteral("Yeomil Mono") ||
         !Theme::isSelectableMonoFamily(QStringLiteral("Yeomil Mono")) ||
         ui.book->count() != 2 || pages.size() != 2 || current() != second ||

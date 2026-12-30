@@ -2158,6 +2158,45 @@ inline bool dispatchCopyChord(QWidget *focus, bool repeat) {
         editor->setKeySequence(QKeySequence("Ctrl+Shift+C"));
     return true;
 }
+static bool isVersionAtMost012(const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty())
+        return true;
+    QString core = trimmed.startsWith('v') || trimmed.startsWith('V') ? trimmed.mid(1) : trimmed;
+    const int dash = core.indexOf('-');
+    if (dash >= 0)
+        core = core.left(dash);
+    const int plus = core.indexOf('+');
+    if (plus >= 0)
+        core = core.left(plus);
+    const auto parts = core.split('.');
+    if (parts.size() != 3)
+        return false;
+    bool ok0 = false, ok1 = false, ok2 = false;
+    const int maj = parts[0].toInt(&ok0);
+    const int min = parts[1].toInt(&ok1);
+    const int pat = parts[2].toInt(&ok2);
+    if (!ok0 || !ok1 || !ok2 || maj < 0 || min < 0 || pat < 0)
+        return false;
+    return std::tuple<int, int, int>(maj, min, pat) <= std::tuple<int, int, int>(0, 1, 2);
+}
+
+static bool migrateLegacyFontSettings(const QString &root, QJsonObject &cfg) {
+    if (!cfg["complete"].toBool() || !isVersionAtMost012(cfg["app_version"].toString()))
+        return false;
+    cfg["font"] = Theme::initialMonoFamily();
+    cfg["fallback_font"] = QString();
+    cfg["size"] = 10;
+    const auto ver = app_version();
+    cfg["app_version"] = QString::fromUtf8(ver.data(), ver.size());
+    try {
+        store_settings(rs(root),
+                       rs(QString::fromUtf8(QJsonDocument(cfg).toJson(QJsonDocument::Compact))));
+    } catch (const std::exception &) {
+    }
+    return true;
+}
+
 #include "recovery.h"
 #ifdef RP_SELF_TEST
 #include "checks.h"
@@ -2280,6 +2319,10 @@ int32_t run_ui(bool test, bool safe) {
         return 2;
     }
     languages.select(cfg["language"].toString());
+    if (!test && migrateLegacyFontSettings(root, cfg)) {
+        QMessageBox::information(nullptr, QStringLiteral("Rusty Plumber"),
+                                 UiText::tr("Some previous settings will be reset."));
+    }
     Accounts accounts(root, cfg["lock_minutes"].toInt());
 #ifdef RP_SELF_TEST
     if (test) {
