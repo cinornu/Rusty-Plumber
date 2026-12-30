@@ -1,6 +1,6 @@
 #pragma once
 #include "async.h"
-#include "dialogs.h"
+#include "keyedit.h"
 #ifdef Q_OS_WIN
 #include <wtsapi32.h>
 #endif
@@ -259,6 +259,122 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
             !vault->edit_account(id, rs(user.text()), takeSecret(password), automaticBox.isChecked()))
             failure(parent);
     }
+    void editKey(QWidget *parent, quint64 id, const QString &name, bool automatic) {
+        QDialog d(parent);
+        d.setProperty("accountDialog", true);
+        d.setWindowTitle(UiText::tr("Edit saved account"));
+        d.setMinimumWidth(460);
+        QVBoxLayout layout(&d);
+        layout.addWidget(new QLabel(UiText::tr("Edit saved SSH key account")));
+        QFormLayout form;
+        QLineEdit user(name);
+        user.setObjectName("editKeyUser");
+        user.setMaxLength(256);
+        form.addRow(UiText::tr("Username"), &user);
+        layout.addLayout(&form);
+
+        auto keyHeader = new QHBoxLayout;
+        auto keyLabel = new QLabel(UiText::tr("New SSH private key (PEM / OpenSSH)"), &d);
+        auto browse = new QPushButton(UiText::tr("Load key file..."), &d);
+        browse->setObjectName("editKeyBrowse");
+        browse->setAutoDefault(false);
+        keyHeader->addWidget(keyLabel);
+        keyHeader->addStretch(1);
+        keyHeader->addWidget(browse);
+        layout.addLayout(keyHeader);
+
+        auto keyRow = new QHBoxLayout;
+        auto body = new KeyBody;
+        body->setParent(&d);
+        body->setObjectName("editKeyBody");
+        body->setPlaceholderText(UiText::tr("Input is hidden."));
+        auto eye = new KeyEye;
+        eye->setParent(&d);
+        eye->setObjectName("editKeyEye");
+        keyRow->addWidget(body, 1);
+        keyRow->addWidget(eye, 0, Qt::AlignTop);
+        layout.addLayout(keyRow);
+
+        auto hint = new QLabel(
+            UiText::tr("Leave the private key blank to keep the existing key."), &d);
+        hint->setWordWrap(true);
+        layout.addWidget(hint);
+
+        QFormLayout passForm;
+        SecretEdit passphrase;
+        passphrase.setObjectName("editKeyPassphrase");
+        passphrase.setPlaceholderText(QString());
+        passForm.addRow(UiText::tr("New key passphrase (optional)"), &passphrase);
+        auto limitWarning =
+            new QLabel(UiText::tr("Password or passphrase exceeds the 4,096-character limit."), &d);
+        limitWarning->setWordWrap(true);
+        limitWarning->hide();
+        passForm.addRow(QString(), limitWarning);
+        layout.addLayout(&passForm);
+
+        QCheckBox clearPass(UiText::tr("Remove saved passphrase"), &d);
+        clearPass.setObjectName("clearPassphrase");
+        layout.addWidget(&clearPass);
+
+        QCheckBox automaticBox(
+            UiText::tr("Sign in automatically when this is the only account"), &d);
+        automaticBox.setChecked(automatic);
+        layout.addWidget(&automaticBox);
+
+        QDialogButtonBox actions(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+        auto ok = actions.button(QDialogButtonBox::Ok);
+        ok->setText(UiText::tr("OK"));
+        actions.button(QDialogButtonBox::Cancel)->setText(UiText::tr("Cancel"));
+        connect(&actions, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+        connect(&actions, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+        layout.addWidget(&actions);
+
+        auto reveal = [body, eye](bool show) {
+            body->showBody(show);
+            eye->setToolTip(show ? UiText::tr("Hide private key") : UiText::tr("Show private key"));
+            eye->setAccessibleName(eye->toolTip());
+        };
+        connect(eye, &QToolButton::toggled, &d, reveal);
+        reveal(false);
+
+        auto validate = [&] {
+            const bool tooLong = passphrase.isTooLong();
+            const bool hasNewKey = !body->document()->isEmpty();
+            const bool hasNewPass = !passphrase.text().isEmpty();
+            limitWarning->setVisible(tooLong);
+            eye->setEnabled(hasNewKey);
+            clearPass.setEnabled(!hasNewKey && !hasNewPass);
+            if (hasNewKey || hasNewPass)
+                clearPass.setChecked(false);
+            ok->setEnabled(!tooLong && !user.text().trimmed().isEmpty());
+        };
+        connect(&user, &QLineEdit::textChanged, &d, validate);
+        connect(body, &QPlainTextEdit::textChanged, &d, [&] {
+            if (body->document()->isEmpty())
+                eye->setChecked(false);
+            validate();
+        });
+        connect(&passphrase, &QLineEdit::textChanged, &d, validate);
+        connect(browse, &QPushButton::clicked, &d, [&] {
+            if (loadKeyFileIntoBody(&d, body, eye))
+                validate();
+        });
+        validate();
+
+        if (d.exec() == QDialog::Accepted && vault->unlocked()) {
+            QByteArray rawKey = body->toPlainText().toUtf8();
+            const bool okEdit = vault->edit_key_account(
+                id, rs(user.text()), rust::String(rawKey.constData(), rawKey.size()),
+                takeSecret(passphrase), clearPass.isChecked(), automaticBox.isChecked());
+            rawKey.fill(0);
+            body->clear();
+            if (!okEdit)
+                failure(parent);
+        } else {
+            body->clear();
+            passphrase.setText({});
+        }
+    }
 
   public:
     rust::Box<Vault> vault;
@@ -434,9 +550,10 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         QVBoxLayout layout(&d);
         layout.addWidget(new QLabel(d.windowTitle()));
         QTreeWidget list;
+        list.setObjectName("savedAccountsList");
         list.setRootIsDecorated(false);
-        list.setHeaderLabels(
-            {UiText::tr("Destination"), UiText::tr("Username"), UiText::tr("Automatic sign-in")});
+        list.setHeaderLabels({UiText::tr("Destination"), UiText::tr("Username"),
+                              UiText::tr("Authentication"), UiText::tr("Automatic sign-in")});
         list.header()->setSectionResizeMode(QHeaderView::ResizeToContents);
         layout.addWidget(&list);
         QHBoxLayout controls;
@@ -452,16 +569,23 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
             list.clear();
             for (const auto &p : vault->profiles()) {
                 auto item = new QTreeWidgetItem(
-                    &list, {siteAddress(qs(p.host), p.port), qs(p.user),
-                            p.automatic ? UiText::tr("Only if sole account") : UiText::tr("Off")});
+                    &list,
+                    {siteAddress(qs(p.host), p.port), qs(p.user),
+                     p.is_key ? UiText::tr("SSH Key") : UiText::tr("Password"),
+                     p.automatic ? UiText::tr("Only if sole account") : UiText::tr("Off")});
                 item->setData(0, Qt::UserRole, QVariant::fromValue<qulonglong>(p.id));
                 item->setData(1, Qt::UserRole, p.automatic);
+                item->setData(2, Qt::UserRole, p.is_key);
             }
         };
         auto modify = action(UiText::tr("Edit"), [&] {
             if (auto item = list.currentItem()) {
-                edit(&d, item->data(0, Qt::UserRole).toULongLong(), item->text(1),
-                     item->data(1, Qt::UserRole).toBool());
+                const auto id = item->data(0, Qt::UserRole).toULongLong();
+                const bool automatic = item->data(1, Qt::UserRole).toBool();
+                if (item->data(2, Qt::UserRole).toBool())
+                    editKey(&d, id, item->text(1), automatic);
+                else
+                    edit(&d, id, item->text(1), automatic);
                 refresh();
             }
         });
@@ -492,7 +616,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         action(UiText::tr("Change master password"), [&] { master(&d, true); });
         action(UiText::tr("Lock now"), [&] { lock(); });
         action(UiText::tr("Close"), [&] { d.accept(); });
-        d.resize(620, 360);
+        d.resize(680, 360);
         d.exec();
     }
 };

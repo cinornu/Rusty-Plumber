@@ -549,3 +549,118 @@ fn early_failure_stays_in_record_once() {
     assert!(!cancelled.state().failed);
     assert!(cancelled.search_source().text().trim().is_empty());
 }
+
+#[test]
+fn ssh_key_vault_login_and_deferred_save() {
+    let root = tempfile::tempdir().unwrap();
+    let mut v = crate::vault::new_vault(root.path().to_string_lossy().into_owned());
+    let mut job = v
+        .prepare_master(String::new(), "synthetic-master".into())
+        .unwrap();
+    assert!(job.derive_master() && v.apply_master(job));
+
+    let make = |host: &str, port: u16, fp: &str| {
+        let mut core = new_core(String::new());
+        core.endpoint = Some((host.to_owned(), port));
+        let (tx, rx) = oneshot::channel();
+        core.link.verified_key(fp.into());
+        core.link
+            .publish(Phase::Login, String::new(), Some(Reply::Login(tx)));
+        (core, rx)
+    };
+
+    // Remember key login immediately while unlocked
+    let (core, mut rx) = make("key.example", 22, "SHA256:keyfp");
+    assert!(v.remember_key_login(
+        &core,
+        core.state().id,
+        "root".into(),
+        "SYNTHETIC-PEM-KEY".into(),
+        false,
+        "secret-pass".into(),
+        true,
+    ));
+    let (user, method) = rx.try_recv().unwrap();
+    assert_eq!(user.as_str(), "root");
+    assert!(matches!(
+        method,
+        LoginMethod::PrivateKey { ref key, from_file: false, ref passphrase }
+            if key.as_str() == "SYNTHETIC-PEM-KEY" && passphrase.as_str() == "secret-pass"
+    ));
+    core.link.publish(Phase::Online, String::new(), None);
+    assert!(v.finish_login(&core));
+    let profiles = v.profiles();
+    assert_eq!(profiles.len(), 1);
+    assert!(profiles[0].is_key);
+
+    // Automatic sign-in with saved SSH key dispatches LoginMethod::PrivateKey
+    let (core2, mut rx2) = make("key.example", 22, "SHA256:keyfp");
+    assert!(v.use_account(&core2, core2.state().id, 0));
+    let (user2, method2) = rx2.try_recv().unwrap();
+    assert_eq!(user2.as_str(), "root");
+    assert!(matches!(
+        method2,
+        LoginMethod::PrivateKey { ref key, from_file: false, ref passphrase }
+            if key.as_str() == "SYNTHETIC-PEM-KEY" && passphrase.as_str() == "secret-pass"
+    ));
+
+    // Deferred post-login save (for vault-locked direct SSH key connect)
+    let (core3, _rx3) = make("deferred.example", 2222, "SHA256:def-fp");
+    assert!(!v.save_key_account(
+        &core3,
+        core3.state().id,
+        "user".into(),
+        "DEFERRED-KEY".into(),
+        String::new(),
+        false,
+    ));
+    core3.link.publish(Phase::Online, String::new(), None);
+    assert!(v.save_key_account(
+        &core3,
+        core3.state().id,
+        "user".into(),
+        "DEFERRED-KEY".into(),
+        String::new(),
+        true,
+    ));
+    assert_eq!(v.profiles().len(), 2);
+}
+
+#[test]
+fn sftp_disabled_blocks_panel_actions() {
+    let mut core = new_core(String::new());
+    assert!(core.sftp_enabled());
+    core.set_sftp(false);
+    assert!(!core.sftp_enabled());
+    let link = Arc::new(Link::new(
+        Token {
+            session: 99_001,
+            attempt: 1,
+        },
+        Size(80, 24),
+        None,
+        core.log_config.clone(),
+        "nosftp.example".into(),
+        22,
+        false,
+    ));
+    link.publish(Phase::Online, String::new(), None);
+    core.link = link;
+    let panel = core.panel(0);
+    assert!(panel.disabled);
+    assert!(!core.file_action(
+        core.state().id,
+        0,
+        crate::ffi::FileOp::Refresh,
+        String::new(),
+        String::new()
+    ));
+    assert!(!core.file_transfer(
+        core.state().id,
+        0,
+        true,
+        vec!["/tmp/demo".into()],
+        vec![false],
+        String::new()
+    ));
+}

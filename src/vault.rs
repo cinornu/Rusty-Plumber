@@ -41,18 +41,28 @@ struct Account {
     port: u16,
     fingerprint: String,
     user: String,
+    #[serde(default)]
     password: String,
+    #[serde(default)]
+    private_key: String,
+    #[serde(default)]
+    passphrase: String,
     automatic: bool,
 }
 impl Drop for Account {
     fn drop(&mut self) {
         self.user.zeroize();
         self.password.zeroize();
+        self.private_key.zeroize();
+        self.passphrase.zeroize();
     }
 }
 impl Account {
     fn matches(&self, host: &str, port: u16) -> bool {
         self.host.eq_ignore_ascii_case(host) && self.port == port
+    }
+    fn is_key(&self) -> bool {
+        !self.private_key.is_empty()
     }
     fn profile(&self) -> Profile {
         Profile {
@@ -61,6 +71,7 @@ impl Account {
             port: self.port,
             user: self.user.clone(),
             automatic: self.automatic,
+            is_key: self.is_key(),
         }
     }
 }
@@ -514,7 +525,17 @@ impl Vault {
             };
             a
         };
-        core.login(id, account.user.clone(), account.password.clone())
+        if account.is_key() {
+            core.login_key(
+                id,
+                account.user.clone(),
+                account.private_key.clone(),
+                false,
+                account.passphrase.clone(),
+            )
+        } else {
+            core.login(id, account.user.clone(), account.password.clone())
+        }
     }
     pub fn remember_login(
         &mut self,
@@ -558,10 +579,121 @@ impl Vault {
                 fingerprint,
                 user,
                 password: password.to_string(),
+                private_key: String::new(),
+                passphrase: String::new(),
                 automatic,
             },
         });
         true
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn remember_key_login(
+        &mut self,
+        core: &Core,
+        id: Token,
+        user: String,
+        key: String,
+        from_file: bool,
+        passphrase: String,
+        automatic: bool,
+    ) -> bool {
+        let passphrase = Zeroizing::new(passphrase);
+        let Ok(key_text) = crate::ssh::load_key_text(Zeroizing::new(key), from_file) else {
+            return false;
+        };
+        let Some((host, port, fingerprint)) = core.verified_target(id) else {
+            return false;
+        };
+        let Some(opened) = &self.opened else {
+            return false;
+        };
+        if user.trim().is_empty() {
+            return false;
+        }
+        let replaces = opened
+            .accounts
+            .iter()
+            .find(|a| a.matches(host, port) && a.user == user)
+            .map_or(0, |a| a.id);
+        let Some(account_id) = random().map(u64::from_le_bytes) else {
+            return false;
+        };
+        if account_id == 0
+            || opened.accounts.iter().any(|a| a.id == account_id)
+            || !core.login_key(
+                id,
+                user.clone(),
+                key_text.to_string(),
+                false,
+                passphrase.to_string(),
+            )
+        {
+            return false;
+        }
+        self.pending.push(Pending {
+            token: id,
+            replaces,
+            account: Account {
+                id: account_id,
+                host: host.to_owned(),
+                port,
+                fingerprint,
+                user,
+                password: String::new(),
+                private_key: key_text.to_string(),
+                passphrase: passphrase.to_string(),
+                automatic,
+            },
+        });
+        true
+    }
+    pub fn save_key_account(
+        &mut self,
+        core: &Core,
+        id: Token,
+        user: String,
+        key: String,
+        passphrase: String,
+        automatic: bool,
+    ) -> bool {
+        let passphrase = Zeroizing::new(passphrase);
+        let Ok(key_text) = crate::ssh::load_key_text(Zeroizing::new(key), false) else {
+            return false;
+        };
+        let Some((host, port, fingerprint)) = core.verified_online_target(id) else {
+            return false;
+        };
+        let Some(opened) = &self.opened else {
+            return false;
+        };
+        if user.trim().is_empty() {
+            return false;
+        }
+        let replaces = opened
+            .accounts
+            .iter()
+            .find(|a| a.matches(host, port) && a.user == user)
+            .map_or(0, |a| a.id);
+        let Some(account_id) = random().map(u64::from_le_bytes) else {
+            return false;
+        };
+        if account_id == 0 || opened.accounts.iter().any(|a| a.id == account_id) {
+            return false;
+        }
+        self.replace(
+            replaces,
+            Some(Account {
+                id: account_id,
+                host: host.to_owned(),
+                port,
+                fingerprint,
+                user,
+                password: String::new(),
+                private_key: key_text.to_string(),
+                passphrase: passphrase.to_string(),
+                automatic,
+            }),
+        )
     }
     pub fn cancel_remember(&mut self, id: Token) {
         self.pending.retain(|p| p.token != id);
@@ -599,7 +731,10 @@ impl Vault {
         else {
             return false;
         };
-        if user.trim().is_empty() || (user != account.user && password.is_empty()) {
+        if account.is_key()
+            || user.trim().is_empty()
+            || (user != account.user && password.is_empty())
+        {
             return false;
         }
         let Some(key) = random().map(u64::from_le_bytes) else {
@@ -614,6 +749,56 @@ impl Vault {
         if !password.is_empty() {
             account.password.zeroize();
             account.password = password.to_string();
+        }
+        account.automatic = automatic;
+        self.replace(id, Some(account))
+    }
+    pub fn edit_key_account(
+        &mut self,
+        id: u64,
+        user: String,
+        key: String,
+        passphrase: String,
+        clear_passphrase: bool,
+        automatic: bool,
+    ) -> bool {
+        let key = Zeroizing::new(key);
+        let passphrase = Zeroizing::new(passphrase);
+        let Some(mut account) = self
+            .opened
+            .as_ref()
+            .and_then(|o| o.accounts.iter().find(|a| a.id == id))
+            .cloned()
+        else {
+            return false;
+        };
+        if !account.is_key() || user.trim().is_empty() {
+            return false;
+        }
+        let replacing_key = !key.trim().is_empty();
+        if replacing_key && key.len() > 1024 * 1024 {
+            return false;
+        }
+        let Some(next_id) = random().map(u64::from_le_bytes) else {
+            return false;
+        };
+        if next_id == 0 || next_id == id {
+            return false;
+        }
+        account.id = next_id;
+        account.user.zeroize();
+        account.user = user;
+        if replacing_key {
+            account.private_key.zeroize();
+            account.private_key = key.to_string();
+            account.passphrase.zeroize();
+            account.passphrase = passphrase.to_string();
+        } else if clear_passphrase {
+            account.passphrase.zeroize();
+            account.passphrase.clear();
+        } else if !passphrase.is_empty() {
+            account.passphrase.zeroize();
+            account.passphrase = passphrase.to_string();
         }
         account.automatic = automatic;
         self.replace(id, Some(account))
@@ -667,6 +852,8 @@ mod tests {
             fingerprint: "test key".into(),
             user: "테스트계정".into(),
             password: "fake-password".into(),
+            private_key: String::new(),
+            passphrase: String::new(),
             automatic: true,
         }
     }
@@ -956,5 +1143,106 @@ mod tests {
         );
         assert_eq!(v.profiles().len(), 1);
         assert_eq!(fs::read(&original_path).unwrap(), legacy_bytes);
+    }
+
+    #[test]
+    fn ssh_key_account_encrypted_in_rpv2_and_editable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut v = new_vault(root.clone());
+        assert!(master(&mut v, "", "synthetic-master"));
+        let key_entry = Account {
+            id: 42,
+            host: "keyhost.example".into(),
+            port: 2222,
+            fingerprint: "SHA256:testfp".into(),
+            user: "keyuser".into(),
+            password: String::new(),
+            private_key: "-----BEGIN OPENSSH PRIVATE KEY-----\nSYNTHETICKEYBODY\n-----END OPENSSH PRIVATE KEY-----".into(),
+            passphrase: "synthetic-passphrase".into(),
+            automatic: true,
+        };
+        assert!(v.replace(0, Some(entry())));
+        assert!(v.replace(0, Some(key_entry)));
+
+        let profiles = v.profiles();
+        assert_eq!(profiles.len(), 2);
+        assert!(!profiles[0].is_key);
+        assert!(profiles[1].is_key);
+        assert_eq!(profiles[1].user, "keyuser");
+
+        // Ensure neither key body nor passphrase appears in plaintext on disk.
+        let ciphertext = fs::read(&v.path).unwrap();
+        for secret in ["SYNTHETICKEYBODY", "synthetic-passphrase", "keyuser"] {
+            assert!(
+                !ciphertext
+                    .windows(secret.len())
+                    .any(|b| b == secret.as_bytes())
+            );
+        }
+
+        // Password edit rejects SSH key account; key edit rejects password account.
+        assert!(!v.edit_account(42, "keyuser".into(), "pw".into(), false));
+        assert!(!v.edit_key_account(1, "테스트계정".into(), "k".into(), "".into(), false, false));
+
+        // Update username + keep key + clear passphrase.
+        assert!(v.edit_key_account(
+            42,
+            "renamed".into(),
+            String::new(),
+            String::new(),
+            true,
+            false
+        ));
+        let edited = v
+            .opened
+            .as_ref()
+            .unwrap()
+            .accounts
+            .iter()
+            .find(|a| a.is_key())
+            .unwrap();
+        assert_eq!(edited.user, "renamed");
+        assert!(edited.private_key.contains("SYNTHETICKEYBODY"));
+        assert!(edited.passphrase.is_empty());
+        assert!(!edited.automatic);
+
+        // Replace key + set new passphrase.
+        let edited_id = edited.id;
+        assert!(v.edit_key_account(
+            edited_id,
+            "renamed".into(),
+            "NEW-SYNTHETIC-KEY".into(),
+            "new-pass".into(),
+            false,
+            true,
+        ));
+        v.lock_accounts();
+
+        let mut other = new_vault(root);
+        assert!(master(&mut other, "synthetic-master", ""));
+        let reloaded = other
+            .opened
+            .as_ref()
+            .unwrap()
+            .accounts
+            .iter()
+            .find(|a| a.is_key())
+            .unwrap();
+        assert_eq!(reloaded.private_key, "NEW-SYNTHETIC-KEY");
+        assert_eq!(reloaded.passphrase, "new-pass");
+        assert!(reloaded.automatic);
+    }
+
+    #[test]
+    fn legacy_json_payload_without_key_fields_parses_cleanly() {
+        let legacy = br#"[{"id":7,"host":"old.example","port":22,"fingerprint":"fp","user":"u","password":"p","automatic":false}]"#;
+        let (out, accounts) = parse_payload(legacy).unwrap();
+        assert!(out.is_none());
+        assert_eq!(accounts.len(), 1);
+        assert!(!accounts[0].is_key());
+        assert_eq!(accounts[0].password, "p");
+        assert!(accounts[0].private_key.is_empty());
+        assert!(accounts[0].passphrase.is_empty());
     }
 }

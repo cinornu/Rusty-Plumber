@@ -99,14 +99,12 @@ async fn accepted(channel: &mut Channel<client::Msg>, link: &Link, rejected: &st
     }
 }
 
-fn read_key(
+pub(crate) fn load_key_text(
     key: Zeroizing<String>,
     from_file: bool,
-    passphrase: Zeroizing<String>,
-) -> Result<russh::keys::PrivateKey, &'static str> {
+) -> Result<Zeroizing<String>, &'static str> {
     use std::{fs, io::Read};
     const LIMIT: usize = 1024 * 1024;
-    const INVALID: &str = "Check the private key format and passphrase.";
     const UNREADABLE: &str = "Could not read the private key file.";
     let text = if from_file {
         let path = std::path::Path::new(key.as_str());
@@ -125,6 +123,19 @@ fn read_key(
     if text.len() > LIMIT {
         return Err("Private key exceeds 1 MiB.");
     }
+    if text.trim().is_empty() {
+        return Err("Check the private key format and passphrase.");
+    }
+    Ok(text)
+}
+
+fn read_key(
+    key: Zeroizing<String>,
+    from_file: bool,
+    passphrase: Zeroizing<String>,
+) -> Result<russh::keys::PrivateKey, &'static str> {
+    const INVALID: &str = "Check the private key format and passphrase.";
+    let text = load_key_text(key, from_file)?;
     let password = (!passphrase.is_empty()).then_some(passphrase.as_str());
     decode_secret_key(text.trim(), password).map_err(|_| INVALID)
 }
@@ -179,6 +190,7 @@ impl Engine for Russh {
             link,
             mut input,
             mut size,
+            sftp,
         } = c;
         let config = client::Config {
             keepalive_interval: Some(Duration::from_secs(15)),
@@ -300,19 +312,30 @@ impl Engine for Russh {
                 }
             }
         };
-        let files = crate::files::run(&session, &link);
-        tokio::pin!(files);
-        let result = tokio::select! {
-            result = write => result,
-            result = read => result,
-            _ = link.remote.wait_stopped() => Ok(()),
-            _ = crate::monitor::run(&session, &link) => Err("Monitor stopped".into()),
-            _ = &mut files => Err("File service stopped".into()),
-        };
-        // Give any in-flight SFTP upload a brief window to remove its remote `.rp-*.part` temp file (O2-M4).
-        link.remote.shutdown();
-        let _ = timeout(Duration::from_secs(2), files).await;
-        result
+        if sftp {
+            let files = crate::files::run(&session, &link);
+            tokio::pin!(files);
+            let result = tokio::select! {
+                result = write => result,
+                result = read => result,
+                _ = link.remote.wait_stopped() => Ok(()),
+                _ = crate::monitor::run(&session, &link) => Err("Monitor stopped".into()),
+                _ = &mut files => Err("File service stopped".into()),
+            };
+            // Give any in-flight SFTP upload a brief window to remove its remote `.rp-*.part` temp file (O2-M4).
+            link.remote.shutdown();
+            let _ = timeout(Duration::from_secs(2), files).await;
+            result
+        } else {
+            let result = tokio::select! {
+                result = write => result,
+                result = read => result,
+                _ = link.remote.wait_stopped() => Ok(()),
+                _ = crate::monitor::run(&session, &link) => Err("Monitor stopped".into()),
+            };
+            link.remote.shutdown();
+            result
+        }
     }
 }
 

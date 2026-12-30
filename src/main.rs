@@ -69,6 +69,7 @@ mod ffi {
         alias: String,
         favorite: bool,
         seen: i64,
+        sftp: bool,
     }
     #[derive(Clone, Default)]
     struct Sites {
@@ -122,6 +123,7 @@ mod ffi {
         message: String,
         busy: bool,
         stale: bool,
+        disabled: bool,
         transfer: bool,
         complete: bool,
         done: u64,
@@ -247,6 +249,7 @@ mod ffi {
         port: u16,
         user: String,
         automatic: bool,
+        is_key: bool,
     }
     extern "Rust" {
         type UpdateHub;
@@ -295,6 +298,25 @@ mod ffi {
             password: String,
             automatic: bool,
         ) -> bool;
+        fn remember_key_login(
+            self: &mut Vault,
+            core: &Core,
+            id: Token,
+            user: String,
+            key: String,
+            from_file: bool,
+            passphrase: String,
+            automatic: bool,
+        ) -> bool;
+        fn save_key_account(
+            self: &mut Vault,
+            core: &Core,
+            id: Token,
+            user: String,
+            key: String,
+            passphrase: String,
+            automatic: bool,
+        ) -> bool;
         fn finish_login(self: &mut Vault, core: &Core) -> bool;
         fn cancel_remember(self: &mut Vault, id: Token);
         fn edit_account(
@@ -304,6 +326,15 @@ mod ffi {
             password: String,
             automatic: bool,
         ) -> bool;
+        fn edit_key_account(
+            self: &mut Vault,
+            id: u64,
+            user: String,
+            key: String,
+            passphrase: String,
+            clear_passphrase: bool,
+            automatic: bool,
+        ) -> bool;
         fn delete_account(self: &mut Vault, id: u64) -> bool;
         fn history_bytes(cols: u32, rows: u32, history: u32, archive_mib: u32) -> u64;
         fn app_version() -> &'static str;
@@ -311,8 +342,11 @@ mod ffi {
         fn open_book(root: String) -> Box<Book>;
         fn sites(self: &Book, seen: u64) -> Sites;
         fn change(self: &Book, op: BookOp, host: String, port: u16, alias: String) -> bool;
+        fn visit(self: &Book, host: String, port: u16, sftp: bool) -> bool;
         type Core;
         fn set_active(self: &Core, active: bool);
+        fn set_sftp(self: &mut Core, enabled: bool);
+        fn sftp_enabled(self: &Core) -> bool;
         fn system(self: &Core) -> SystemInfo;
         fn panel(self: &Core, revision: u64) -> Panel;
         fn file_action(

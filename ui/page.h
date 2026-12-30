@@ -3,6 +3,7 @@
 #include "terminal.h"
 #include "files.h"
 #include "inspection.h"
+#include "newsession.h"
 #include "signin.h"
 
 inline QString logPath(QString path) {
@@ -42,6 +43,28 @@ class Page final : public QWidget {
     QColor tabColor;
     QString host, label = UiText::tr("Idle"), notice;
     int port;
+    bool sftpEnabled = true;
+    DirectKeyAuth directKey;
+    struct DeferredKeySave {
+        bool active = false;
+        bool automatic = false;
+        Token id{};
+        QString user;
+        QByteArray key;
+        QByteArray passphrase;
+        void clear() {
+            active = automatic = false;
+            id = Token{};
+            if (!user.isEmpty())
+                user.fill(QChar(0));
+            user.clear();
+            key.fill(0);
+            key.clear();
+            passphrase.fill(0);
+            passphrase.clear();
+        }
+        ~DeferredKeySave() { clear(); }
+    } deferredKeySave;
     bool saving = false;
     bool recoverable;
     QString outputId = QUuid::createUuid().toString(QUuid::Id128);
@@ -185,8 +208,10 @@ class Page final : public QWidget {
         }
     }
     QString fileAddress() const { return endpointText(host, port); }
-    Page(const QString &root, QString h, int p, const QJsonObject &cfg)
-        : core(new_core(rs(root))), host(h), port(p), recoverable(cfg["record_history"].toBool(true)) {
+    Page(const QString &root, QString h, int p, const QJsonObject &cfg, bool sftp = true)
+        : core(new_core(rs(root))), host(h), port(p), sftpEnabled(sftp),
+          recoverable(cfg["record_history"].toBool(true)) {
+        core->set_sftp(sftpEnabled);
         auto layout = new QVBoxLayout(this);
         layout->setContentsMargins(0, 0, 0, 0);
         term = new Terminal(*core);
@@ -265,6 +290,8 @@ class Page final : public QWidget {
                              uint32_t(cfg["log_flush_secs"].toInt(10)));
     }
     ~Page() override {
+        directKey.clear();
+        deferredKeySave.clear();
         if (accounts)
             accounts->vault->cancel_remember(core->state().id);
         delete term;
@@ -277,6 +304,11 @@ class Page final : public QWidget {
         inspection->show();
     }
     bool start(bool again) {
+        if (again) {
+            directKey.clear();
+            deferredKeySave.clear();
+        }
+        core->set_sftp(sftpEnabled);
         if (locked || saving || !core->start(rs(host), port, again, rs(stamp())))
             return false;
         restored = false;
@@ -404,6 +436,37 @@ class Page final : public QWidget {
             else
                 core->stop(s.id);
             prompt = nullptr;
+        } else if (directKey.active) {
+            const bool remember = directKey.remember;
+            const bool automatic = directKey.automatic;
+            QString user = directKey.user;
+            QByteArray key = directKey.key;
+            QByteArray pass = directKey.passphrase;
+            directKey.clear();
+
+            bool sent = false;
+            if (remember && access.vault->unlocked()) {
+                sent = access.vault->remember_key_login(
+                    *core, s.id, rs(user), rust::String(key.constData(), key.size()), false,
+                    rust::String(pass.constData(), pass.size()), automatic);
+            } else {
+                sent = core->login_key(s.id, rs(user), rust::String(key.constData(), key.size()),
+                                       false, rust::String(pass.constData(), pass.size()));
+                if (sent && remember) {
+                    deferredKeySave.clear();
+                    deferredKeySave.active = true;
+                    deferredKeySave.automatic = automatic;
+                    deferredKeySave.id = s.id;
+                    deferredKeySave.user = user;
+                    deferredKeySave.key = key;
+                    deferredKeySave.passphrase = pass;
+                }
+            }
+            user.fill(QChar(0));
+            key.fill(0);
+            pass.fill(0);
+            if (!sent)
+                core->stop(s.id);
         } else {
             SignIn d(this, address());
             prompt = &d;
@@ -412,6 +475,38 @@ class Page final : public QWidget {
             prompt = nullptr;
         }
         wake();
+    }
+    void finishDeferredKeySave() {
+        if (!deferredKeySave.active || !accounts) {
+            deferredKeySave.clear();
+            return;
+        }
+        const Token id = deferredKeySave.id;
+        const bool automatic = deferredKeySave.automatic;
+        QString user = deferredKeySave.user;
+        QByteArray key = deferredKeySave.key;
+        QByteArray pass = deferredKeySave.passphrase;
+        deferredKeySave.clear();
+
+        const auto st = core->state();
+        if (sameTarget(id, st.id) && st.reached_shell && accounts->unlock(this)) {
+            const bool saved = accounts->vault->save_key_account(
+                *core, id, rs(user), rust::String(key.constData(), key.size()),
+                rust::String(pass.constData(), pass.size()), automatic);
+            if (!saved) {
+                if (!accounts->vault->unlocked())
+                    accounts->lock();
+                auto warning = new QMessageBox(
+                    QMessageBox::Warning, UiText::tr("Saved accounts"),
+                    address() + "\n" + UiText::tr("Signed in, but the account could not be saved."),
+                    QMessageBox::Ok, this);
+                warning->setAttribute(Qt::WA_DeleteOnClose);
+                warning->open();
+            }
+        }
+        user.fill(QChar(0));
+        key.fill(0);
+        pass.fill(0);
     }
     void showFailure(const State &s) {
         failure->setVisible(s.failed);
@@ -478,9 +573,18 @@ class Page final : public QWidget {
         auto s = core->state();
         const bool saveFailed = accounts && !accounts->vault->finish_login(*core);
         bool changed = s.phase != term->phase || !sameTarget(s.id, term->id);
-        if (shouldRecord(s, recordHistory) && !book.change(BookOp::Visit, rs(host), port, {}))
+        if (shouldRecord(s, recordHistory) && !book.visit(rs(host), port, sftpEnabled))
             notice = UiText::tr("Could not record this connection");
+        if (deferredKeySave.active) {
+            if (s.phase == Phase::Closed || !sameTarget(deferredKeySave.id, s.id)) {
+                deferredKeySave.clear();
+            } else if (s.phase == Phase::Online && s.reached_shell && accounts) {
+                QTimer::singleShot(0, this, &Page::finishDeferredKeySave);
+            }
+        }
         if (changed) {
+            if (s.phase == Phase::Closed)
+                directKey.clear();
             if (prompt)
                 prompt->reject();
             term->transition(s);

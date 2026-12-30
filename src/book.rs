@@ -6,7 +6,7 @@ use std::{
     thread,
 };
 
-type Command = (BookOp, String, u16, String);
+type Command = (BookOp, String, u16, String, bool);
 pub struct Book {
     queue: Option<mpsc::SyncSender<Command>>,
     view: Arc<Mutex<Sites>>,
@@ -44,16 +44,22 @@ fn open(root: PathBuf) -> rusqlite::Result<Connection> {
             [],
         )?;
     }
+    if !tx.column_exists(None, c"sites", c"sftp")? {
+        tx.execute(
+            "ALTER TABLE sites ADD COLUMN sftp INTEGER NOT NULL DEFAULT 1",
+            [],
+        )?;
+    }
     tx.commit()?;
     Ok(db)
 }
-fn update(db: &Connection, (op, host, port, alias): Command) -> rusqlite::Result<()> {
+fn update(db: &Connection, (op, host, port, alias, sftp): Command) -> rusqlite::Result<()> {
     let tx = db.unchecked_transaction()?;
     match op {
         BookOp::Visit => tx.execute(
-            "INSERT INTO sites(host,port,seen) VALUES (?1,?2,unixepoch())
-            ON CONFLICT(host,port) DO UPDATE SET seen=excluded.seen",
-            params![host, port],
+            "INSERT INTO sites(host,port,seen,sftp) VALUES (?1,?2,unixepoch(),?3)
+            ON CONFLICT(host,port) DO UPDATE SET seen=excluded.seen, sftp=excluded.sftp",
+            params![host, port, i64::from(sftp)],
         )?,
         BookOp::Favorite => tx.execute(
             "INSERT INTO sites(host,port,favorite,alias) VALUES (?1,?2,1,?3)
@@ -80,17 +86,20 @@ fn update(db: &Connection, (op, host, port, alias): Command) -> rusqlite::Result
     tx.commit()
 }
 fn list(db: &Connection) -> rusqlite::Result<Vec<Site>> {
-    db.prepare("SELECT host,port,favorite,seen,alias FROM sites ORDER BY seen DESC,rowid DESC")?
-        .query_map([], |r| {
-            Ok(Site {
-                host: r.get(0)?,
-                port: r.get(1)?,
-                favorite: r.get(2)?,
-                seen: r.get(3)?,
-                alias: r.get(4)?,
-            })
-        })?
-        .collect()
+    db.prepare(
+        "SELECT host,port,favorite,seen,alias,sftp FROM sites ORDER BY seen DESC,rowid DESC",
+    )?
+    .query_map([], |r| {
+        Ok(Site {
+            host: r.get(0)?,
+            port: r.get(1)?,
+            favorite: r.get(2)?,
+            seen: r.get(3)?,
+            alias: r.get(4)?,
+            sftp: r.get::<_, i64>(5)? != 0,
+        })
+    })?
+    .collect()
 }
 pub fn open_book(root: String) -> Box<Book> {
     let view = Arc::new(Mutex::new(Sites::default()));
@@ -142,7 +151,16 @@ impl Book {
         }
         self.queue
             .as_ref()
-            .is_some_and(|q| q.try_send((op, host, port, alias.into())).is_ok())
+            .is_some_and(|q| q.try_send((op, host, port, alias.into(), true)).is_ok())
+    }
+    pub fn visit(&self, host: String, port: u16, sftp: bool) -> bool {
+        if !crate::trust::valid_target(&host, port) {
+            return false;
+        }
+        self.queue.as_ref().is_some_and(|q| {
+            q.try_send((BookOp::Visit, host, port, String::new(), sftp))
+                .is_ok()
+        })
     }
     pub fn sites(&self, seen: u64) -> Sites {
         let data = self.view.lock().unwrap();
@@ -171,15 +189,19 @@ fn history_and_favorites_are_independent() {
         (BookOp::Visit, 2222),
         (BookOp::Forget, 22),
     ] {
-        update(&db, (op, "demo".into(), port, String::new())).unwrap();
+        update(&db, (op, "demo".into(), port, String::new(), true)).unwrap();
     }
     drop(db);
     let db = open(dir.path().into()).unwrap();
     let rows = list(&db).unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(rows[0].port == 2222 && rows[0].seen > 0 && !rows[0].favorite);
-    assert!(rows[1].port == 22 && rows[1].seen == 0 && rows[1].favorite);
-    update(&db, (BookOp::Unfavorite, "demo".into(), 22, String::new())).unwrap();
+    assert!(rows[0].port == 2222 && rows[0].seen > 0 && !rows[0].favorite && rows[0].sftp);
+    assert!(rows[1].port == 22 && rows[1].seen == 0 && rows[1].favorite && rows[1].sftp);
+    update(
+        &db,
+        (BookOp::Unfavorite, "demo".into(), 22, String::new(), true),
+    )
+    .unwrap();
     assert_eq!(list(&db).unwrap().len(), 1);
 }
 
@@ -195,18 +217,31 @@ fn migrate_profiles_and_clear_only_history() {
     let db = open(dir.path().into()).unwrap();
     let rows = list(&db).unwrap();
     assert_eq!(rows.len(), 2);
-    assert!(rows[1].favorite && rows[1].alias.is_empty() && rows[1].seen == 123);
-    let change =
-        |op, port, name: &str| update(&db, (op, "example.org".into(), port, name.into())).unwrap();
+    assert!(rows[1].favorite && rows[1].alias.is_empty() && rows[1].seen == 123 && rows[1].sftp);
+    let change = |op, port, name: &str| {
+        update(&db, (op, "example.org".into(), port, name.into(), true)).unwrap()
+    };
     change(BookOp::SetAlias, 22, "개발");
     change(BookOp::SetAlias, 2222, "임시");
-    change(BookOp::Visit, 22, "");
+    update(
+        &db,
+        (
+            BookOp::Visit,
+            "example.org".into(),
+            22,
+            String::new(),
+            false,
+        ),
+    )
+    .unwrap();
     change(BookOp::Favorite, 22, "");
     change(BookOp::Favorite, 443, "직접 등록");
     let rows = list(&db).unwrap();
     assert_eq!(rows[0].alias, "개발");
+    assert!(!rows[0].sftp);
     assert_eq!(rows[1].alias, "임시");
-    assert!(rows[2].seen == 0 && rows[2].favorite);
+    assert!(rows[1].sftp);
+    assert!(rows[2].seen == 0 && rows[2].favorite && rows[2].sftp);
     change(BookOp::ClearHistory, 0, "");
     drop(db);
     let db = open(dir.path().into()).unwrap();
@@ -214,9 +249,16 @@ fn migrate_profiles_and_clear_only_history() {
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r.seen == 0 && r.favorite));
     assert_eq!(rows[1].alias, "개발");
+    assert!(!rows[1].sftp);
     update(
         &db,
-        (BookOp::SetAlias, "example.org".into(), 22, String::new()),
+        (
+            BookOp::SetAlias,
+            "example.org".into(),
+            22,
+            String::new(),
+            true,
+        ),
     )
     .unwrap();
     assert!(list(&db).unwrap()[1].alias.is_empty());

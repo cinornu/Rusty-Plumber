@@ -173,29 +173,31 @@ class Window final : public QMainWindow {
         connect(a, &QAction::triggered, this, handler);
         return a;
     }
-    void begin(QString h = {}, int p = 22, EmptyPane *targetSlot = nullptr) {
+    void begin(QString h = {}, int p = 22, EmptyPane *targetSlot = nullptr, bool sftp = true) {
         QPointer<EmptyPane> slot(targetSlot);
+        DirectKeyAuth directKey;
         if (h.isEmpty()) {
-            QDialog d(this);
-            d.setWindowTitle(UiText::tr("New SSH connection"));
-            QFormLayout form(&d);
-            QLineEdit target;
-            QSpinBox number;
-            target.setPlaceholderText("server.example.org");
-            target.setMaxLength(253);
-            number.setRange(1, 65535);
-            number.setValue(22);
-            form.addRow(UiText::tr("Host"), &target);
-            form.addRow(UiText::tr("Port"), &number);
-            buttons(d, form);
+            NewSessionDialog d(this);
             if (!d.exec())
                 return;
-            h = target.text().trimmed();
-            p = number.value();
+            h = d.host();
+            p = d.port();
+            sftp = d.sftpEnabled();
+            if (d.useSshKey())
+                d.takeDirectKey(directKey);
         }
         if (!desk.confirmMemory(this, ui.pages->size()))
             return;
-        auto page = new Page(desk.root, h, p, desk.config);
+        auto page = new Page(desk.root, h, p, desk.config, sftp);
+        if (directKey.active) {
+            page->directKey.active = true;
+            page->directKey.remember = directKey.remember;
+            page->directKey.automatic = directKey.automatic;
+            page->directKey.user = directKey.user;
+            page->directKey.key = directKey.key;
+            page->directKey.passphrase = directKey.passphrase;
+            directKey.clear();
+        }
         if (!page->start(false)) {
             delete page;
             QMessageBox::warning(this, UiText::tr("Cannot connect"),
@@ -1156,6 +1158,7 @@ class Window final : public QMainWindow {
                 item->setData(Qt::UserRole + 1, s.port);
                 item->setData(Qt::UserRole + 2, s.favorite);
                 item->setData(Qt::UserRole + 3, alias);
+                item->setData(Qt::UserRole + 4, s.sftp);
             };
             if (s.seen)
                 add(ui.history, label + QDateTime::fromSecsSinceEpoch(s.seen).toString(" MM-dd HH:mm"));
@@ -1235,7 +1238,10 @@ class Window final : public QMainWindow {
     }
     void setupList(QListWidget *list) {
         connect(list, &QListWidget::itemActivated, this, [this](QListWidgetItem *item) {
-            begin(item->data(Qt::UserRole).toString(), item->data(Qt::UserRole + 1).toInt());
+            const QVariant sftpVar = item->data(Qt::UserRole + 4);
+            const bool sftp = sftpVar.isValid() ? sftpVar.toBool() : true;
+            begin(item->data(Qt::UserRole).toString(), item->data(Qt::UserRole + 1).toInt(),
+                  nullptr, sftp);
         });
         connect(list, &QWidget::customContextMenuRequested, this, [this, list](QPoint pos) {
             auto item = list->itemAt(pos);

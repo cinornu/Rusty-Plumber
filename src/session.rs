@@ -37,6 +37,7 @@ pub struct Connection {
     pub link: Arc<Link>,
     pub input: mpsc::Receiver<Vec<u8>>,
     pub size: watch::Receiver<Size>,
+    pub sftp: bool,
 }
 pub enum Reply {
     Key(oneshot::Sender<()>),
@@ -51,6 +52,7 @@ struct Progress {
 }
 pub struct Link {
     pub remote: crate::files::Remote,
+    pub sftp_enabled: bool,
     dirty: std::sync::atomic::AtomicBool,
     #[cfg(test)]
     pub(crate) changed: tokio::sync::Notify,
@@ -68,11 +70,13 @@ impl Link {
         log_config: crate::logger::LogConfig,
         host: String,
         port: u16,
+        sftp_enabled: bool,
     ) -> Self {
         Self {
             #[cfg(test)]
             changed: Default::default(),
             remote: Default::default(),
+            sftp_enabled,
             dirty: Default::default(),
             prior: Default::default(),
             status: Mutex::new(Progress {
@@ -212,6 +216,7 @@ pub struct Core {
     highlight: crate::highlight::HighlightRules,
     log_config: crate::logger::LogConfig,
     log_paused: bool,
+    sftp: bool,
 }
 fn shared_runtime() -> Arc<Runtime> {
     thread_local! {
@@ -255,6 +260,7 @@ pub fn new_core(root: String) -> Box<Core> {
             log_config.clone(),
             String::new(),
             0,
+            true,
         )),
         size: watch::channel(size).0,
         tx: mpsc::channel(1).0,
@@ -266,6 +272,7 @@ pub fn new_core(root: String) -> Box<Core> {
         highlight: crate::highlight::HighlightRules::default(),
         log_config,
         log_paused: false,
+        sftp: true,
     })
 }
 impl Core {
@@ -289,10 +296,22 @@ impl Core {
             .map(|ip| ip.to_string())
             .unwrap_or_default()
     }
+    pub fn set_sftp(&mut self, enabled: bool) {
+        self.sftp = enabled;
+    }
+    pub fn sftp_enabled(&self) -> bool {
+        self.sftp
+    }
     pub(crate) fn verified_target(&self, id: Token) -> Option<(&str, u16, String)> {
         let p = self.link.status.lock().unwrap();
         let (host, port) = self.endpoint.as_ref()?;
         (p.state.id == id && p.state.phase == Phase::Login && !p.fingerprint.is_empty())
+            .then(|| (host.as_str(), *port, p.fingerprint.clone()))
+    }
+    pub(crate) fn verified_online_target(&self, id: Token) -> Option<(&str, u16, String)> {
+        let p = self.link.status.lock().unwrap();
+        let (host, port) = self.endpoint.as_ref()?;
+        (p.state.id == id && p.state.reached_shell && !p.fingerprint.is_empty())
             .then(|| (host.as_str(), *port, p.fingerprint.clone()))
     }
     pub fn account(&self) -> String {
@@ -352,6 +371,7 @@ impl Core {
         self.endpoint = Some((host.clone(), port));
         let (tx, input) = mpsc::channel(128);
         let size = self.size.subscribe();
+        let sftp = self.sftp;
         let link = Arc::new(Link::new(
             id,
             *size.borrow(),
@@ -359,6 +379,7 @@ impl Core {
             self.log_config.clone(),
             host.clone(),
             port,
+            sftp,
         ));
         if self.log_paused {
             link.logger.lock().unwrap().set_paused(true);
@@ -404,6 +425,7 @@ impl Core {
                     link: link.clone(),
                     input,
                     size,
+                    sftp,
                 })
                 .await;
             link.close(result.err().unwrap_or_else(|| "Remote shell ended".into()));

@@ -1,112 +1,5 @@
 #pragma once
 #include "accounts.h"
-#include <QAccessibleWidget>
-
-class KeyBody final : public QPlainTextEdit {
-    bool revealed = false;
-    int mask = 0;
-
-    static QAccessibleInterface *accessibleKeyBody(const QString &, QObject *object) {
-        auto *body = dynamic_cast<KeyBody *>(object);
-        // Expose the label, but never a text interface (including AT-SPI text events).
-        return body ? new QAccessibleWidget(body, QAccessible::EditableText) : nullptr;
-    }
-
-  protected:
-    void paintEvent(QPaintEvent *event) override {
-        if (revealed || document()->isEmpty()) {
-            QPlainTextEdit::paintEvent(event);
-            return;
-        }
-        QPainter painter(viewport());
-        painter.fillRect(viewport()->rect(), palette().base());
-        painter.setPen(palette().text().color());
-        painter.drawText(viewport()->rect().adjusted(5, 4, -5, -4), Qt::AlignTop | Qt::AlignLeft,
-                         QString(mask, QChar(0x2022)));
-    }
-    QMimeData *createMimeDataFromSelection() const override {
-        return revealed ? QPlainTextEdit::createMimeDataFromSelection() : new QMimeData;
-    }
-
-    void insertFromMimeData(const QMimeData *source) override {
-        if (!source || !source->hasText())
-            return;
-        const auto inserted = source->text();
-        if (!fitsPaste(inserted))
-            return;
-        const auto cursor = textCursor();
-        auto remaining = toPlainText();
-        remaining.remove(cursor.selectionStart(), cursor.selectionEnd() - cursor.selectionStart());
-        if (remaining.toUtf8().size() + inserted.toUtf8().size() <= maxPasteBytes)
-            insertPlainText(inserted);
-    }
-
-  public:
-    static constexpr int maxPasteBytes = 1024 * 1024;
-    static bool fitsPaste(const QString &text) {
-        return text.size() <= maxPasteBytes && text.toUtf8().size() <= maxPasteBytes;
-    }
-
-    KeyBody() {
-        static const bool factoryInstalled = [] {
-            QAccessible::installFactory(accessibleKeyBody);
-            return true;
-        }();
-        Q_UNUSED(factoryInstalled);
-        // The base constructor may have cached Qt's default editable interface.
-        if (auto *iface = QAccessible::queryAccessibleInterface(this);
-            iface && iface->textInterface())
-            QAccessible::deleteAccessibleInterface(QAccessible::uniqueId(iface));
-        setObjectName("keyBody");
-        setUndoRedoEnabled(false);
-        setAcceptDrops(false);
-        setTabChangesFocus(true);
-        setFixedHeight(fontMetrics().height() * 5 + 12);
-        setAccessibleName(UiText::tr("Private key"));
-        showBody(false);
-        connect(this, &QPlainTextEdit::textChanged, this, [this] {
-            const int previous = mask;
-            do {
-                mask = QRandomGenerator::global()->bounded(8, 17);
-            } while (mask == previous);
-            viewport()->update();
-        });
-    }
-    void showBody(bool show) {
-        revealed = show;
-        setContextMenuPolicy(show ? Qt::DefaultContextMenu : Qt::NoContextMenu);
-        setVerticalScrollBarPolicy(show ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
-        setInputMethodHints(show ? Qt::ImhNone
-                                 : Qt::ImhHiddenText | Qt::ImhSensitiveData | Qt::ImhNoPredictiveText);
-        ensureCursorVisible();
-        viewport()->update();
-    }
-};
-
-class KeyEye final : public QToolButton {
-    void paintEvent(QPaintEvent *event) override {
-        QToolButton::paintEvent(event);
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.translate(rect().center());
-        p.setPen(QPen(palette().color(QPalette::ButtonText), 1.6, Qt::SolidLine, Qt::RoundCap));
-        QPainterPath eye;
-        eye.moveTo(-9, 0);
-        eye.quadTo(0, -11, 9, 0);
-        eye.quadTo(0, 11, -9, 0);
-        p.drawPath(eye);
-        p.drawEllipse(QPointF(), 2.5, 2.5);
-        if (isChecked())
-            p.drawLine(-8, -8, 8, 8);
-    }
-
-  public:
-    KeyEye() {
-        setObjectName("showKey");
-        setCheckable(true);
-        setFixedSize(30, 28);
-    }
-};
 
 class SignIn final : public QDialog {
     QLineEdit *user;
@@ -134,7 +27,7 @@ class SignIn final : public QDialog {
         eye->setChecked(false);
         file.clear();
         body->clear();
-        body->setPlaceholderText(UiText::tr("Type or paste a private key"));
+        body->setPlaceholderText(UiText::tr("Input is hidden."));
         secret->setText({});
     }
 
@@ -223,7 +116,7 @@ class SignIn final : public QDialog {
             toggle->setEnabled(!useSaved);
             remember->setEnabled(!useSaved);
             if (useSaved)
-                user->setText(saved->currentText());
+                user->setText(saved->currentData(Qt::UserRole + 1).toString());
             validate();
         });
         auto box = buttons(*this, *form);
@@ -242,13 +135,15 @@ class SignIn final : public QDialog {
             clearKey();
             form->setRowVisible(keys, useKey);
             remember->setChecked(false);
-            remember->setVisible(!useKey);
-            automatic->setVisible(!useKey);
+            remember->setText(useKey ? UiText::tr("Save account (includes SSH key / encrypted)")
+                                     : UiText::tr("Save username and password"));
+            remember->setVisible(true);
+            automatic->setVisible(true);
             saved->setVisible(!useKey && saved->count() > 1);
             unlock->setVisible(!useKey && unlock->property("available").toBool());
             label->setText(useKey ? UiText::tr("Key passphrase") : UiText::tr("Password"));
             secret->setAccessibleName(label->text());
-            secret->setPlaceholderText(useKey ? UiText::tr("Optional") : QString());
+            secret->setPlaceholderText(QString());
             toggle->setIcon(
                 style()->standardIcon(useKey ? QStyle::SP_ArrowDown : QStyle::SP_ArrowRight));
             validate();
@@ -268,7 +163,7 @@ class SignIn final : public QDialog {
             else if (!file.isEmpty()) {
                 file.clear();
                 secret->setText({});
-                body->setPlaceholderText(UiText::tr("Type or paste a private key"));
+                body->setPlaceholderText(UiText::tr("Input is hidden."));
             }
             validate();
         });
@@ -310,8 +205,13 @@ class SignIn final : public QDialog {
             setProperty("accountDialog", vault.unlocked());
             while (saved->count() > 1)
                 saved->removeItem(1);
-            for (const auto &profile : vault.choices(core, id))
-                saved->addItem(qs(profile.user), QVariant::fromValue<qulonglong>(profile.id));
+            for (const auto &profile : vault.choices(core, id)) {
+                const QString name = qs(profile.user);
+                const QString label =
+                    profile.is_key ? name + QStringLiteral(" (SSH Key)") : name;
+                saved->addItem(label, QVariant::fromValue<qulonglong>(profile.id));
+                saved->setItemData(saved->count() - 1, name, Qt::UserRole + 1);
+            }
             saved->setVisible(saved->count() > 1);
             bool locked = vault.initialized() && !vault.unlocked();
             unlock->setProperty("available", locked);
@@ -342,7 +242,7 @@ class SignIn final : public QDialog {
                 return false;
             if (saved->currentIndex() > 0)
                 return vault.use_account(core, id, saved->currentData().toULongLong());
-            if (!remember->isChecked() || toggle->isChecked())
+            if (!remember->isChecked())
                 return sendLogin(core, id);
             if (!access.unlock(parentWidget())) {
                 if (core.state().phase != Phase::Login)
@@ -351,6 +251,15 @@ class SignIn final : public QDialog {
                 remember->setChecked(false);
                 refresh();
                 continue;
+            }
+            if (toggle->isChecked()) {
+                auto key = (file.isEmpty() ? body->toPlainText() : file).toUtf8();
+                const bool sent = vault.remember_key_login(
+                    core, id, rs(user->text()), rust::String(key.constData(), key.size()),
+                    !file.isEmpty(), takeSecret(*secret), automatic->isChecked());
+                key.fill(0);
+                clearKey();
+                return sent;
             }
             return vault.remember_login(core, id, rs(user->text()), takeSecret(*secret),
                                         automatic->isChecked());

@@ -366,6 +366,12 @@ fn verify_local_download_target(
 }
 impl Core {
     pub fn panel(&self, revision: u64) -> Panel {
+        if !self.link.sftp_enabled {
+            return Panel {
+                disabled: true,
+                ..Panel::default()
+            };
+        }
         let p = self.link.remote.panel.lock().unwrap();
         Panel {
             entries: if revision != p.revision {
@@ -379,6 +385,7 @@ impl Core {
             filename: p.filename.clone(),
             busy: p.busy,
             stale: p.stale,
+            disabled: false,
             transfer: p.transfer,
             complete: p.complete,
             done: p.done,
@@ -393,6 +400,9 @@ impl Core {
         name: String,
         local: String,
     ) -> bool {
+        if !self.link.sftp_enabled {
+            return false;
+        }
         let state = self.state();
         if state.id != id || state.phase != Phase::Online {
             return false;
@@ -509,6 +519,9 @@ impl Core {
         expected_dirs: Vec<bool>,
         local_dir: String,
     ) -> bool {
+        if !self.link.sftp_enabled {
+            return false;
+        }
         let state = self.state();
         if state.id != id || state.phase != Phase::Online {
             return false;

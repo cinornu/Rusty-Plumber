@@ -2189,9 +2189,11 @@ inline bool Window::check() {
         toggle->click();
         settleLogin();
         if (unlock->isVisible() || remember->isChecked() || automatic->isChecked() ||
-            remember->isVisible() || automatic->isVisible() || user->text() != "demo" ||
-            !secret->text().isEmpty() || submit->isEnabled() || !body->isVisible() || eye->isChecked() ||
-            eye->isEnabled() || secret->accessibleName() != "키 암호" || toggle->text() != "SSH 키" ||
+            !remember->isVisible() || !automatic->isVisible() ||
+            remember->text() != UiText::tr("Save account (includes SSH key / encrypted)") ||
+            user->text() != "demo" || !secret->text().isEmpty() || submit->isEnabled() ||
+            !body->isVisible() || eye->isChecked() || eye->isEnabled() ||
+            secret->accessibleName() != "키 암호" || toggle->text() != "SSH 키" ||
             secret->pos() != passwordPos || toggle->x() >= secret->x() || body->y() <= toggle->y() ||
             signIn.height() <= collapsed) {
             return uiCheckFailed(__LINE__);
@@ -4179,6 +4181,79 @@ inline bool Window::check() {
             return uiCheckFailed(__LINE__);
 #endif
         std::puts("PASS AI API default-off, status button, sanitize/cap, revoke, cleanup");
+    }
+    // New SSH connection dialog (1.5x collapsed + >/< SSH key panel + SFTP toggle) & SFTP-disabled FilePanel
+    {
+        NewSessionDialog ns(this);
+        auto host = ns.findChild<QLineEdit *>("newSessionHost");
+        auto port = ns.findChild<QSpinBox *>("newSessionPort");
+        auto sftp = ns.findChild<QCheckBox *>("newSessionSftp");
+        auto toggle = ns.findChild<QToolButton *>("sshKeyToggle");
+        auto panel = ns.findChild<QFrame *>("sshKeyPanel");
+        auto hint = ns.findChild<QFrame *>("sshKeyHintBox");
+        auto keyUser = ns.findChild<QLineEdit *>("newSessionKeyUser");
+        auto keyBody = ns.findChild<QPlainTextEdit *>("newSessionKeyBody");
+        auto keyPass = ns.findChild<QLineEdit *>("newSessionKeyPass");
+        auto saveAcc = ns.findChild<QCheckBox *>("newSessionSaveAccount");
+        auto autoLog = ns.findChild<QCheckBox *>("newSessionAutoLogin");
+        auto okBtn = ns.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+        if (!host || !port || !sftp || !toggle || !panel || !hint || !keyUser || !keyBody ||
+            !keyPass || !saveAcc || !autoLog || !okBtn)
+            return uiCheckFailed(__LINE__);
+        ns.show();
+        QApplication::processEvents();
+        if (!sftp->isChecked() || toggle->text() != ">" || panel->isVisible() || hint->isVisible() ||
+            saveAcc->isChecked() || autoLog->isEnabled() || ns.width() < 400 || ns.height() < 220 ||
+            keyUser->placeholderText() != UiText::tr("e.g., user, root") ||
+            keyBody->placeholderText() != UiText::tr("Input is hidden.") ||
+            !keyPass->placeholderText().isEmpty())
+            return uiCheckFailed(__LINE__);
+        const int collapsedW = ns.width();
+        toggle->click();
+        QApplication::processEvents();
+        if (toggle->text() != "<" || !panel->isVisible() || !hint->isVisible() ||
+            ns.width() <= collapsedW + 250 || okBtn->isEnabled())
+            return uiCheckFailed(__LINE__);
+        host->setText("192.168.1.209");
+        keyUser->setText("root");
+        keyBody->setPlainText("-----BEGIN OPENSSH PRIVATE KEY-----\nTEST\n-----END OPENSSH PRIVATE KEY-----");
+        keyPass->setText("pass");
+        saveAcc->click();
+        if (!autoLog->isEnabled() || !okBtn->isEnabled())
+            return uiCheckFailed(__LINE__);
+        autoLog->click();
+        sftp->click();
+        DirectKeyAuth auth;
+        ns.takeDirectKey(auth);
+        if (!auth.active || !auth.remember || !auth.automatic || auth.user != "root" ||
+            !auth.key.contains("TEST") || auth.passphrase != "pass" || ns.sftpEnabled())
+            return uiCheckFailed(__LINE__);
+        auth.clear();
+        toggle->click();
+        QApplication::processEvents();
+        if (toggle->text() != ">" || panel->isVisible() || hint->isVisible() ||
+            ns.width() >= collapsedW + 50)
+            return uiCheckFailed(__LINE__);
+        ns.hide();
+
+        // Verify FilePanel renders disabled state cleanly when Core SFTP is OFF
+        auto coreNoSftp = new_core(rs(desk.root));
+        coreNoSftp->set_sftp(false);
+        FilePanel disabledPanel(*coreNoSftp);
+        State online{};
+        online.id = Token{1, 1};
+        online.phase = Phase::Online;
+        disabledPanel.bind(online, "[nosftp.example:22]");
+        auto panelMsg = disabledPanel.findChildren<QLabel *>();
+        bool foundDisabledMsg = false;
+        for (auto *lbl : panelMsg) {
+            if (lbl->text() == UiText::tr("SFTP connection is disabled for this session."))
+                foundDisabledMsg = true;
+        }
+        auto *panelEditor = disabledPanel.findChild<QLineEdit *>();
+        if (!foundDisabledMsg || !panelEditor || panelEditor->isEnabled())
+            return uiCheckFailed(__LINE__);
+        std::puts("PASS NewSessionDialog (1.5x, >/< SSH key panel, SFTP toggle) & disabled FilePanel");
     }
     std::puts(
         "PASS tab wheel, fallback font, clipboard, RP Sans, sign-in modes, licenses, file drag, "

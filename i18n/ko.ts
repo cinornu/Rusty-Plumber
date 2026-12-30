@@ -2737,5 +2737,110 @@ Please review the content carefully before approving.</source>
         <source>Some previous settings will be reset.</source>
         <translation>일부 이전 설정 값들을 초기화합니다.</translation>
     </message>
+    <message>
+        <source>OK</source>
+        <translation>확인</translation>
+    </message>
+    <message>
+        <source>Input is hidden.</source>
+        <translation>입력 내용은 가려집니다.</translation>
+    </message>
+    <message>
+        <source>SSH private key</source>
+        <translation>SSH 개인 키</translation>
+    </message>
+    <message>
+        <source>The selected file is empty.</source>
+        <translation>선택한 파일이 비어 있습니다.</translation>
+    </message>
+    <message>
+        <source>Close SSH key connection panel</source>
+        <translation>SSH 키 접속 패널 닫기</translation>
+    </message>
+    <message>
+        <source>Open SSH key connection panel</source>
+        <translation>SSH 키 접속 패널 열기</translation>
+    </message>
+    <message>
+        <source>SSH key connection mode enabled</source>
+        <translation>SSH 키 접속 모드 활성화</translation>
+    </message>
+    <message>
+        <source>After verifying the host key, authentication will be attempted directly with the specified SSH private key without a separate sign-in prompt.</source>
+        <translation>호스트 키 확인 후, 별도의 로그인 절차 없이
+지정된 SSH 개인 키로 인증을 시도합니다.</translation>
+    </message>
+    <message>
+        <source>Connect SFTP</source>
+        <translation>SFTP 연결</translation>
+    </message>
+    <message>
+        <source>SSH key connection</source>
+        <translation>SSH 키 접속</translation>
+    </message>
+    <message>
+        <source>e.g., user, root</source>
+        <translation>예: user, root</translation>
+    </message>
+    <message>
+        <source>SSH private key (PEM / OpenSSH)</source>
+        <translation>SSH 개인 키 (PEM / OpenSSH)</translation>
+    </message>
+    <message>
+        <source>Load key file...</source>
+        <translation>키 파일 불러오기...</translation>
+    </message>
+    <message>
+        <source>Key passphrase (optional)</source>
+        <translation>키 암호문 (선택)</translation>
+    </message>
+    <message>
+        <source>Save account (includes SSH key / encrypted)</source>
+        <translation>계정 저장 (SSH 키 포함 / 암호화 적용)</translation>
+    </message>
+    <message>
+        <source>Automatic sign-in (when sole account)</source>
+        <translation>자동 로그인 (단독 계정일 때)</translation>
+    </message>
+    <message>
+        <source>* When saved, this account is listed as 'SSH Key' under Security → SSH accounts.</source>
+        <translation>* 저장 시 보안 → SSH 계정 관리에 'SSH Key'로 등록됩니다.</translation>
+    </message>
+    <message>
+        <source>Edit saved SSH key account</source>
+        <translation>저장된 SSH 키 계정 편집</translation>
+    </message>
+    <message>
+        <source>New SSH private key (PEM / OpenSSH)</source>
+        <translation>새 SSH 개인 키 (PEM / OpenSSH)</translation>
+    </message>
+    <message>
+        <source>Leave the private key blank to keep the existing key.</source>
+        <translation>비워 두면 기존 개인 키를 유지합니다.</translation>
+    </message>
+    <message>
+        <source>New key passphrase (optional)</source>
+        <translation>새 키 암호문 (선택)</translation>
+    </message>
+    <message>
+        <source>Remove saved passphrase</source>
+        <translation>저장된 키 암호문 제거</translation>
+    </message>
+    <message>
+        <source>Authentication</source>
+        <translation>인증 방식</translation>
+    </message>
+    <message>
+        <source>SSH Key</source>
+        <translation>SSH Key</translation>
+    </message>
+    <message>
+        <source>SFTP disabled</source>
+        <translation>SFTP 비활성화</translation>
+    </message>
+    <message>
+        <source>SFTP connection is disabled for this session.</source>
+        <translation>이 세션에서는 SFTP 연결이 꺼져 있습니다.</translation>
+    </message>
 </context>
 </TS>

@@ -584,6 +584,13 @@ class FilePanel final : public QWidget {
             reset(s.phase == Phase::Closed && same && window()->focusWidget() == editor);
         id = s.id;
         endpoint = address;
+        if (!core.sftp_enabled()) {
+            reset(false);
+            setConnection(UiText::tr("SFTP disabled"));
+            message->setText(UiText::tr("SFTP connection is disabled for this session."));
+            message->setVisible(true);
+            return;
+        }
         setConnection(s.phase == Phase::Closed ? UiText::tr("SFTP disconnected")
                                                : UiText::tr("SFTP waiting"));
         if (s.phase == Phase::Online)
@@ -606,6 +613,13 @@ class FilePanel final : public QWidget {
     }
     void refresh() { displayPanel(core.panel(revision)); }
     void displayPanel(const Panel &p) {
+        if (p.disabled || !core.sftp_enabled()) {
+            reset(false);
+            setConnection(UiText::tr("SFTP disabled"));
+            message->setText(UiText::tr("SFTP connection is disabled for this session."));
+            message->setVisible(true);
+            return;
+        }
         if (revision != p.revision) {
             if (dragging)
                 QDrag::cancel();
