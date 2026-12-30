@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 license = "GPL-3.0-only"
 
+[features]
+default = ["self-test"]
+self-test = []
+
 [dependencies]
 aho-corasick = "1"
 alacritty_terminal = { version = "0.26", default-features = false }
@@ -39,7 +43,10 @@ debug = 1
 opt-level = 3
 
 [profile.release]
-opt-level = 3
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+
+[profile.release.package.argon2]
+opt-level = 3

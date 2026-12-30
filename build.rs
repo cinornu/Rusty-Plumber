@@ -145,7 +145,7 @@ fn static_qt_i18n_qrc() -> Option<std::path::PathBuf> {
     println!("cargo:rerun-if-changed={}", absolute.display());
     let qrc_path = std::path::Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("qt_i18n.qrc");
     let qrc_body = format!(
-        "<RCC>\n  <qresource prefix=\"/qt-i18n\">\n    <file alias=\"qtbase_ko.qm\">{}</file>\n  </qresource>\n</RCC>\n",
+        "<RCC>\n  <qresource prefix=\"/qt-i18n\">\n    <file alias=\"qtbase_ko.qm\" compression-algorithm=\"zlib\" compress=\"8\" threshold=\"1\">{}</file>\n  </qresource>\n</RCC>\n",
         xml_escape_path(&absolute)
     );
     if std::fs::read_to_string(&qrc_path).ok().as_deref() != Some(qrc_body.as_str()) {
@@ -154,6 +154,12 @@ fn static_qt_i18n_qrc() -> Option<std::path::PathBuf> {
     Some(qrc_path)
 }
 fn main() {
+    let self_test = std::env::var_os("CARGO_FEATURE_SELF_TEST").is_some();
+    if self_test {
+        // CXX-Qt 0.10 compares feature names literally; Cargo replaces hyphens with underscores.
+        // SAFETY: This runs before starting any threads in the build script.
+        unsafe { std::env::set_var("CARGO_FEATURE_SELF-TEST", "1") };
+    }
     println!("cargo:rerun-if-env-changed=QMAKE");
     println!("cargo:rerun-if-env-changed=RP_QT_TRANSLATIONS_DIR");
     println!("cargo:rerun-if-env-changed=RP_REQUIRE_QT_I18N");
@@ -178,18 +184,23 @@ fn main() {
     let static_crt = std::env::var("CARGO_CFG_TARGET_FEATURE")
         .map(|f| f.split(',').any(|t| t.trim() == "crt-static"))
         .unwrap_or(false);
-    let builder = if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
-        unsafe {
-            builder.cc_builder(move |cc| {
+    let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    unsafe {
+        builder.cc_builder(move |cc| {
+            if self_test {
+                cc.define("RP_SELF_TEST", Some("1"));
+            }
+            if msvc {
                 cc.flag("/utf-8");
                 cc.flag("/EHsc");
                 if static_crt {
                     cc.static_crt(true);
                 }
-            })
-        }
-    } else {
-        builder
-    };
-    builder.build();
+            } else if !self_test && cc.get_compiler().is_like_gnu() {
+                // Generated CXX Vec constructors initialize `this` through a Rust FFI call.
+                cc.flag("-Wno-maybe-uninitialized");
+            }
+        })
+    }
+    .build();
 }

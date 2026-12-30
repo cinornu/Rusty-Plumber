@@ -8,6 +8,7 @@ param(
     [switch] $StaticQt,
     [switch] $StaticCrt,
     [switch] $AllowMissingQtTranslations,
+    [switch] $NoSelfTest,
     [switch] $CheckParser
 )
 
@@ -563,6 +564,7 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         }
 
         $options = @('--locked', '--target', $target, '--target-dir', $out)
+        if ($NoSelfTest) { $options += '--no-default-features' }
         $config = 'debug'
         if ($Mode -eq 'release') {
             $config = 'release'
@@ -586,7 +588,7 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         $env:QT_QPA_PLATFORM_PLUGIN_PATH = $null
         $env:QT_QPA_PLATFORM = 'offscreen'
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-        Invoke-PackagedSelfTest $app $stage
+        if (!$NoSelfTest) { Invoke-PackagedSelfTest $app $stage }
         $env:QT_QPA_PLATFORM = $oldPlatform
         Invoke-VerifyInstall $app $stage $appVersion
         Write-Host "Verify install passed (rusty-plumber $appVersion)"
@@ -621,6 +623,7 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         }
         $out = Join-Path $root 'target'
         $options = @('--locked', '--target', $target, '--target-dir', $out)
+        if ($NoSelfTest) { $options += '--no-default-features' }
         $config = 'debug'
         if ($Mode -eq 'release') {
             $config = 'release'
@@ -663,7 +666,7 @@ QTPLUGIN = qwindows qoffscreen qjpeg
         $env:QT_PLUGIN_PATH = $stage
         $env:QT_QPA_PLATFORM = 'offscreen'
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-        Invoke-PackagedSelfTest $app $stage
+        if (!$NoSelfTest) { Invoke-PackagedSelfTest $app $stage }
         Remove-Item -LiteralPath "$stage/platforms/qoffscreen.dll" -Force
         $env:QT_QPA_PLATFORM = $oldPlatform
         Invoke-VerifyInstall $app $stage $appVersion

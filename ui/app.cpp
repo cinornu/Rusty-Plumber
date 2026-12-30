@@ -1,3 +1,8 @@
+#if !defined(RP_SELF_TEST) && defined(__GNUC__) && !defined(__clang__)
+// Keep the GCC warning enabled for handwritten code; build.rs suppresses CXX's false positive.
+#pragma GCC diagnostic warning "-Wmaybe-uninitialized"
+#endif
+
 #include "page.h"
 #include "art.h"
 #include "layout.h"
@@ -2099,7 +2104,9 @@ class Window final : public QMainWindow {
                 failed.append(p->address());
         }
     }
+#ifdef RP_SELF_TEST
     bool check();
+#endif
 };
 inline void Workspace::scheduleAiPrompt(Window *preferred) {
     if (aiPromptOpen || quitting || modalDialogOpen() || ai->status().locked)
@@ -2167,7 +2174,9 @@ inline bool dispatchCopyChord(QWidget *focus, bool repeat) {
     return true;
 }
 #include "recovery.h"
+#ifdef RP_SELF_TEST
 #include "checks.h"
+#endif
 #ifdef Q_OS_WIN
 class WindowsCopyInput final : public QAbstractNativeEventFilter {
     bool nativeEventFilter(const QByteArray &type, void *message, qintptr *result) override {
@@ -2204,6 +2213,12 @@ class WindowsCopyInput final : public QAbstractNativeEventFilter {
 };
 #endif
 int32_t run_ui(bool test, bool safe) {
+#ifndef RP_SELF_TEST
+    if (test) {
+        std::fputs("Rusty Plumber: --self-test is not available in this build\n", stderr);
+        return 2;
+    }
+#endif
     int argc = 1;
     char name[] = "rusty-plumber";
     char *argv[] = {name, nullptr};
@@ -2254,6 +2269,7 @@ int32_t run_ui(bool test, bool safe) {
     app.setFont(uiFont);
     applyWorkspaceTheme(app);
     QObject::connect(&app, &QGuiApplication::focusWindowChanged, &app, [] { wake(); });
+#ifdef RP_SELF_TEST
     std::unique_ptr<QTemporaryDir> dir;
     if (test) {
         dir = std::make_unique<QTemporaryDir>();
@@ -2261,6 +2277,9 @@ int32_t run_ui(bool test, bool safe) {
             return 2;
     }
     const QString root = test ? dir->path() : qs(resolved_root());
+#else
+    const QString root = qs(resolved_root());
+#endif
     if (root.isEmpty())
         return 2;
     QJsonObject cfg;
@@ -2275,10 +2294,13 @@ int32_t run_ui(bool test, bool safe) {
     }
     languages.select(cfg["language"].toString());
     Accounts accounts(root, cfg["lock_minutes"].toInt());
+#ifdef RP_SELF_TEST
     if (test) {
         if (cfg["font"].toString().isEmpty())
             cfg["font"] = Theme::initialMonoFamily();
-    } else if (!cfg["complete"].toBool() &&
+    } else
+#endif
+    if (!cfg["complete"].toBool() &&
                !configure(nullptr, root, cfg, {}, {},
                           [&accounts](QWidget *parent) { return accounts.prepareOutput(parent); },
                           nullptr,
@@ -2289,13 +2311,18 @@ int32_t run_ui(bool test, bool safe) {
     languages.select(cfg["language"].toString());
     accounts.setMinutes(cfg["lock_minutes"].toInt());
     Workspace desk{root, cfg, open_book(rs(root)), languages, accounts, new_ai_hub(rs(root)),
-                   test ? new_test_update_hub(rs(root)) : new_update_hub(rs(root))};
+#ifdef RP_SELF_TEST
+                   test ? new_test_update_hub(rs(root)) :
+#endif
+                   new_update_hub(rs(root))};
+#ifdef RP_SELF_TEST
     if (test) {
         Window window(desk);
         window.show();
         app.processEvents();
         return window.check() ? 0 : 1;
     }
+#endif
     desk.updater->set_config(quint8(cfg["update_mode"].toInt(1)),
                              cfg["last_update_check"].toInteger(0),
                              cfg["last_update_attempt"].toInteger(0));

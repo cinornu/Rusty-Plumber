@@ -369,7 +369,7 @@ jobs:
           }
           $qmake = Join-Path $env:QT_PREFIX 'bin\qmake.exe'
           $staticCrt = ($env:CRT_MODE -eq 'mt')
-          & pwsh -NoProfile -File scripts\build-windows.ps1 release -Qmake $qmake -StaticQt -StaticCrt:$staticCrt
+          & pwsh -NoProfile -File scripts\build-windows.ps1 release -Qmake $qmake -StaticQt -StaticCrt:$staticCrt -NoSelfTest
           if ($LASTEXITCODE -ne 0) { throw "Release build failed ($LASTEXITCODE)" }
           $zipDest = "target\rusty-plumber-$env:TAG-windows-x64-portable.zip"
           Copy-Item -LiteralPath 'target\rusty-plumber-windows-x64-static-release.zip' -Destination $zipDest -Force
@@ -501,16 +501,17 @@ jobs:
             export RP_UPDATE_PUBKEY_HEX="$PUBKEY_HEX"
             export RP_UPDATE_CHANNEL="$CHANNEL"
           fi
-          sh scripts/build.sh release
-          BIN="target/release/rusty-plumber"
+          sh scripts/build.sh test
           for scale in 1 1.5 2; do
-            QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR="$scale" "$BIN" --self-test
+            QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR="$scale" target/debug/rusty-plumber --self-test
           done
-          "$BIN" --verify-install
           sh scripts/check.sh loopback
           sh scripts/check.sh openssh
           sh scripts/check.sh sftp
           sh scripts/check.sh fish
+          RP_NO_SELF_TEST=1 sh scripts/build.sh release
+          BIN="target/release/rusty-plumber"
+          "$BIN" --verify-install
 
           STAGE="target/linux-x64-release-stage"
           OUT="target/rusty-plumber-${TAG}-linux-x64.tar.gz"

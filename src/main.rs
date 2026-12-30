@@ -29,8 +29,14 @@ mod update;
 mod vault;
 use session::{Core, SearchSource, new_core};
 use settings::{load_settings, parse_art, store_settings};
-use update::{UpdateHub, new_test_update_hub, new_update_hub};
+#[cfg(feature = "self-test")]
+use update::new_test_update_hub;
+use update::{UpdateHub, new_update_hub};
 use vault::{MasterJob, Vault, new_vault};
+
+// Keep the Rust test helper available without generating a C++ bridge for it in slim builds.
+#[cfg(not(feature = "self-test"))]
+const _: fn(String) -> Box<UpdateHub> = update::new_test_update_hub;
 
 #[cxx_qt::bridge]
 mod ffi {
@@ -245,6 +251,7 @@ mod ffi {
     extern "Rust" {
         type UpdateHub;
         fn new_update_hub(root: String) -> Box<UpdateHub>;
+        #[cfg(feature = "self-test")]
         fn new_test_update_hub(root: String) -> Box<UpdateHub>;
         fn set_config(self: &UpdateHub, mode: u8, last_check: i64, last_attempt: i64);
         fn set_log_dir(self: &UpdateHub, dir: String);
@@ -546,6 +553,10 @@ fn run() -> io::Result<i32> {
             })
             .collect::<io::Result<Vec<_>>>()?;
         let options = parse_options(args.into_iter())?;
+        if !cfg!(feature = "self-test") && options.test {
+            eprintln!("Rusty Plumber: --self-test is not available in this build");
+            return Ok(2);
+        }
         if options.verify_install {
             // Minimal post-update load/version check for detached updater helper (no GUI window).
             println!("rusty-plumber {}", app_version());
