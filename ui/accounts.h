@@ -50,7 +50,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                              UiText::tr("Could not confirm account changes. Check the saved accounts, "
                                         "other running copies and folder permissions."));
     }
-    bool master(QWidget *parent, bool change, bool startup = false) {
+    bool master(QWidget *parent, bool change) {
         if (!available) {
             QMessageBox::warning(
                 parent, UiText::tr("SSH accounts"),
@@ -65,8 +65,6 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         pages.addWidget(&confirmation);
         QFormLayout form(&input);
         const bool exists = vault->initialized();
-        if (startup && !exists)
-            return false;
         const bool unlocking = exists && !change;
         auto title = change   ? UiText::tr("Change master password")
                      : exists ? UiText::tr("Unlock")
@@ -110,11 +108,8 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         controls->addWidget(&box);
         form.addRow(controls);
         reset.setVisible(exists);
-        if (startup) {
-            box.button(QDialogButtonBox::Ok)->setText(UiText::tr("Sign in"));
-            box.button(QDialogButtonBox::Cancel)->setText(UiText::tr("Cancel"));
+        if (unlocking)
             current.setFocus();
-        }
         QVBoxLayout confirmLayout(&confirmation);
         auto question = new QLabel(UiText::tr("Are you sure you want to reset?"));
         question->setObjectName("resetQuestion");
@@ -383,10 +378,6 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                 }
             }
         }
-    }
-    void startupLogin() {
-        if (vault->initialized() && !vault->unlocked())
-            master(nullptr, false, true);
     }
     bool unlock(QWidget *parent) { return vault->unlocked() || master(parent, false); }
     void changeMasterPassword(QWidget *parent) {

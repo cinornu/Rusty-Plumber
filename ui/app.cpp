@@ -2337,8 +2337,6 @@ int32_t run_ui(bool test, bool safe) {
             w->refreshStatus();
     };
     syncAiLocks();
-    accounts.startupLogin();
-    syncAiLocks();
     if (cfg["ai_api_enabled"].toBool(false)) {
         if (!desk.ai->set_enabled(true)) {
             const auto st = desk.ai->status();

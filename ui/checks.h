@@ -715,7 +715,6 @@ inline bool Window::check() {
         auto &access = desk.accounts;
         if (!vaultStatus->isHidden() || !vaultSeparator->isHidden())
             return uiCheckFailed(__LINE__);
-        access.startupLogin();
         bool checked = false;
         dialogs.inspect = [&](QDialog *d) {
             auto next = d->findChild<QLineEdit *>("newMaster");
@@ -736,6 +735,10 @@ inline bool Window::check() {
         if (!access.unlock(this) || !checked || !access.vault->initialized())
             return uiCheckFailed(__LINE__);
         access.lock();
+        renderStatus();
+        if (access.vault->unlocked() || vaultStatus->isHidden() ||
+            vaultStatus->text() != UiText::tr("Locked · Unlock"))
+            return uiCheckFailed(__LINE__);
         for (bool signIn : {false, true}) {
             checked = false;
             dialogs.inspect = [&](QDialog *d) {
@@ -744,17 +747,11 @@ inline bool Window::check() {
                 auto statusLbl = d->findChild<QLabel *>("masterStatus");
                 auto reset = d->findChild<QPushButton *>("resetMaster");
                 auto box = d->findChild<QDialogButtonBox *>();
-                QStringList visible;
-                for (auto button : d->findChildren<QPushButton *>())
-                    if (button->isVisible())
-                        visible << button->text();
                 if (!input || !promptLbl || !statusLbl || !reset || !box ||
                     d->windowTitle() != "잠금 해제" ||
                     promptLbl->text() != "마스터 비밀번호를 입력해야 잠금을 해제할 수 있습니다." ||
                     input->accessibleName() != "비밀번호" ||
-                    input->echoMode() != QLineEdit::NoEcho || !reset->isVisible() ||
-                    visible.size() != 3 || !visible.contains("초기화") ||
-                    !visible.contains("로그인") || !visible.contains("취소")) {
+                    input->echoMode() != QLineEdit::NoEcho || !reset->isVisible()) {
                     d->reject();
                     return;
                 }
@@ -769,8 +766,9 @@ inline bool Window::check() {
                 input->setText("synthetic master");
                 box->button(signIn ? QDialogButtonBox::Ok : QDialogButtonBox::Cancel)->click();
             };
-            access.startupLogin();
-            if (!checked || access.vault->unlocked() != signIn || !access.vault->initialized())
+            const bool unlocked = access.unlock(this);
+            if (!checked || unlocked != signIn || access.vault->unlocked() != signIn ||
+                !access.vault->initialized())
                 return uiCheckFailed(__LINE__);
         }
         renderStatus();
