@@ -152,7 +152,16 @@ class Page final : public QWidget {
         return changed;
     }
     QString address() const { return siteAddress(host, port); }
-    QSplitter *group() const { return qobject_cast<QSplitter *>(parentWidget()); }
+    QSplitter *group() const {
+        QSplitter *top = nullptr;
+        for (QWidget *w = parentWidget(); w; w = w->parentWidget()) {
+            if (auto *s = qobject_cast<QSplitter *>(w); s && s->objectName() == "panes")
+                top = s;
+            else
+                break;
+        }
+        return top;
+    }
     void showHeading(const QString &title, bool active) {
         if (!group()) {
             if (!heading->isHidden()) {

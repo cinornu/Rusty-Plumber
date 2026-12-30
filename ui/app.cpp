@@ -1,6 +1,7 @@
 #include "page.h"
 #include "art.h"
 #include "layout.h"
+#include "split.h"
 #include "theme.h"
 #include "search.h"
 #include "hostkeys.h"
@@ -102,7 +103,9 @@ class Window final : public QMainWindow {
     bool floating = false;
     QPointer<Window> origin;
     QByteArray mainGeometry;
-    QAction *reconnect, *stop, *save, *previous, *favorite, *search;
+    QAction *reconnect, *stop, *save, *previous, *favorite, *search, *splitAction;
+    QPointer<QSplitter> emptySplitGroup;
+    QPointer<SplitPicker> splitPicker;
     QLabel *stats, *status, *recoveryStatus, *logStatus, *rainbowStatus;
     QFrame *vaultSeparator, *vaultRightSeparator;
     QToolButton *vaultStatus, *aiStatus, *updateStatus;
@@ -162,7 +165,8 @@ class Window final : public QMainWindow {
         connect(a, &QAction::triggered, this, handler);
         return a;
     }
-    void begin(QString h = {}, int p = 22) {
+    void begin(QString h = {}, int p = 22, EmptyPane *targetSlot = nullptr) {
+        QPointer<EmptyPane> slot(targetSlot);
         if (h.isEmpty()) {
             QDialog d(this);
             d.setWindowTitle(UiText::tr("New SSH connection"));
@@ -191,6 +195,8 @@ class Window final : public QMainWindow {
             return;
         }
         adopt(page);
+        if (slot)
+            placePageInEmptyPane(page, slot);
         wake();
     }
     void output(Page *page, QString message) {
@@ -292,6 +298,8 @@ class Window final : public QMainWindow {
     void previewTab(int index, bool active) {
         auto p = pages.value(index);
         if (!p || p->locked || p != current())
+            return;
+        if (p->group() && !collectEmptyPanes(p->group()).isEmpty())
             return;
         QScopedValueRollback<bool> guardFocus(switching, true);
         if (floating) {
@@ -476,6 +484,159 @@ class Window final : public QMainWindow {
         else
             ui.tabs->setCurrentIndex(tabIndexForPage(p));
     }
+    QSplitter *makePaneSplitter(Qt::Orientation direction) {
+        auto group = new QSplitter(direction);
+        group->setObjectName("panes");
+        connect(group, &QSplitter::splitterMoved, this, [this] { desk.changed(); });
+        group->setHandleWidth(1);
+        group->setChildrenCollapsible(false);
+        return group;
+    }
+    static QList<Page *> collectSplitPages(QSplitter *root) {
+        QList<Page *> list;
+        if (!root)
+            return list;
+        auto walk = [&](auto &&self, QSplitter *s) -> void {
+            for (int i = 0; i < s->count(); ++i) {
+                QWidget *w = s->widget(i);
+                if (auto *p = dynamic_cast<Page *>(w))
+                    list.append(p);
+                else if (auto *sub = qobject_cast<QSplitter *>(w);
+                         sub && sub->objectName() == "panes")
+                    self(self, sub);
+            }
+        };
+        walk(walk, root);
+        return list;
+    }
+    static QList<EmptyPane *> collectEmptyPanes(QSplitter *root) {
+        QList<EmptyPane *> list;
+        if (!root)
+            return list;
+        auto walk = [&](auto &&self, QSplitter *s) -> void {
+            for (int i = 0; i < s->count(); ++i) {
+                QWidget *w = s->widget(i);
+                if (auto *e = dynamic_cast<EmptyPane *>(w))
+                    list.append(e);
+                else if (auto *sub = qobject_cast<QSplitter *>(w);
+                         sub && sub->objectName() == "panes")
+                    self(self, sub);
+            }
+        };
+        walk(walk, root);
+        return list;
+    }
+    static int countSplitLeaves(QSplitter *root) {
+        if (!root)
+            return 0;
+        int total = 0;
+        for (int i = 0; i < root->count(); ++i) {
+            QWidget *w = root->widget(i);
+            if (auto *sub = qobject_cast<QSplitter *>(w); sub && sub->objectName() == "panes")
+                total += countSplitLeaves(sub);
+            else
+                ++total;
+        }
+        return total;
+    }
+    static QSplitter *rootSplitGroup(QWidget *w) {
+        QSplitter *top = nullptr;
+        for (QWidget *cur = w ? w->parentWidget() : nullptr; cur; cur = cur->parentWidget()) {
+            if (auto *s = qobject_cast<QSplitter *>(cur); s && s->objectName() == "panes")
+                top = s;
+            else
+                break;
+        }
+        return top;
+    }
+    QSplitter *currentSplitGroup() const {
+        if (auto p = current(); p && p->group())
+            return p->group();
+        if (auto *s = qobject_cast<QSplitter *>(ui.pages->currentWidget());
+            s && s->objectName() == "panes")
+            return s;
+        return nullptr;
+    }
+    static SplitPreset detectSplitPreset(QSplitter *group) {
+        if (!group)
+            return SplitPreset::Single;
+        auto isSub = [](QWidget *w) {
+            auto *s = qobject_cast<QSplitter *>(w);
+            return s && s->objectName() == "panes" ? s : nullptr;
+        };
+        if (group->orientation() == Qt::Horizontal && group->count() == 2) {
+            if (!isSub(group->widget(0))) {
+                if (auto *right = isSub(group->widget(1));
+                    right && right->orientation() == Qt::Vertical && right->count() == 2 &&
+                    !isSub(right->widget(0)) && !isSub(right->widget(1)))
+                    return SplitPreset::LeftMainRight2;
+                if (!isSub(group->widget(1)))
+                    return SplitPreset::Horizontal2;
+            }
+        } else if (group->orientation() == Qt::Vertical && group->count() == 2) {
+            auto *top = isSub(group->widget(0));
+            auto *bot = isSub(group->widget(1));
+            if (!top && !bot)
+                return SplitPreset::Vertical2;
+            if (!top && bot && bot->orientation() == Qt::Horizontal && bot->count() == 2 &&
+                !isSub(bot->widget(0)) && !isSub(bot->widget(1)))
+                return SplitPreset::TopMainBottom2;
+            if (top && bot && top->orientation() == Qt::Horizontal &&
+                bot->orientation() == Qt::Horizontal && top->count() == 2 && bot->count() == 2)
+                return SplitPreset::Grid2x2;
+        } else if (group->orientation() == Qt::Horizontal && group->count() == 3 &&
+                   !isSub(group->widget(0)) && !isSub(group->widget(1)) && !isSub(group->widget(2))) {
+            return SplitPreset::Horizontal3;
+        }
+        return group->orientation() == Qt::Vertical ? SplitPreset::Vertical2
+                                                    : SplitPreset::Horizontal2;
+    }
+    EmptyPane *makeEmptyPane() {
+        auto *slot = new EmptyPane;
+        slot->closeRequested = [this](EmptyPane *s) { removeEmptyPane(s); };
+        slot->connectRequested = [this](EmptyPane *s) { begin({}, 22, s); };
+        return slot;
+    }
+    void pruneSplitTree(QSplitter *root) {
+        if (!root)
+            return;
+        auto pruneChildren = [](auto &&self, QSplitter *parent) -> void {
+            for (int i = parent->count() - 1; i >= 0; --i) {
+                auto *sub = qobject_cast<QSplitter *>(parent->widget(i));
+                if (!sub || sub->objectName() != "panes")
+                    continue;
+                self(self, sub);
+                if (sub->count() == 0) {
+                    sub->setParent(nullptr);
+                    delete sub;
+                } else if (sub->count() == 1) {
+                    const auto sizes = parent->sizes();
+                    QWidget *only = sub->widget(0);
+                    only->setParent(nullptr);
+                    sub->setParent(nullptr);
+                    parent->insertWidget(i, only);
+                    only->show();
+                    delete sub;
+                    parent->setSizes(sizes);
+                }
+            }
+        };
+        pruneChildren(pruneChildren, root);
+        const auto realPages = collectSplitPages(root);
+        const int leaves = countSplitLeaves(root);
+        if (leaves <= 1) {
+            for (auto *p : realPages) {
+                ui.pages->addWidget(p);
+                p->showHeading({}, false);
+            }
+            if (emptySplitGroup == root)
+                emptySplitGroup.clear();
+            ui.pages->removeWidget(root);
+            delete root;
+        } else if (realPages.isEmpty()) {
+            emptySplitGroup = root;
+        }
+    }
     void splitPage(Page *page, Page *other, Qt::Orientation direction) {
         if (!pages.contains(page) || !pages.contains(other) || page->locked || other->locked ||
             page == other || other->group() || page->prompt || other->prompt ||
@@ -484,11 +645,7 @@ class Window final : public QMainWindow {
         QScopedValueRollback<bool> guardFocus(switching, true);
         auto group = page->group();
         if (!group) {
-            group = new QSplitter(direction);
-            group->setObjectName("panes");
-            connect(group, &QSplitter::splitterMoved, this, [this] { desk.changed(); });
-            group->setHandleWidth(1);
-            group->setChildrenCollapsible(false);
+            group = makePaneSplitter(direction);
             ui.pages->addWidget(group);
             ui.pages->removeWidget(page);
             group->addWidget(page);
@@ -501,59 +658,248 @@ class Window final : public QMainWindow {
         focusPage(page);
     }
     Page *leaveGroup(Page *page) {
-        auto group = page->group();
-        if (!group)
+        auto root = page->group();
+        if (!root)
             return nullptr;
-        auto restore = [this](Page *p) {
-            ui.pages->addWidget(p);
-            p->showHeading({}, false);
-        };
-        restore(page);
-        auto neighbor = static_cast<Page *>(group->widget(0));
-        if (group->count() == 1) {
-            restore(neighbor);
-            delete group;
-        }
+        Page *neighbor = nullptr;
+        for (auto *cand : collectSplitPages(root))
+            if (cand != page) {
+                neighbor = cand;
+                break;
+            }
+        ui.pages->addWidget(page);
+        page->showHeading({}, false);
+        pruneSplitTree(root);
         return neighbor;
     }
-    void splitMenu(QMenu &menu, Page *page) {
-        auto addChoices = [&](const QString &name, Qt::Orientation direction) {
-            auto choices = menu.addMenu(name);
-            for (int i = 0; i < pages.size(); ++i) {
-                auto other = pages.at(i);
-                if (other == page || other->locked || other->group())
-                    continue;
-                const auto label = QString("#%1  ").arg(i + 1) + other->address();
-                choices->addAction(
-                    label, this, [this, a = QPointer<Page>(page), b = QPointer<Page>(other), direction] {
-                        if (a && b)
-                            splitPage(a, b, direction);
-                    });
+    void placePageInEmptyPane(Page *page, EmptyPane *slot) {
+        if (!page || !slot || !pages.contains(page) || page->locked || page->prompt ||
+            page->term->previewDialog)
+            return;
+        auto *parentSplit = qobject_cast<QSplitter *>(slot->parentWidget());
+        auto *rootGroup = rootSplitGroup(slot);
+        if (!parentSplit || !rootGroup)
+            return;
+        QScopedValueRollback<bool> guardFocus(switching, true);
+        if (auto *oldGroup = page->group()) {
+            if (oldGroup == rootGroup) {
+                if (auto *oldParent = qobject_cast<QSplitter *>(page->parentWidget())) {
+                    const int oldIdx = oldParent->indexOf(page);
+                    const auto oldParentSizes = oldParent->sizes();
+                    auto *replacement = makeEmptyPane();
+                    oldParent->replaceWidget(oldIdx, replacement);
+                    replacement->show();
+                    oldParent->setSizes(oldParentSizes);
+                }
+            } else {
+                leaveGroup(page);
             }
-            choices->setEnabled(!choices->isEmpty());
-        };
-        if (auto group = page->group()) {
-            addChoices(UiText::tr("Add pane"), group->orientation());
-            QPointer<Page> target(page);
-            menu.addAction(UiText::tr("Switch split direction"), this, [this, target] {
-                if (target && pages.contains(target) && target->group()) {
-                    auto group = target->group();
-                    group->setOrientation(group->orientation() == Qt::Horizontal ? Qt::Vertical
-                                                                                 : Qt::Horizontal);
-                    focusPage(target);
-                }
-            });
-            menu.addAction(UiText::tr("Unsplit"), this, [this, target] {
-                if (target && pages.contains(target) && target->group()) {
-                    QScopedValueRollback<bool> guardFocus(switching, true);
-                    leaveGroup(target);
-                    focusPage(target);
-                }
-            });
-        } else {
-            addChoices(UiText::tr("Split side by side"), Qt::Horizontal);
-            addChoices(UiText::tr("Split top and bottom"), Qt::Vertical);
         }
+        const int idx = parentSplit->indexOf(slot);
+        if (idx < 0)
+            return;
+        const auto oldSizes = parentSplit->sizes();
+        ui.pages->removeWidget(page);
+        parentSplit->replaceWidget(idx, page);
+        slot->hide();
+        slot->deleteLater();
+        page->show();
+        parentSplit->setSizes(oldSizes);
+        if (emptySplitGroup == rootGroup)
+            emptySplitGroup.clear();
+        focusPage(page);
+        desk.changed();
+    }
+    void assignTabToEmptyPane(Window *sourceWindow, int sourcePageIndex, EmptyPane *slot) {
+        if (!sourceWindow || !slot || &sourceWindow->desk != &desk)
+            return;
+        auto *p = sourceWindow->pages.value(sourcePageIndex);
+        if (!p || p->locked || p->prompt || p->term->previewDialog)
+            return;
+        if (sourceWindow == this) {
+            placePageInEmptyPane(p, slot);
+            return;
+        }
+        QPointer<EmptyPane> slotGuard(slot);
+        Page *moved = sourceWindow->take(sourcePageIndex);
+        if (sourceWindow->pages.isEmpty() && sourceWindow->ui.tabs->count() <= sourceWindow->homeOffset()) {
+            desk.opened.removeOne(sourceWindow);
+            for (auto other : desk.opened)
+                if (other->origin == sourceWindow)
+                    other->origin = this;
+            desk.changed();
+            sourceWindow->hide();
+            sourceWindow->deleteLater();
+        } else if (desk.outputEnabled() &&
+                   std::any_of(sourceWindow->pages.cbegin(), sourceWindow->pages.cend(),
+                               [](Page *page) { return page->locked; })) {
+            desk.refreshAccess();
+        }
+        setFloating(false);
+        adopt(moved);
+        if (slotGuard)
+            placePageInEmptyPane(moved, slotGuard);
+        if (isMinimized())
+            showNormal();
+        raise();
+        activateWindow();
+    }
+    void removeEmptyPane(EmptyPane *slot) {
+        auto *root = rootSplitGroup(slot);
+        if (!root)
+            return;
+        QScopedValueRollback<bool> guardFocus(switching, true);
+        slot->setParent(nullptr);
+        slot->hide();
+        slot->deleteLater();
+        pruneSplitTree(root);
+        selectPage();
+    }
+    void applySplitPreset(SplitPreset preset) {
+        auto *activeGroup = currentSplitGroup();
+        QScopedValueRollback<bool> guardFocus(switching, true);
+        if (preset == SplitPreset::Single) {
+            if (!activeGroup)
+                return;
+            Page *focusTarget = current();
+            const auto existing = collectSplitPages(activeGroup);
+            if (!focusTarget && !existing.isEmpty())
+                focusTarget = existing.first();
+            for (auto *p : existing) {
+                ui.pages->addWidget(p);
+                p->showHeading({}, false);
+            }
+            if (emptySplitGroup == activeGroup)
+                emptySplitGroup.clear();
+            ui.pages->removeWidget(activeGroup);
+            delete activeGroup;
+            if (focusTarget)
+                focusPage(focusTarget);
+            else
+                selectPage();
+            return;
+        }
+        QList<Page *> existing;
+        Page *focusTarget = current();
+        if (activeGroup) {
+            existing = collectSplitPages(activeGroup);
+            for (auto *p : existing) {
+                ui.pages->addWidget(p);
+                p->showHeading({}, false);
+            }
+            if (emptySplitGroup == activeGroup)
+                emptySplitGroup.clear();
+            ui.pages->removeWidget(activeGroup);
+            delete activeGroup;
+        } else if (focusTarget && !focusTarget->locked && !focusTarget->prompt &&
+                   !focusTarget->term->previewDialog) {
+            existing.append(focusTarget);
+        }
+        if (emptySplitGroup) {
+            ui.pages->removeWidget(emptySplitGroup);
+            delete emptySplitGroup;
+            emptySplitGroup.clear();
+        }
+        int nextIdx = 0;
+        auto takeSlot = [&]() -> QWidget * {
+            while (nextIdx < existing.size()) {
+                Page *p = existing.at(nextIdx++);
+                if (!p || p->locked || p->prompt || p->term->previewDialog)
+                    continue;
+                ui.pages->removeWidget(p);
+                p->show();
+                return p;
+            }
+            return makeEmptyPane();
+        };
+        QSplitter *root = nullptr;
+        switch (preset) {
+        case SplitPreset::Horizontal2:
+            root = makePaneSplitter(Qt::Horizontal);
+            root->addWidget(takeSlot());
+            root->addWidget(takeSlot());
+            root->setSizes({1000, 1000});
+            break;
+        case SplitPreset::Vertical2:
+            root = makePaneSplitter(Qt::Vertical);
+            root->addWidget(takeSlot());
+            root->addWidget(takeSlot());
+            root->setSizes({1000, 1000});
+            break;
+        case SplitPreset::Horizontal3:
+            root = makePaneSplitter(Qt::Horizontal);
+            root->addWidget(takeSlot());
+            root->addWidget(takeSlot());
+            root->addWidget(takeSlot());
+            root->setSizes({1000, 1000, 1000});
+            break;
+        case SplitPreset::LeftMainRight2: {
+            root = makePaneSplitter(Qt::Horizontal);
+            root->addWidget(takeSlot());
+            auto *right = makePaneSplitter(Qt::Vertical);
+            right->addWidget(takeSlot());
+            right->addWidget(takeSlot());
+            right->setSizes({1000, 1000});
+            root->addWidget(right);
+            root->setSizes({1000, 1000});
+            break;
+        }
+        case SplitPreset::TopMainBottom2: {
+            root = makePaneSplitter(Qt::Vertical);
+            root->addWidget(takeSlot());
+            auto *bottom = makePaneSplitter(Qt::Horizontal);
+            bottom->addWidget(takeSlot());
+            bottom->addWidget(takeSlot());
+            bottom->setSizes({1000, 1000});
+            root->addWidget(bottom);
+            root->setSizes({1000, 1000});
+            break;
+        }
+        case SplitPreset::Grid2x2: {
+            root = makePaneSplitter(Qt::Vertical);
+            auto *top = makePaneSplitter(Qt::Horizontal);
+            top->addWidget(takeSlot());
+            top->addWidget(takeSlot());
+            top->setSizes({1000, 1000});
+            auto *bot = makePaneSplitter(Qt::Horizontal);
+            bot->addWidget(takeSlot());
+            bot->addWidget(takeSlot());
+            bot->setSizes({1000, 1000});
+            root->addWidget(top);
+            root->addWidget(bot);
+            root->setSizes({1000, 1000});
+            break;
+        }
+        case SplitPreset::Single:
+            return;
+        }
+        ui.pages->addWidget(root);
+        const auto placed = collectSplitPages(root);
+        if (placed.isEmpty()) {
+            emptySplitGroup = root;
+            ui.pages->setCurrentWidget(root);
+            selectPage();
+        } else {
+            Page *target = (focusTarget && placed.contains(focusTarget)) ? focusTarget : placed.first();
+            focusPage(target);
+        }
+    }
+    void showSplitPicker() {
+        if (!splitPicker) {
+            splitPicker = new SplitPicker(this);
+            splitPicker->chosen = [this](SplitPreset preset) {
+                applySplitPreset(preset);
+                activateWindow();
+                if (auto p = current())
+                    p->focusContent();
+            };
+        }
+        if (splitPicker->isVisible()) {
+            splitPicker->hide();
+            return;
+        }
+        QWidget *anchor = splitAction ? ui.tools->widgetForAction(splitAction) : nullptr;
+        splitPicker->showBelow(anchor, detectSplitPreset(currentSplitGroup()));
     }
     void populateTabMenu(QMenu &menu, Page *page) {
         const auto id = page->core->state().id;
@@ -589,8 +935,6 @@ class Window final : public QMainWindow {
                            });
         }
         menu.addSeparator();
-        splitMenu(menu, page);
-        menu.addSeparator();
         menu.addAction(UiText::tr("Duplicate tab"), this, [this, page, valid] {
             if (valid())
                 begin(page->host, page->port);
@@ -617,7 +961,9 @@ class Window final : public QMainWindow {
         QScopedValueRollback<bool> guardFocus(switching, true);
         for (auto other : pages)
             other->term->setInputTarget(other == p);
-        QWidget *view = p ? static_cast<QWidget *>(p) : ui.pages->widget(0);
+        QWidget *view = p ? static_cast<QWidget *>(p)
+                          : (emptySplitGroup ? static_cast<QWidget *>(emptySplitGroup.data())
+                                             : ui.pages->widget(0));
         if (onLockedGroup())
             view = lockedView;
         if (p && p->group())
@@ -649,6 +995,10 @@ class Window final : public QMainWindow {
         previous->setEnabled(p && (online || closed) && p->term->id.attempt > 1);
         stop->setEnabled(phase != Phase::Idle && !closed);
         favorite->setEnabled(online || closed);
+        if (splitAction) {
+            const bool isSplit = currentSplitGroup() != nullptr;
+            splitAction->setText(isSplit ? UiText::tr("Unsplit") : UiText::tr("Split view"));
+        }
         status->setText(p ? status->fontMetrics().elidedText(p->address(), Qt::ElideMiddle, 175) +
                                 " · " + p->label
                           : UiText::tr("Idle"));
@@ -928,6 +1278,13 @@ class Window final : public QMainWindow {
             if (language != selected) {
                 language = selected;
                 captions.refresh();
+                if (splitPicker) {
+                    delete splitPicker;
+                    splitPicker.clear();
+                }
+                for (auto *w : ui.pages->findChildren<QWidget *>())
+                    if (auto *empty = dynamic_cast<EmptyPane *>(w))
+                        empty->retranslate();
                 if (hasHomeTab()) {
                     ui.tabs->setTabText(0, UiText::tr("Home"));
                     ui.tabs->setTabToolTip(0, UiText::tr("Double-click Home to toggle RAINBOW MODE"));
@@ -1081,6 +1438,14 @@ class Window final : public QMainWindow {
             if (p && changeSite(BookOp::Favorite, p->host, p->port))
                 ui.book->setCurrentIndex(1);
         });
+        splitAction = new QAction(toolIcon(Tool::Split), UiText::tr("Split view"), this);
+        splitAction->setObjectName("splitViewAction");
+        connect(splitAction, &QAction::triggered, this, [this] {
+            if (currentSplitGroup())
+                applySplitPreset(SplitPreset::Single);
+            else
+                showSplitPicker();
+        });
         auto prefs = action(QT_TRANSLATE_NOOP("UiText", "Settings"), Tool::Settings, [this] {
             const bool wasEnabled = desk.enabled(), hadOutput = desk.outputEnabled();
             if (configure(this, desk.root, desk.config,
@@ -1097,7 +1462,7 @@ class Window final : public QMainWindow {
         });
         prefs->setObjectName("preferences");
         ui = buildLayout(*this, captions,
-                         {add, reconnect, stop, save, search, previous, favorite, prefs});
+                         {add, reconnect, stop, save, search, previous, favorite, splitAction, prefs});
         auto security = captions.bind(menuBar()->addMenu(QString()),
                                       QT_TRANSLATE_NOOP("UiText", "Security"), "title");
         auto keys =
@@ -1213,6 +1578,13 @@ class Window final : public QMainWindow {
             auto *p = dynamic_cast<Page *>(w);
             return p && !p->locked ? tabIndexForPage(p) : -1;
         };
+        ui.tabs->shouldDeferSwitch = [this](int tab) {
+            auto *group = currentSplitGroup();
+            if (!group || collectEmptyPanes(group).isEmpty())
+                return false;
+            auto *p = pageAtTab(tab);
+            return p && !p->locked;
+        };
         ui.tabs->preview = [this](int i, bool active) {
             if (const int page = pageIndexForTab(i); page >= 0)
                 previewTab(page, active);
@@ -1225,6 +1597,14 @@ class Window final : public QMainWindow {
                 detach(page, point);
             } else if (auto dest = dynamic_cast<Window *>(target->window()); dest && dest != this)
                 returnTab(page, dest);
+        };
+        ui.tabs->moveTabToSlot = [this](int i, QWidget *slotWidget) {
+            const int page = pageIndexForTab(i);
+            auto *slot = dynamic_cast<EmptyPane *>(slotWidget);
+            if (page < 0 || !slot)
+                return;
+            if (auto *dest = dynamic_cast<Window *>(slot->window()))
+                dest->assignTabToEmptyPane(this, page, slot);
         };
         connect(ui.dock, &QToolButton::clicked, this, [this] {
             if (const int page = pageIndexForTab(ui.tabs->currentIndex()); page >= 0)

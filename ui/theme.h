@@ -193,6 +193,7 @@ enum class Tool {
     Search,
     History,
     Favorite,
+    Split,
     Settings,
     Session,
     Star,
@@ -271,6 +272,11 @@ inline QIcon toolIcon(Tool tool) {
                                         {5, 9.4},
                                         {1.5, 6.2},
                                         {6, 5.7}});
+                break;
+            case Tool::Split:
+                p.drawRoundedRect(QRectF(1.5, 2.5, 13, 11), 1.5, 1.5);
+                p.drawLine(QPointF(8, 2.5), QPointF(8, 13.5));
+                p.drawLine(QPointF(8, 8), QPointF(14.5, 8));
                 break;
             case Tool::Settings:
                 p.drawLine(3, 4, 13, 4);

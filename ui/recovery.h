@@ -52,6 +52,21 @@ inline QJsonArray Workspace::capture() const {
         const auto values = split->sizes();
         return QJsonArray{values.value(0), values.value(1)};
     };
+    auto collectSplitPages = [](QSplitter *root) {
+        QList<Page *> list;
+        auto walk = [&](auto &&self, QSplitter *s) -> void {
+            for (int i = 0; i < s->count(); ++i) {
+                QWidget *w = s->widget(i);
+                if (auto *p = dynamic_cast<Page *>(w))
+                    list.append(p);
+                else if (auto *sub = qobject_cast<QSplitter *>(w);
+                         sub && sub->objectName() == "panes")
+                    self(self, sub);
+            }
+        };
+        walk(walk, root);
+        return list;
+    };
     for (auto w : included) {
         const auto rect = w->normalGeometry().isValid() ? w->normalGeometry() : w->geometry();
         QJsonArray tabs;
@@ -65,15 +80,22 @@ inline QJsonArray Workspace::capture() const {
             auto split = p->group();
             if (split && !groups.contains(split))
                 groups.insert(split, int(tabs.size()));
-            const int position = split ? split->indexOf(p) : -1;
             int order = split ? 0 : -1;
-            for (int k = 0; k < position; ++k)
-                if (static_cast<Page *>(split->widget(k))->recoverable)
-                    ++order;
-            const auto weights = split && split->property("lockedSizes").isValid()
-                                     ? split->property("lockedSizes").value<QList<int>>()
-                                 : split ? split->sizes()
-                                         : QList<int>();
+            int weight = 0;
+            if (split) {
+                const auto members = collectSplitPages(split);
+                for (auto *member : members) {
+                    if (member == p)
+                        break;
+                    if (member->recoverable)
+                        ++order;
+                }
+                const int position = p->parentWidget() == split ? split->indexOf(p) : -1;
+                const auto weights = split->property("lockedSizes").isValid()
+                                         ? split->property("lockedSizes").value<QList<int>>()
+                                         : split->sizes();
+                weight = position >= 0 ? weights.value(position) : 1000;
+            }
             tabs.append(QJsonObject{{"host", p->host},
                                     {"output", outputEnabled() ? p->outputId : QString()},
                                     {"port", p->port},
@@ -81,7 +103,7 @@ inline QJsonArray Workspace::capture() const {
                                     {"color", p->tabColor.isValid() ? p->tabColor.name() : QString()},
                                     {"group", groups.value(split, -1)},
                                     {"order", order},
-                                    {"weight", weights.value(position)},
+                                    {"weight", weight},
                                     {"vertical", split && split->orientation() == Qt::Vertical}});
         }
         layout.append(QJsonObject{{"rect", QJsonArray{rect.x(), rect.y(), rect.width(), rect.height()}},

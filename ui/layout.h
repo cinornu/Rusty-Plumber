@@ -8,16 +8,20 @@ class SessionTabs final : public NoWheelTabBar {
         explicit TabData(SessionTabs *bar) : owner(bar) { setData(mime, QByteArray("1")); }
     };
     int pressed = -1;
+    int deferredClick = -1;
     QPoint start;
     bool cancelled = false;
     QPointer<SessionTabs> destination;
+    QPointer<QWidget> dropSlot;
 
   public:
     bool dragging = false;
     std::function<QPointer<QWidget>(int)> tabTarget;
     std::function<int(QWidget *)> tabIndexOf;
+    std::function<bool(int)> shouldDeferSwitch;
     std::function<void(int, bool)> preview;
     std::function<void(int, SessionTabs *, QPoint)> moveTabTo;
+    std::function<void(int, QWidget *)> moveTabToSlot;
     SessionTabs() {
         setDrawBase(false);
         setObjectName("sessionTabs");
@@ -37,6 +41,13 @@ class SessionTabs final : public NoWheelTabBar {
     void receive(QDropEvent *event) {
         if (auto from = source(event)) {
             from->destination = this;
+            event->setDropAction(Qt::MoveAction);
+            event->accept();
+        }
+    }
+    void receiveSlot(QWidget *slot, QDropEvent *event) {
+        if (auto from = source(event); from && slot) {
+            from->dropSlot = slot;
             event->setDropAction(Qt::MoveAction);
             event->accept();
         }
@@ -63,11 +74,28 @@ class SessionTabs final : public NoWheelTabBar {
         QTabBar::paintEvent(event);
     }
     void mousePressEvent(QMouseEvent *e) override {
+        deferredClick = -1;
         pressed = e->button() == Qt::LeftButton ? tabAt(e->pos()) : -1;
         if (pressed >= 0 &&
             (tabData(pressed).toString() == "locked" || tabData(pressed).toString() == "home"))
             pressed = -1;
         start = e->pos();
+        if (pressed >= 0 && pressed != currentIndex() && shouldDeferSwitch &&
+            shouldDeferSwitch(pressed)) {
+            bool onTabButton = false;
+            for (auto side : {QTabBar::LeftSide, QTabBar::RightSide}) {
+                if (auto btn = tabButton(pressed, side);
+                    btn && btn->isVisible() && btn->geometry().contains(e->pos())) {
+                    onTabButton = true;
+                    break;
+                }
+            }
+            if (!onTabButton) {
+                deferredClick = pressed;
+                e->accept();
+                return;
+            }
+        }
         QTabBar::mousePressEvent(e);
     }
     void mouseMoveEvent(QMouseEvent *e) override {
@@ -76,6 +104,7 @@ class SessionTabs final : public NoWheelTabBar {
             QTabBar::mouseMoveEvent(e);
             return;
         }
+        deferredClick = -1;
         const int index = std::exchange(pressed, -1);
         const QPointer<QWidget> dragged = tabTarget ? tabTarget(index) : QPointer<QWidget>();
         if (tabTarget && !dragged)
@@ -85,6 +114,7 @@ class SessionTabs final : public NoWheelTabBar {
         drag->setPixmap(grab(tabRect(index)));
         drag->setHotSpot(start - tabRect(index).topLeft());
         destination.clear();
+        dropSlot.clear();
         cancelled = false;
         dragging = true;
         if (preview)
@@ -100,11 +130,16 @@ class SessionTabs final : public NoWheelTabBar {
             (tabTarget && tabIndexOf) ? (dragged ? tabIndexOf(dragged) : -1) : index;
         if (preview && currentIdx >= 0 && currentIdx < count())
             preview(currentIdx, false);
-        if (!cancelled && destination != this && moveTabTo && currentIdx >= 0 &&
+        if (!cancelled && dropSlot && moveTabToSlot && currentIdx >= 0 &&
             currentIdx < count() && tabData(currentIdx).toString() != "locked" &&
-            tabData(currentIdx).toString() != "home" &&
-            (destination || action == Qt::IgnoreAction))
+            tabData(currentIdx).toString() != "home") {
+            moveTabToSlot(currentIdx, dropSlot);
+        } else if (!cancelled && destination != this && moveTabTo && currentIdx >= 0 &&
+                   currentIdx < count() && tabData(currentIdx).toString() != "locked" &&
+                   tabData(currentIdx).toString() != "home" &&
+                   (destination || action == Qt::IgnoreAction)) {
             moveTabTo(currentIdx, destination, QCursor::pos());
+        }
     }
     bool eventFilter(QObject *object, QEvent *event) override {
         if (dragging &&
@@ -115,6 +150,12 @@ class SessionTabs final : public NoWheelTabBar {
     }
     void mouseReleaseEvent(QMouseEvent *e) override {
         pressed = -1;
+        const int pending = std::exchange(deferredClick, -1);
+        if (pending >= 0 && e->button() == Qt::LeftButton && tabAt(e->pos()) == pending) {
+            setCurrentIndex(pending);
+            e->accept();
+            return;
+        }
         QTabBar::mouseReleaseEvent(e);
     }
     void dragEnterEvent(QDragEnterEvent *event) override {
@@ -145,10 +186,13 @@ inline Layout buildLayout(QMainWindow &w, Captions &captions, const QList<QActio
     bar->setIconSize({16, 16});
     bar->addActions(actions.mid(0, 3));
     bar->addSeparator();
-    bar->addActions(actions.mid(3, 4));
+    bar->addActions(actions.mid(3, 5));
     bar->addSeparator();
-    bar->addActions(actions.mid(7));
+    bar->addActions(actions.mid(8));
     bar->widgetForAction(actions.first())->setObjectName("connect");
+    if (actions.size() > 7)
+        if (auto *splitWidget = bar->widgetForAction(actions.at(7)))
+            splitWidget->setObjectName("splitView");
     auto outer = new QSplitter(Qt::Horizontal);
     auto left = new QSplitter(Qt::Vertical);
     outer->setObjectName("workspace");

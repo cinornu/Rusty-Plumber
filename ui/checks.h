@@ -2052,27 +2052,46 @@ inline bool Window::check() {
     if (homeIcon.pixelColor(8, 2).red() < 230 || homeIcon.pixelColor(3, 11).green() < 230 ||
         homeIcon.pixelColor(6, 9).blue() <= homeIcon.pixelColor(6, 9).red())
         return uiCheckFailed(__LINE__);
-    auto splitAction = [&](Page *page, QString title) {
-        QMenu menu;
-        populateTabMenu(menu, page);
-        auto action = menuAction(menu, title);
-        if (!action || !action->isEnabled())
-            return false;
-        if (auto choices = action->menu())
-            action = choices->actions().first();
-        action->trigger();
-        return true;
-    };
     activateWindow();
     qApp->processEvents();
     settleActivation(*this);
-    if (!splitAction(first, "좌우 분할"))
+    // Tab right-click menu must no longer contain split items.
+    {
+        QMenu tabMenu;
+        populateTabMenu(tabMenu, first);
+        for (const char *removed :
+             {"좌우 분할", "상하 분할", "분할 영역 추가", "분할 방향 전환", "분할 해제"}) {
+            if (menuAction(tabMenu, QString::fromUtf8(removed)))
+                return uiCheckFailed(__LINE__);
+        }
+    }
+    auto *splitBtn = ui.tools->findChild<QWidget *>("splitView");
+    if (!splitBtn || splitAction->text() != "창 분할")
         return uiCheckFailed(__LINE__);
+    focusPage(first);
+    splitAction->trigger();
+    if (!splitPicker || !splitPicker->isVisible() ||
+        splitPicker->findChildren<QAbstractButton *>().size() != 6)
+        return uiCheckFailed(__LINE__);
+    auto *h2Card = splitPicker->findChild<QAbstractButton *>("splitPreset_h2");
+    if (!h2Card)
+        return uiCheckFailed(__LINE__);
+    h2Card->click();
     auto group = first->group();
+    auto h2Empties = collectEmptyPanes(group);
+    if (!group || group->orientation() != Qt::Horizontal || h2Empties.size() != 1 ||
+        splitAction->text() != "분할 해제" || !ui.tabs->shouldDeferSwitch(tabIndexForPage(second)))
+        return uiCheckFailed(__LINE__);
+    ui.tabs->moveTabToSlot(tabIndexForPage(second), h2Empties.first());
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    activateWindow();
+    qApp->processEvents();
+    settleActivation(*this);
+    focusPage(first);
     if (!group || group != second->group() || group->orientation() != Qt::Horizontal ||
-        !first->isVisible() || !second->isVisible() || current() != first ||
-        !first->heading->text().contains("[test-a:22]") || !second->heading->isVisible() ||
-        ui.files->currentWidget() != first->files)
+        !collectEmptyPanes(group).isEmpty() || !first->isVisible() || !second->isVisible() ||
+        current() != first || !first->heading->text().contains("[test-a:22]") ||
+        !second->heading->isVisible() || ui.files->currentWidget() != first->files)
         return uiCheckFailed(__LINE__);
     qApp->processEvents();
     group->setSizes({3 * group->width() / 5, 2 * group->width() / 5});
@@ -2118,9 +2137,13 @@ inline bool Window::check() {
     frames.next = 0;
     dispatchFrames();
     if (first->term->requests != leftFrames + 1 || second->term->requests != rightFrames + 1 ||
-        frames.dirty || !splitAction(first, "분할 방향 전환") || group->orientation() != Qt::Vertical ||
-        !splitAction(second, "분할 해제") || current() != second || first->group() || second->group() ||
-        !second->heading->isHidden() || first->isVisible() || !second->isVisible())
+        frames.dirty || splitAction->text() != "분할 해제")
+        return uiCheckFailed(__LINE__);
+    focusPage(second);
+    // Triggering toolbar Unsplit button dissolves split and reverts button text to "창 분할".
+    splitAction->trigger();
+    if (current() != second || first->group() || second->group() || !second->heading->isHidden() ||
+        first->isVisible() || !second->isVisible() || splitAction->text() != "창 분할")
         return uiCheckFailed(__LINE__);
     const auto hiddenFrames = first->term->requests;
     first->term->dirty();
@@ -2132,9 +2155,11 @@ inline bool Window::check() {
         return uiCheckFailed(__LINE__);
     auto third = new Page(desk.root, first->host, first->port, config);
     adopt(third);
-    if (!splitAction(second, "상하 분할") || !second->group() ||
-        second->group()->orientation() != Qt::Vertical || !splitAction(first, "분할 영역 추가") ||
-        !third->group() || third->group() != first->group() || third->group()->count() != 3)
+    splitPage(second, first, Qt::Vertical);
+    splitPage(first, third, Qt::Vertical);
+    if (!second->group() || second->group()->orientation() != Qt::Vertical ||
+        !third->group() || third->group() != first->group() || third->group()->count() != 3 ||
+        splitAction->text() != "분할 해제")
         return uiCheckFailed(__LINE__);
     third->term->setFocus();
     if (current() != third || ui.files->currentWidget() != third->files ||
@@ -2149,6 +2174,28 @@ inline bool Window::check() {
     QCoreApplication::sendPostedEvents(this, QEvent::MetaCall);
     if (pages.size() != 2 || !first->group() || first->group()->count() != 2)
         return uiCheckFailed(__LINE__);
+    // Verify nested 2x2 grid, safe recovery capture, closing empty pane, and returning to 2-pane split.
+    {
+        applySplitPreset(SplitPreset::Grid2x2);
+        auto *gridGroup = currentSplitGroup();
+        auto gridEmpties = collectEmptyPanes(gridGroup);
+        if (!gridGroup || detectSplitPreset(gridGroup) != SplitPreset::Grid2x2 ||
+            first->group() != gridGroup || second->group() != gridGroup || gridEmpties.size() != 2 ||
+            splitAction->text() != "분할 해제")
+            return uiCheckFailed(__LINE__);
+        const auto snapshot = desk.capture();
+        if (snapshot.isEmpty())
+            return uiCheckFailed(__LINE__);
+        removeEmptyPane(gridEmpties.first());
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        if (collectEmptyPanes(currentSplitGroup()).size() != 1)
+            return uiCheckFailed(__LINE__);
+
+        applySplitPreset(SplitPreset::Vertical2);
+        if (!first->group() || first->group() != second->group() ||
+            first->group()->orientation() != Qt::Vertical)
+            return uiCheckFailed(__LINE__);
+    }
     focusPage(second);
     const bool testGL = qEnvironmentVariableIntValue("RP_TEST_GL") == 1;
     auto checkDevice = [term] {

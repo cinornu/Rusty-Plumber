@@ -147,3 +147,50 @@ QPushButton#resetMaster:hover, QPushButton#resetYes:hover { background: #ce3746;
 QPushButton#resetMaster:focus, QPushButton#resetYes:focus { border-color: white; }
 QPushButton#resetMaster:disabled { background: #643942; color: #bdaeb0; }
 QLabel#resetQuestion { font-weight: bold; }
+
+QFrame#splitLayoutPopup {
+    background: #1b2634;
+    border: 1px solid #405162;
+    border-radius: 8px;
+}
+QLabel#splitPopupTitle {
+    color: #edf6ff;
+    font-weight: bold;
+    font-size: 12px;
+}
+QLabel#splitPopupHint {
+    color: #9dafc2;
+    font-size: 11px;
+}
+QToolButton#closeEmptyPane {
+    color: #8ea3b8;
+    font-size: 15px;
+    font-weight: bold;
+    border: none;
+    border-radius: 3px;
+    padding: 1px 6px;
+}
+QToolButton#closeEmptyPane:hover {
+    background: #30475b;
+    color: #ffffff;
+}
+QLabel#emptyPaneTitle {
+    color: #dceaf7;
+    font-size: 13px;
+    font-weight: bold;
+}
+QLabel#emptyPaneHint {
+    color: #8ea3b8;
+    font-size: 11px;
+}
+QPushButton#connectEmptyPane {
+    color: #69dfbf;
+    background: transparent;
+    border: 1px solid #3c5c63;
+    border-radius: 4px;
+    padding: 4px 12px;
+}
+QPushButton#connectEmptyPane:hover {
+    background: #1e2d3f;
+    border-color: #69dfbf;
+}

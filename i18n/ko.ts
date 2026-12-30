@@ -2393,5 +2393,57 @@ Please review the content carefully before approving.</source>
         <source>Approve</source>
         <translation>승인</translation>
     </message>
+    <message>
+        <source>Split view</source>
+        <translation>창 분할</translation>
+    </message>
+    <message>
+        <source>Split layout</source>
+        <translation>화면 분할</translation>
+    </message>
+    <message>
+        <source>Drag a tab into an empty pane after splitting</source>
+        <translation>분할 후 상단 탭을 빈 영역으로 끌어다 놓으세요</translation>
+    </message>
+    <message>
+        <source>Single</source>
+        <translation>단일 화면</translation>
+    </message>
+    <message>
+        <source>2 Columns</source>
+        <translation>좌우 2분할</translation>
+    </message>
+    <message>
+        <source>2 Rows</source>
+        <translation>상하 2분할</translation>
+    </message>
+    <message>
+        <source>3 Columns</source>
+        <translation>좌우 3분할</translation>
+    </message>
+    <message>
+        <source>1 Left · 2 Right</source>
+        <translation>좌 1 · 우 2</translation>
+    </message>
+    <message>
+        <source>1 Top · 2 Bottom</source>
+        <translation>상 1 · 하 2</translation>
+    </message>
+    <message>
+        <source>2×2 Grid</source>
+        <translation>2×2 (4분할)</translation>
+    </message>
+    <message>
+        <source>Empty split pane</source>
+        <translation>빈 분할 영역</translation>
+    </message>
+    <message>
+        <source>Drag a tab from above and drop it here</source>
+        <translation>상단 탭을 여기로 끌어다 놓으세요</translation>
+    </message>
+    <message>
+        <source>Close empty pane</source>
+        <translation>빈 분할 영역 닫기</translation>
+    </message>
 </context>
 </TS>
