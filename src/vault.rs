@@ -1130,7 +1130,8 @@ mod tests {
 
         let mut job = v.prepare_master("legacy-ro".into(), String::new()).unwrap();
         assert!(job.derive_master());
-        let unwritable = original_path.join("unwritable");
+        let unwritable = dir.path().join("unwritable_dir");
+        fs::create_dir(&unwritable).unwrap();
         v.path = unwritable.clone();
         job.path = unwritable;
         assert!(v.apply_master(job));
