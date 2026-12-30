@@ -7,6 +7,7 @@ use aes_gcm::{
     aead::{Aead, Payload},
 };
 use argon2::{Algorithm, Argon2, Block, Params, Version};
+use ring::hkdf;
 use serde::{Deserialize, Serialize};
 use std::{
     fs::File,
@@ -16,9 +17,22 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
-const FORMAT: &[u8] = b"RPV1:argon2id-v19:65536:3:4:aes256gcm\0";
+const FORMAT_V1: &[u8] = b"RPV1:argon2id-v19:65536:3:4:aes256gcm\0";
+const FORMAT_V2: &[u8] = b"RPV2:argon2id-v19:131072:3:4:hkdf-sha512:aes256gcm\0";
+const HKDF_INFO_VAULT_KEY: &[u8] = b"vault-encryption-key";
+const SALT_V1_LEN: usize = 16;
+const SALT_V2_LEN: usize = 32;
+const NONCE_LEN: usize = 12;
 const LIMIT: usize = 16 * 1024 * 1024;
 pub(crate) type Key = Zeroizing<[u8; 32]>;
+
+struct HkdfKeyLen(usize);
+
+impl hkdf::KeyType for HkdfKeyLen {
+    fn len(&self) -> usize {
+        self.0
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 struct Account {
@@ -55,7 +69,7 @@ fn random<const N: usize>() -> Option<[u8; N]> {
     getrandom::fill(&mut data).ok()?;
     Some(data)
 }
-fn derive(password: &str, salt: &[u8; 16]) -> Option<Key> {
+fn derive_v1(password: &str, salt: &[u8; SALT_V1_LEN]) -> Option<Key> {
     let mut key = Key::default();
     let params = Params::new(65536, 3, 4, Some(32)).ok()?;
     let mut memory = Zeroizing::new(vec![Block::default(); params.block_count()]);
@@ -68,6 +82,42 @@ fn derive(password: &str, salt: &[u8; 16]) -> Option<Key> {
         )
         .ok()?;
     Some(key)
+}
+fn derive_v2(password: &str, salt: &[u8; SALT_V2_LEN]) -> Option<Key> {
+    let mut master = Zeroizing::new([0u8; 64]);
+    let params = Params::new(131072, 3, 4, Some(master.len())).ok()?;
+    let mut memory = Zeroizing::new(vec![Block::default(); params.block_count()]);
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into_with_memory(
+            password.as_bytes(),
+            salt,
+            master.as_mut(),
+            memory.as_mut_slice(),
+        )
+        .ok()?;
+    let prk = hkdf::Salt::new(hkdf::HKDF_SHA512, salt).extract(master.as_ref());
+    let okm = prk
+        .expand(&[FORMAT_V2, HKDF_INFO_VAULT_KEY], HkdfKeyLen(32))
+        .ok()?;
+    let mut key = Key::default();
+    okm.fill(key.as_mut()).ok()?;
+    Some(key)
+}
+fn aad_v2(salt: &[u8; SALT_V2_LEN]) -> [u8; FORMAT_V2.len() + SALT_V2_LEN] {
+    let mut aad = [0u8; FORMAT_V2.len() + SALT_V2_LEN];
+    aad[..FORMAT_V2.len()].copy_from_slice(FORMAT_V2);
+    aad[FORMAT_V2.len()..].copy_from_slice(salt);
+    aad
+}
+fn parse_payload(plain: &[u8]) -> Option<(Option<Arc<Key>>, Vec<Account>)> {
+    let (output_key, data) = if let Some(rest) = plain.strip_prefix(b"RPO1:") {
+        let (secret, data) = rest.split_at_checked(32)?;
+        (Some(Arc::new(Key::new(secret.try_into().ok()?))), data)
+    } else {
+        (None, plain)
+    };
+    let accounts = serde_json::from_slice(data).ok()?;
+    Some((output_key, accounts))
 }
 fn exclusive(path: &Path) -> Option<Arc<File>> {
     crate::paths::ensure_directory(path.parent()?).ok()?;
@@ -84,15 +134,22 @@ fn exclusive(path: &Path) -> Option<Arc<File>> {
     file.try_lock().ok()?;
     Some(Arc::new(file))
 }
+enum Loaded {
+    V2(Opened),
+    V1 {
+        accounts: Vec<Account>,
+        output_key: Option<Arc<Key>>,
+    },
+}
 struct Opened {
     guard: Arc<File>,
-    salt: [u8; 16],
+    salt: [u8; SALT_V2_LEN],
     key: Key,
     accounts: Vec<Account>,
     output_key: Option<Arc<Key>>,
 }
 impl Opened {
-    fn read(path: &Path, guard: Arc<File>, password: &str) -> Option<Self> {
+    fn read(path: &Path, guard: Arc<File>, password: &str) -> Option<Loaded> {
         let mut data = Vec::new();
         File::open(path)
             .ok()?
@@ -102,39 +159,66 @@ impl Opened {
         if data.len() > LIMIT {
             return None;
         }
-        let encoded = data.strip_prefix(FORMAT)?;
-        let salt = encoded.get(..16)?.try_into().ok()?;
-        let nonce: [u8; 12] = encoded.get(16..28)?.try_into().ok()?;
-        let key = derive(password, &salt)?;
-        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).ok()?;
-        let plain = Zeroizing::new(
-            cipher
-                .decrypt(
-                    &nonce.into(),
-                    Payload {
-                        msg: &encoded[28..],
-                        aad: FORMAT,
-                    },
-                )
-                .ok()?,
-        );
-        let (output_key, data) = if let Some(rest) = plain.strip_prefix(b"RPO1:") {
-            let (secret, data) = rest.split_at_checked(32)?;
-            (Some(Arc::new(Key::new(secret.try_into().ok()?))), data)
-        } else {
-            (None, plain.as_slice())
-        };
-        let accounts = serde_json::from_slice(data).ok()?;
-        Some(Self {
-            guard,
-            salt,
-            key,
-            accounts,
-            output_key,
-        })
+        if let Some(encoded) = data.strip_prefix(FORMAT_V2) {
+            let salt: [u8; SALT_V2_LEN] = encoded.get(..SALT_V2_LEN)?.try_into().ok()?;
+            let nonce: [u8; NONCE_LEN] = encoded
+                .get(SALT_V2_LEN..SALT_V2_LEN + NONCE_LEN)?
+                .try_into()
+                .ok()?;
+            let ciphertext = encoded.get(SALT_V2_LEN + NONCE_LEN..)?;
+            let key = derive_v2(password, &salt)?;
+            let cipher = Aes256Gcm::new_from_slice(key.as_ref()).ok()?;
+            let aad = aad_v2(&salt);
+            let plain = Zeroizing::new(
+                cipher
+                    .decrypt(
+                        &nonce.into(),
+                        Payload {
+                            msg: ciphertext,
+                            aad: &aad,
+                        },
+                    )
+                    .ok()?,
+            );
+            let (output_key, accounts) = parse_payload(&plain)?;
+            return Some(Loaded::V2(Self {
+                guard,
+                salt,
+                key,
+                accounts,
+                output_key,
+            }));
+        }
+        if let Some(encoded) = data.strip_prefix(FORMAT_V1) {
+            let salt: [u8; SALT_V1_LEN] = encoded.get(..SALT_V1_LEN)?.try_into().ok()?;
+            let nonce: [u8; NONCE_LEN] = encoded
+                .get(SALT_V1_LEN..SALT_V1_LEN + NONCE_LEN)?
+                .try_into()
+                .ok()?;
+            let ciphertext = encoded.get(SALT_V1_LEN + NONCE_LEN..)?;
+            let key = derive_v1(password, &salt)?;
+            let cipher = Aes256Gcm::new_from_slice(key.as_ref()).ok()?;
+            let plain = Zeroizing::new(
+                cipher
+                    .decrypt(
+                        &nonce.into(),
+                        Payload {
+                            msg: ciphertext,
+                            aad: FORMAT_V1,
+                        },
+                    )
+                    .ok()?,
+            );
+            let (output_key, accounts) = parse_payload(&plain)?;
+            return Some(Loaded::V1 {
+                accounts,
+                output_key,
+            });
+        }
+        None
     }
     fn write(&self, path: &Path, accounts: &[Account], create: bool) -> Option<()> {
-        let nonce: [u8; 12] = random()?;
+        let nonce: [u8; NONCE_LEN] = random()?;
         let encoded = Zeroizing::new(serde_json::to_vec(accounts).ok()?);
         let mut plain = Zeroizing::new(Vec::with_capacity(encoded.len() + 37));
         if let Some(secret) = &self.output_key {
@@ -143,23 +227,24 @@ impl Opened {
         }
         plain.extend_from_slice(&encoded);
         let cipher = Aes256Gcm::new_from_slice(self.key.as_ref()).ok()?;
+        let aad = aad_v2(&self.salt);
         let encrypted = cipher
             .encrypt(
                 &nonce.into(),
                 Payload {
                     msg: &plain,
-                    aad: FORMAT,
+                    aad: &aad,
                 },
             )
             .ok()?;
-        if FORMAT.len() + 28 + encrypted.len() > LIMIT {
+        if FORMAT_V2.len() + SALT_V2_LEN + NONCE_LEN + encrypted.len() > LIMIT {
             return None;
         }
         let parent = path.parent()?;
         crate::paths::ensure_directory(parent).ok()?;
         crate::paths::check_entry(path).ok()?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent).ok()?;
-        for bytes in [FORMAT, &self.salt, &nonce, &encrypted] {
+        for bytes in [FORMAT_V2, &self.salt, &nonce, &encrypted] {
             tmp.write_all(bytes).ok()?;
         }
         crate::storage::publish(tmp, path, create).ok()
@@ -172,6 +257,7 @@ pub struct MasterJob {
     next: Zeroizing<String>,
     revision: u64,
     create: bool,
+    migrate: bool,
     opened: Option<Opened>,
 }
 impl MasterJob {
@@ -182,27 +268,51 @@ impl MasterJob {
         let result = self.run();
         self.current.zeroize();
         self.next.zeroize();
-        self.opened = result;
-        self.opened.is_some()
-    }
-    fn run(&self) -> Option<Opened> {
-        let (accounts, output_key) = if !self.current.is_empty() {
-            let old = Opened::read(&self.path, self.guard.clone(), &self.current)?;
-            if self.next.is_empty() {
-                return Some(old);
+        match result {
+            Some((opened, migrate)) => {
+                self.opened = Some(opened);
+                self.migrate = migrate;
+                true
             }
-            (old.accounts, old.output_key)
+            None => {
+                self.opened = None;
+                self.migrate = false;
+                false
+            }
+        }
+    }
+    fn run(&self) -> Option<(Opened, bool)> {
+        let (accounts, output_key, phrase, migrate) = if !self.current.is_empty() {
+            match Opened::read(&self.path, self.guard.clone(), &self.current)? {
+                Loaded::V2(old) if self.next.is_empty() => return Some((old, false)),
+                Loaded::V2(old) => (old.accounts, old.output_key, self.next.as_str(), false),
+                Loaded::V1 {
+                    accounts,
+                    output_key,
+                } => {
+                    let migrate = self.next.is_empty();
+                    let phrase = if migrate {
+                        self.current.as_str()
+                    } else {
+                        self.next.as_str()
+                    };
+                    (accounts, output_key, phrase, migrate)
+                }
+            }
         } else {
-            (Vec::new(), None)
+            (Vec::new(), None, self.next.as_str(), false)
         };
         let salt = random()?;
-        Some(Opened {
-            guard: self.guard.clone(),
-            salt,
-            key: derive(&self.next, &salt)?,
-            accounts,
-            output_key,
-        })
+        Some((
+            Opened {
+                guard: self.guard.clone(),
+                salt,
+                key: derive_v2(phrase, &salt)?,
+                accounts,
+                output_key,
+            },
+            migrate,
+        ))
     }
 }
 struct Pending {
@@ -320,6 +430,7 @@ impl Vault {
             path: self.path.clone(),
             guard,
             create: current.is_empty(),
+            migrate: false,
             current,
             next,
             revision: self.revision,
@@ -337,11 +448,13 @@ impl Vault {
         if create == self.initialized() {
             return false;
         }
-        if (create || self.unlocked())
-            && opened.write(&self.path, &opened.accounts, create).is_none()
-        {
-            self.lock_accounts();
-            return false;
+        if create || self.unlocked() {
+            if opened.write(&self.path, &opened.accounts, create).is_none() {
+                self.lock_accounts();
+                return false;
+            }
+        } else if job.migrate {
+            let _ = opened.write(&self.path, &opened.accounts, false);
         }
         self.opened = Some(opened);
         self.revision += 1;
@@ -686,5 +799,124 @@ mod tests {
         assert!(stale_job.derive_master());
         assert!(!v.apply_master(stale_job));
         assert!(v.output_key().upgrade().is_some());
+    }
+
+    fn write_legacy_v1(
+        path: &Path,
+        password: &str,
+        accounts: &[Account],
+        output_key: Option<&[u8; 32]>,
+    ) {
+        let salt: [u8; SALT_V1_LEN] = random().unwrap();
+        let nonce: [u8; NONCE_LEN] = random().unwrap();
+        let key = derive_v1(password, &salt).unwrap();
+        let encoded = serde_json::to_vec(accounts).unwrap();
+        let mut plain = Vec::with_capacity(encoded.len() + 37);
+        if let Some(secret) = output_key {
+            plain.extend_from_slice(b"RPO1:");
+            plain.extend_from_slice(secret);
+        }
+        plain.extend_from_slice(&encoded);
+        let cipher = Aes256Gcm::new_from_slice(key.as_ref()).unwrap();
+        let encrypted = cipher
+            .encrypt(
+                &nonce.into(),
+                Payload {
+                    msg: &plain,
+                    aad: FORMAT_V1,
+                },
+            )
+            .unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut raw = Vec::new();
+        raw.extend_from_slice(FORMAT_V1);
+        raw.extend_from_slice(&salt);
+        raw.extend_from_slice(&nonce);
+        raw.extend_from_slice(&encrypted);
+        fs::write(path, raw).unwrap();
+    }
+
+    #[test]
+    fn rpv2_format_binds_header_and_32byte_salt_in_aad() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut v = new_vault(root);
+        assert!(master(&mut v, "", "rpv2-passphrase"));
+        assert!(v.replace(0, Some(entry())));
+        v.lock_accounts();
+
+        let original = fs::read(&v.path).unwrap();
+        assert!(original.starts_with(FORMAT_V2));
+        assert!(original.len() > FORMAT_V2.len() + SALT_V2_LEN + NONCE_LEN + 16);
+
+        for flip_pos in [
+            0,
+            FORMAT_V2.len(),
+            FORMAT_V2.len() + SALT_V2_LEN - 1,
+            FORMAT_V2.len() + SALT_V2_LEN,
+            original.len() - 1,
+        ] {
+            let mut tampered = original.clone();
+            tampered[flip_pos] ^= 0x01;
+            fs::write(&v.path, &tampered).unwrap();
+            assert!(!master(&mut v, "rpv2-passphrase", ""));
+            assert_eq!(fs::read(&v.path).unwrap(), tampered);
+        }
+
+        fs::write(&v.path, &original).unwrap();
+        assert!(master(&mut v, "rpv2-passphrase", ""));
+        assert_eq!(fs::read(&v.path).unwrap(), original);
+    }
+
+    #[test]
+    fn legacy_rpv1_migrates_losslessly_to_rpv2_and_preserves_output_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut v = new_vault(root);
+        let saved_output_key = [0x42u8; 32];
+        write_legacy_v1(&v.path, "legacy-pass", &[entry()], Some(&saved_output_key));
+        let legacy_bytes = fs::read(&v.path).unwrap();
+        assert!(legacy_bytes.starts_with(FORMAT_V1));
+
+        assert!(!master(&mut v, "wrong-pass", ""));
+        assert_eq!(fs::read(&v.path).unwrap(), legacy_bytes);
+
+        assert!(master(&mut v, "legacy-pass", ""));
+        assert!(v.unlocked());
+        let migrated_bytes = fs::read(&v.path).unwrap();
+        assert!(migrated_bytes.starts_with(FORMAT_V2));
+        assert_ne!(migrated_bytes, legacy_bytes);
+        assert_eq!(
+            v.output_key().upgrade().unwrap().as_slice(),
+            &saved_output_key
+        );
+        let account = &v.opened.as_ref().unwrap().accounts[0];
+        assert_eq!(account.host, "server.example");
+        assert_eq!(account.user, "테스트계정");
+        assert_eq!(account.password, "fake-password");
+        assert!(account.automatic);
+
+        v.lock_accounts();
+        assert!(master(&mut v, "legacy-pass", ""));
+        assert_eq!(fs::read(&v.path).unwrap(), migrated_bytes);
+        assert_eq!(
+            v.output_key().upgrade().unwrap().as_slice(),
+            &saved_output_key
+        );
+        assert_eq!(v.profiles().len(), 1);
+    }
+
+    #[test]
+    fn legacy_rpv1_without_output_key_migrates_to_rpv2() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        let mut v = new_vault(root);
+        write_legacy_v1(&v.path, "legacy-no-out", &[entry()], None);
+        assert!(fs::read(&v.path).unwrap().starts_with(FORMAT_V1));
+
+        assert!(master(&mut v, "legacy-no-out", ""));
+        assert!(fs::read(&v.path).unwrap().starts_with(FORMAT_V2));
+        assert!(v.output_key().upgrade().is_none());
+        assert_eq!(v.profiles().len(), 1);
     }
 }

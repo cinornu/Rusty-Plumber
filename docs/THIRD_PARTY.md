@@ -8,7 +8,7 @@ Rusty Plumber의 [GPL-3.0-only 원문](../LICENSE)과 아래 구성 요소의 �
 
 SSH 개인 키 해석과 인증은 [russh 0.66.1](https://github.com/warp-tech/russh)과 그 의존성을 이용한다. 접속 이력과 즐겨찾기는 [rusqlite](https://github.com/rusqlite/rusqlite)의 bundled 기능으로 [SQLite](https://sqlite.org/copyright.html)를 포함한다.
 
-저장 계정 암호화에는 RustCrypto의 [argon2 0.6.0](https://github.com/RustCrypto/password-hashes/tree/master/argon2), [aes-gcm 0.11.1](https://github.com/RustCrypto/AEADs/tree/master/aes-gcm), 운영체제 난수에는 [getrandom 0.4.4](https://github.com/rust-random/getrandom)을 사용한다. 세 패키지의 라이선스는 MIT 또는 Apache-2.0이며 원문과 출처는 위 Cargo 의존성 고지에 포함한다.
+저장 계정 암호화에는 RustCrypto의 [argon2 0.6.0](https://github.com/RustCrypto/password-hashes/tree/master/argon2), [aes-gcm 0.11.1](https://github.com/RustCrypto/AEADs/tree/master/aes-gcm), 키 분리(HKDF-SHA-512)에는 [ring 0.17.14](https://github.com/briansmith/ring), 운영체제 난수에는 [getrandom 0.4.4](https://github.com/rust-random/getrandom)을 사용한다. 각 패키지의 라이선스 원문과 출처는 위 Cargo 의존성 고지에 포함한다.
 
 ## Qt
 

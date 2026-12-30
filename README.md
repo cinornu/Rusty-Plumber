@@ -48,7 +48,7 @@ I am a hardware engineer with only modest software knowledge, so I do not unders
 
 - **Multi-Session**: Detach session tabs into standalone windows or split panes while keeping connections stable across detach and reattach.
 - **Rust-Based Libraries**: Minimizes memory leaks through safe memory management and maintains a modern, secure SSH + SFTP environment powered by `russh`.
-- **Encrypted Personal Vault**: Supports automatic sign-in for remembered sessions. Credentials are stored safely with Argon2id + AES-256-GCM and can only be unlocked with your master password.
+- **Encrypted Personal Vault**: Supports automatic sign-in for remembered sessions. Credentials are stored safely with Argon2id + HKDF-SHA-512 + AES-256-GCM (256-bit quantum-resistant symmetric encryption) and can only be unlocked with your master password.
 - **Session History Search & Preservation**: Search session text line by line, preserve output after disconnect, or record real-time continuous logs.
 - **Lightweight Rendering**: Choose power-saving CPU software rendering (30–60 FPS) or OpenGL hardware rendering (up to 120 FPS) to fit your environment.
 - **Read-Only MCP Sharing**: Includes a built-in MCP server so you can share session output read-only with local LLMs or model APIs. Provided under the name [AI API](docs/en/AI_API.md) (OFF by default).
