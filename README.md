@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/download-v0.1.2-e86a17?style=flat&labelColor=2b2d30" alt="download v0.1.2" /></a>
+  <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/download-v0.1.3-e86a17?style=flat&labelColor=2b2d30" alt="download v0.1.3" /></a>
   <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/Windows-x64-4f5259?style=flat&labelColor=2b2d30" alt="Windows x64" /></a>
   <a href="https://github.com/cinornu/Rusty-Plumber/releases"><img src="https://img.shields.io/badge/Linux-x86--64-4f5259?style=flat&labelColor=2b2d30" alt="Linux x86-64" /></a>
   <br />
@@ -72,13 +72,13 @@ If file verification is needed, also download the corresponding `.sha256` file.
 
 ```sh
 # Linux
-sha256sum -c rusty-plumber-v0.1.2-linux-x64.tar.gz.sha256
+sha256sum -c rusty-plumber-v0.1.3-linux-x64.tar.gz.sha256
 ```
 
 ```powershell
 # Windows (PowerShell)
-Get-FileHash .\rusty-plumber-v0.1.2-windows-x64-portable.zip -Algorithm SHA256
-Get-Content .\rusty-plumber-v0.1.2-windows-x64-portable.zip.sha256
+Get-FileHash .\rusty-plumber-v0.1.3-windows-x64-portable.zip -Algorithm SHA256
+Get-Content .\rusty-plumber-v0.1.3-windows-x64-portable.zip.sha256
 ```
 
 ---
