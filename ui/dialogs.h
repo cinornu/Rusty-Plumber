@@ -541,7 +541,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                 lines << UiText::tr("Last check: %1").arg(when);
             }
             if (!st.detail.empty())
-                lines << qs(st.detail);
+                lines << translatedMessage(qs(st.detail));
             if (!st.notes.empty()) {
                 QString notes = qs(st.notes).trimmed();
                 if (notes.size() > 320)

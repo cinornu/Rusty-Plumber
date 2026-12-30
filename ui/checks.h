@@ -1430,6 +1430,14 @@ inline bool Window::check() {
         const auto updSt = desk.updater->status();
         if (updSt.configured || updSt.can_self_install || updSt.detail.empty())
             return uiCheckFailed(__LINE__);
+        if (translatedMessage(qs(updSt.detail)) !=
+                "이 개발 빌드에는 릴리스 업데이트 채널이 설정되어 있지 않습니다." ||
+            translatedMessage("HTTPS update request returned HTTP 404") !=
+                "HTTPS 업데이트 요청이 HTTP 404 오류를 반환했습니다" ||
+            !translatedMessage(
+                 "Version v0.1.1 previously failed to install (Update package SHA-256 verification failed); automatic re-install is blocked.")
+                 .contains("SHA-256 무결성 검증에 실패했습니다"))
+            return uiCheckFailed(__LINE__);
     }
     if (QFileInfo::exists(desk.root + "/logs"))
         return uiCheckFailed(__LINE__);

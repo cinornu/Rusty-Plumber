@@ -2445,5 +2445,217 @@ Please review the content carefully before approving.</source>
         <source>Close empty pane</source>
         <translation>빈 분할 영역 닫기</translation>
     </message>
+    <message>
+        <source>Release update channel is not configured in this development build.</source>
+        <translation>이 개발 빌드에는 릴리스 업데이트 채널이 설정되어 있지 않습니다.</translation>
+    </message>
+    <message>
+        <source>Automatic install is unavailable for this deployment; download manually from GitHub Releases.</source>
+        <translation>이 배포 형태에서는 자동 설치를 지원하지 않습니다. GitHub Releases에서 수동으로 내려받으세요.</translation>
+    </message>
+    <message>
+        <source>A newer version is available, but no self-installable package is published for this platform. Download manually from GitHub Releases.</source>
+        <translation>새 버전이 있지만 이 플랫폼용 자동 설치 패키지가 제공되지 않습니다. GitHub Releases에서 수동으로 내려받으세요.</translation>
+    </message>
+    <message>
+        <source>HTTPS update request returned HTTP %1</source>
+        <translation>HTTPS 업데이트 요청이 HTTP %1 오류를 반환했습니다</translation>
+    </message>
+    <message>
+        <source>HTTPS update request failed (%1)</source>
+        <translation>HTTPS 업데이트 요청에 실패했습니다(%1)</translation>
+    </message>
+    <message>
+        <source>Update transfer cancelled</source>
+        <translation>업데이트 전송이 취소되었습니다</translation>
+    </message>
+    <message>
+        <source>Update transfer exceeded its size limit</source>
+        <translation>업데이트 전송 크기가 허용 한도를 초과했습니다</translation>
+    </message>
+    <message>
+        <source>Missing HTTP status line</source>
+        <translation>HTTP 상태 줄이 응답에 없습니다</translation>
+    </message>
+    <message>
+        <source>Blocked untrusted HTTPS redirect destination</source>
+        <translation>신뢰할 수 없는 HTTPS 리다이렉트 대상이 차단되었습니다</translation>
+    </message>
+    <message>
+        <source>HTTPS redirect missing Location header</source>
+        <translation>HTTPS 리다이렉트 응답에 Location 헤더가 없습니다</translation>
+    </message>
+    <message>
+        <source>Too many HTTPS redirects during update</source>
+        <translation>업데이트 중 HTTPS 리다이렉트 횟수가 너무 많습니다</translation>
+    </message>
+    <message>
+        <source>System clock cannot be trusted for updates</source>
+        <translation>시스템 시각이 올바르지 않아 업데이트를 검증할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Invalid detached update signature</source>
+        <translation>업데이트 서명 형식이 올바르지 않습니다</translation>
+    </message>
+    <message>
+        <source>Release manifest is too large</source>
+        <translation>릴리스 매니페스트 크기가 허용 한도를 초과했습니다</translation>
+    </message>
+    <message>
+        <source>Release manifest signature verification failed</source>
+        <translation>릴리스 매니페스트 서명 검증에 실패했습니다</translation>
+    </message>
+    <message>
+        <source>Invalid release manifest fields or channel mismatch</source>
+        <translation>릴리스 매니페스트 항목이 잘못되었거나 업데이트 채널이 일치하지 않습니다</translation>
+    </message>
+    <message>
+        <source>Invalid release manifest published_at timestamp</source>
+        <translation>릴리스 매니페스트의 게시 시각 형식이 올바르지 않습니다</translation>
+    </message>
+    <message>
+        <source>Invalid release manifest expires_at timestamp</source>
+        <translation>릴리스 매니페스트의 만료 시각 형식이 올바르지 않습니다</translation>
+    </message>
+    <message>
+        <source>Release manifest expires_at must be after published_at</source>
+        <translation>릴리스 매니페스트의 만료 시각이 게시 시각보다 빠릅니다</translation>
+    </message>
+    <message>
+        <source>Release manifest published_at is too far in the future</source>
+        <translation>릴리스 매니페스트의 게시 시각이 현재 시각보다 너무 미래입니다</translation>
+    </message>
+    <message>
+        <source>Release manifest has expired</source>
+        <translation>릴리스 매니페스트가 만료되었습니다</translation>
+    </message>
+    <message>
+        <source>Invalid release version</source>
+        <translation>릴리스 버전 형식이 올바르지 않습니다</translation>
+    </message>
+    <message>
+        <source>Invalid current version</source>
+        <translation>현재 앱 버전 형식이 올바르지 않습니다</translation>
+    </message>
+    <message>
+        <source>Invalid or untrusted release package</source>
+        <translation>릴리스 패키지 정보가 잘못되었거나 신뢰할 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Invalid or ambiguous Portable ZIP package</source>
+        <translation>Portable ZIP 패키지 항목이 잘못되었거나 중복되었습니다</translation>
+    </message>
+    <message>
+        <source>Release manifest advertises an older version</source>
+        <translation>릴리스 매니페스트에 현재보다 이전 버전이 포함되어 있습니다</translation>
+    </message>
+    <message>
+        <source>Update download size does not match its manifest</source>
+        <translation>내려받은 업데이트 파일 크기가 매니페스트와 일치하지 않습니다</translation>
+    </message>
+    <message>
+        <source>Update package size does not match its manifest</source>
+        <translation>업데이트 패키지 크기가 매니페스트와 일치하지 않습니다</translation>
+    </message>
+    <message>
+        <source>Update package SHA-256 verification failed</source>
+        <translation>업데이트 패키지 SHA-256 무결성 검증에 실패했습니다</translation>
+    </message>
+    <message>
+        <source>Unsafe or malformed Portable ZIP</source>
+        <translation>안전하지 않거나 손상된 Portable ZIP 파일입니다</translation>
+    </message>
+    <message>
+        <source>Update file collides with user-configured log folder</source>
+        <translation>업데이트 파일 경로가 사용자가 지정한 로그 폴더와 충돌합니다</translation>
+    </message>
+    <message>
+        <source>Pending update journal requires recovery before downloading updates.</source>
+        <translation>이전 업데이트 저널 복구가 완료될 때까지 새 업데이트를 내려받을 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Pending update journal requires recovery before staging updates.</source>
+        <translation>이전 업데이트 저널 복구가 완료될 때까지 업데이트를 준비할 수 없습니다.</translation>
+    </message>
+    <message>
+        <source>Staged update no longer exists</source>
+        <translation>적용 대기 중인 업데이트 파일을 찾을 수 없습니다</translation>
+    </message>
+    <message>
+        <source>Staged update archive size changed or is missing</source>
+        <translation>준비된 업데이트 파일이 없거나 크기가 변경되었습니다</translation>
+    </message>
+    <message>
+        <source>Staged ZIP entries do not match staged metadata</source>
+        <translation>준비된 ZIP 파일 목록이 메타데이터와 일치하지 않습니다</translation>
+    </message>
+    <message>
+        <source>Settings are read-only; automatic update apply is disabled</source>
+        <translation>설정 폴더가 읽기 전용이므로 자동 업데이트 적용이 비활성화되었습니다</translation>
+    </message>
+    <message>
+        <source>Automatic update mode was disabled before exit</source>
+        <translation>종료 전 자동 업데이트 모드가 해제되어 적용하지 않았습니다</translation>
+    </message>
+    <message>
+        <source>Automatic re-install of previously failed version is blocked</source>
+        <translation>이전에 설치에 실패한 버전의 자동 재설치가 차단되었습니다</translation>
+    </message>
+    <message>
+        <source>Version v%1 previously failed to install (%2); automatic re-install is blocked.</source>
+        <translation>v%1 버전은 이전에 설치에 실패하여(%2) 자동 재설치가 차단되었습니다.</translation>
+    </message>
+    <message>
+        <source>Update installed successfully; leftover update files could not be cleaned up (%1).</source>
+        <translation>업데이트를 설치했지만 남은 임시 파일을 정리하지 못했습니다(%1).</translation>
+    </message>
+    <message>
+        <source>Interrupted update to v%1 requires external recovery before updates can resume.</source>
+        <translation>중단된 v%1 업데이트를 외부 복구로 마무리해야 업데이트를 다시 진행할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Recovered previous version after interrupted or failed update to v%1. Auto-reinstall of v%1 is blocked.</source>
+        <translation>v%1 업데이트가 중단되거나 실패해 이전 버전으로 복구했습니다. v%1 자동 재설치는 차단됩니다.</translation>
+    </message>
+    <message>
+        <source>Update recovery for v%1 was incomplete: %2 (journal preserved for manual recovery)</source>
+        <translation>v%1 업데이트 복구가 완료되지 않았습니다: %2 (수동 복구를 위해 저널을 보존했습니다)</translation>
+    </message>
+    <message>
+        <source>Another update operation is in progress (%1); updates are paused until it finishes.</source>
+        <translation>다른 업데이트 작업이 진행 중이어서(%1) 완료될 때까지 업데이트를 일시 중지합니다.</translation>
+    </message>
+    <message>
+        <source>Could not finalize update boot confirmation (%1); manual recovery required.</source>
+        <translation>업데이트 후 정상 실행 확인을 마치지 못했습니다(%1). 수동 복구가 필요합니다.</translation>
+    </message>
+    <message>
+        <source>Update could not start on exit: %1</source>
+        <translation>종료 시 업데이트를 시작하지 못했습니다: %1</translation>
+    </message>
+    <message>
+        <source>Update metadata directory check failed: %1</source>
+        <translation>업데이트 메타데이터 폴더 확인에 실패했습니다: %1</translation>
+    </message>
+    <message>
+        <source>Could not inspect update journal: %1</source>
+        <translation>업데이트 저널을 확인하지 못했습니다: %1</translation>
+    </message>
+    <message>
+        <source>Could not resolve application directory for update recovery: %1</source>
+        <translation>업데이트 복구용 실행 폴더 경로를 확인하지 못했습니다: %1</translation>
+    </message>
+    <message>
+        <source>Could not read update journal: %1</source>
+        <translation>업데이트 저널을 읽지 못했습니다: %1</translation>
+    </message>
+    <message>
+        <source>Corrupt update journal: %1</source>
+        <translation>업데이트 저널이 손상되었습니다: %1</translation>
+    </message>
+    <message>
+        <source>Invalid update journal: %1 (journal preserved for manual inspection)</source>
+        <translation>업데이트 저널 형식이 올바르지 않습니다: %1 (수동 확인을 위해 저널을 보존했습니다)</translation>
+    </message>
 </context>
 </TS>

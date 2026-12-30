@@ -1101,7 +1101,7 @@ class Window final : public QMainWindow {
         } else if (upd.state == 5 && upd.can_self_install) {
             updateStatus->setText(
                 UiText::tr("Update v%1 ready on exit").arg(qs(upd.available_version)));
-            updateStatus->setToolTip(qs(upd.detail));
+            updateStatus->setToolTip(translatedMessage(qs(upd.detail)));
             updateStatus->show();
         } else {
             updateStatus->setText(QString());
