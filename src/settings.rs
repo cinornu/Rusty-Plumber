@@ -21,6 +21,7 @@ struct Settings {
     #[serde(default = "legacy_app_version")]
     app_version: String,
     complete: bool,
+    tutorial_seen: bool,
     language: String,
     gpu: bool,
     fps: u32,
@@ -69,6 +70,7 @@ impl Default for Settings {
             schema: 1,
             app_version: env!("CARGO_PKG_VERSION").into(),
             complete: false,
+            tutorial_seen: false,
             language: "ko".into(),
             gpu: false,
             fps: crate::default_fps(),

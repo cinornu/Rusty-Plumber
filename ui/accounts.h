@@ -67,11 +67,16 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         const bool exists = vault->initialized();
         if (startup && !exists)
             return false;
+        const bool unlocking = exists && !change;
         auto title = change   ? UiText::tr("Change master password")
-                     : exists ? UiText::tr("Unlock saved accounts")
+                     : exists ? UiText::tr("Unlock")
                               : UiText::tr("Create master password");
         d.setWindowTitle(title);
-        form.addRow(new QLabel(title));
+        auto promptLabel = new QLabel(
+            unlocking ? UiText::tr("Enter your master password to unlock.") : title);
+        promptLabel->setObjectName("masterPrompt");
+        promptLabel->setWordWrap(true);
+        form.addRow(promptLabel);
         SecretEdit current, next, repeat;
         current.setObjectName("currentMaster");
         next.setObjectName("newMaster");
@@ -81,7 +86,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
             form.addRow(name, &edit);
         };
         if (exists)
-            field(change ? UiText::tr("Current password") : UiText::tr("Master password"), current);
+            field(change ? UiText::tr("Current password") : UiText::tr("Password"), current);
         if (!exists || change) {
             field(change ? UiText::tr("New password") : UiText::tr("New master password"), next);
             field(UiText::tr("Confirm password"), repeat);
@@ -92,6 +97,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
             form.addRow(hint);
         }
         QLabel status;
+        status.setObjectName("masterStatus");
         status.setWordWrap(true);
         form.addRow(&status);
         QDialogButtonBox box(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
@@ -103,7 +109,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         controls->addStretch();
         controls->addWidget(&box);
         form.addRow(controls);
-        reset.setVisible(exists && !startup);
+        reset.setVisible(exists);
         if (startup) {
             box.button(QDialogButtonBox::Ok)->setText(UiText::tr("Sign in"));
             box.button(QDialogButtonBox::Cancel)->setText(UiText::tr("Cancel"));
@@ -159,6 +165,10 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                 status.setText(UiText::tr("Password or passphrase exceeds the 4,096-character limit."));
                 return;
             }
+            if (unlocking && current.text().isEmpty()) {
+                status.setText(UiText::tr("Please check your password again."));
+                return;
+            }
             if ((exists && current.text().isEmpty()) ||
                 ((!exists || change) && (next.text().isEmpty() || next.text() != repeat.text()))) {
                 status.setText(UiText::tr("Fill in all fields and confirm the same password."));
@@ -179,7 +189,7 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
                     if (!d.isVisible())
                         return;
                     if (!watcher->result())
-                        status.setText(UiText::tr("Wrong master password or damaged account file."));
+                        status.setText(UiText::tr("Please check your password again."));
                     else if (vault->apply_master(std::move(*job))) {
                         if (idle.interval())
                             idle.start();
@@ -373,6 +383,51 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
             master(nullptr, false, true);
     }
     bool unlock(QWidget *parent) { return vault->unlocked() || master(parent, false); }
+    void changeMasterPassword(QWidget *parent) {
+        if (!vault->initialized())
+            return;
+        if (!unlock(parent))
+            return;
+        master(parent, true);
+    }
+    void deleteMasterPassword(QWidget *parent) {
+        if (!vault->initialized())
+            return;
+        QDialog d(parent);
+        d.setProperty("accountDialog", true);
+        d.setWindowTitle(UiText::tr("Delete master password"));
+        QVBoxLayout layout(&d);
+        auto question = new QLabel(UiText::tr("Are you sure you want to reset?"));
+        question->setObjectName("resetQuestion");
+        auto warning = new QLabel(
+            UiText::tr("All saved accounts and passwords will be permanently deleted upon reset."));
+        warning->setWordWrap(true);
+        layout.addWidget(question);
+        layout.addWidget(warning);
+        auto choices = new QHBoxLayout;
+        choices->addStretch();
+        auto yes = new QPushButton("YES");
+        auto no = new QPushButton("NO");
+        yes->setObjectName("resetYes");
+        no->setObjectName("resetNo");
+        yes->setAutoDefault(false);
+        no->setDefault(true);
+        choices->addWidget(yes);
+        choices->addWidget(no);
+        layout.addLayout(choices);
+        connect(no, &QPushButton::clicked, &d, &QDialog::reject);
+        connect(yes, &QPushButton::clicked, &d, [&] {
+            d.accept();
+            lock();
+            if (!vault->reset_accounts())
+                failure(parent);
+            else if (accessChanged)
+                accessChanged();
+        });
+        d.setMinimumWidth(415);
+        no->setFocus();
+        d.exec();
+    }
     void manage(QWidget *parent) {
         if (!unlock(parent))
             return;

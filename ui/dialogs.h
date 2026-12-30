@@ -407,9 +407,15 @@ inline void selectMonoFont(QComboBox &box, const QString &requested, const QStri
     box.setCurrentText(box.findText(requested) >= 0 ? requested : systemMono);
 }
 
+struct MasterPasswordActions {
+    std::function<bool()> initialized;
+    std::function<void(QWidget *)> change;
+    std::function<void(QWidget *)> remove;
+};
+
 inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, const QString &actual,
                       const QString &device = {}, std::function<bool(QWidget *)> prepareOutput = {},
-                      UpdateHub *updater = nullptr) {
+                      UpdateHub *updater = nullptr, MasterPasswordActions masterActions = {}) {
     QDialog d(parent);
     bool first = !cfg["complete"].toBool();
     d.setWindowTitle(first ? UiText::tr("Rusty Plumber · First run") : UiText::tr("Settings"));
@@ -719,12 +725,44 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     lockMinutes.setObjectName("lockMinutes");
     lockMinutes.setRange(0, 1440);
     lockMinutes.setSpecialValueText(UiText::tr("Never"));
+    lockMinutes.setSuffix(UiText::tr(" min"));
     lockMinutes.setValue(cfg["lock_minutes"].toInt(0));
-    general->addRow(UiText::tr("Lock accounts when idle (minutes)"), &lockMinutes);
-    QCheckBox recordHistory(UiText::tr("Record only successfully connected servers"));
+    security->addRow(UiText::tr("Auto-lock when idle"), &lockMinutes);
+    QCheckBox recordHistory(
+        UiText::tr("Register automatic sign-in only for successfully signed-in sessions"));
     recordHistory.setObjectName("recordHistory");
     recordHistory.setChecked(cfg["record_history"].toBool(true));
     security->addRow(&recordHistory);
+    auto masterSpacer = new QWidget(security->parentWidget());
+    masterSpacer->setFixedHeight(8);
+    security->addRow(masterSpacer);
+    QPushButton changeMasterBtn(UiText::tr("Change"));
+    changeMasterBtn.setObjectName("settingsChangeMaster");
+    changeMasterBtn.setAutoDefault(false);
+    QPushButton deleteMasterBtn(UiText::tr("Delete"));
+    deleteMasterBtn.setObjectName("settingsDeleteMaster");
+    deleteMasterBtn.setAutoDefault(false);
+    auto masterRow = new QHBoxLayout;
+    masterRow->addWidget(&changeMasterBtn);
+    masterRow->addWidget(&deleteMasterBtn);
+    masterRow->addStretch(1);
+    security->addRow(UiText::tr("Master password"), masterRow);
+    auto refreshMasterButtons = [&] {
+        const bool hasMaster = masterActions.initialized && masterActions.initialized();
+        changeMasterBtn.setEnabled(hasMaster && bool(masterActions.change));
+        deleteMasterBtn.setEnabled(hasMaster && bool(masterActions.remove));
+    };
+    QObject::connect(&changeMasterBtn, &QPushButton::clicked, &d, [&] {
+        if (masterActions.change)
+            masterActions.change(&d);
+        refreshMasterButtons();
+    });
+    QObject::connect(&deleteMasterBtn, &QPushButton::clicked, &d, [&] {
+        if (masterActions.remove)
+            masterActions.remove(&d);
+        refreshMasterButtons();
+    });
+    refreshMasterButtons();
     QComboBox workspaceMode;
     workspaceMode.setObjectName("workspaceMode");
     workspaceMode.addItems({UiText::tr("Off"), UiText::tr("On crash"),

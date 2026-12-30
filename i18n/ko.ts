@@ -2657,5 +2657,77 @@ Please review the content carefully before approving.</source>
         <source>Invalid update journal: %1 (journal preserved for manual inspection)</source>
         <translation>업데이트 저널 형식이 올바르지 않습니다: %1 (수동 확인을 위해 저널을 보존했습니다)</translation>
     </message>
+    <message>
+        <source>Enter your master password to unlock.</source>
+        <translation>마스터 비밀번호를 입력해야 잠금을 해제할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Please check your password again.</source>
+        <translation>비밀번호를 다시 한번 확인해주세요.</translation>
+    </message>
+    <message>
+        <source>Quick guide</source>
+        <translation>사용 안내</translation>
+    </message>
+    <message>
+        <source>Rusty Plumber Quick Guide</source>
+        <translation>Rusty Plumber 사용 안내</translation>
+    </message>
+    <message>
+        <source>Press Esc or the button on the right to close</source>
+        <translation>ESC 혹은 우측 버튼으로 종료</translation>
+    </message>
+    <message>
+        <source>Close guide</source>
+        <translation>종료하기</translation>
+    </message>
+    <message>
+        <source>Manage your master password and automatic sign-in under SSH accounts.</source>
+        <translation>SSH 계정 관리에서 마스터 비밀번호 및 자동 로그인 관리 가능</translation>
+    </message>
+    <message>
+        <source>AI sharing · MCP JSON setup</source>
+        <translation>AI 공유 · MCP JSON 설정</translation>
+    </message>
+    <message>
+        <source>Share session output read-only with multiple AI models via MCP.</source>
+        <translation>여러 AI 모델에 MCP를 통해 읽기 전용으로 세션 내용 공유 가능</translation>
+    </message>
+    <message>
+        <source>Master password lock</source>
+        <translation>마스터 비밀번호 잠금</translation>
+    </message>
+    <message>
+        <source>Immediately lock and unlock once a master password is set.</source>
+        <translation>마스터 비밀번호 설정 시 즉시 잠금 및 잠금 해제 기능</translation>
+    </message>
+    <message>
+        <source>SFTP file panel</source>
+        <translation>SFTP 파일 탐색기</translation>
+    </message>
+    <message>
+        <source>Upload and download files via SFTP.</source>
+        <translation>SFTP를 통한 파일 송수신 가능</translation>
+    </message>
+    <message>
+        <source>Delete master password</source>
+        <translation>마스터 비밀번호 삭제</translation>
+    </message>
+    <message>
+        <source>Auto-lock when idle</source>
+        <translation>유휴 시 자동 잠금</translation>
+    </message>
+    <message>
+        <source> min</source>
+        <translation> 분</translation>
+    </message>
+    <message>
+        <source>Register automatic sign-in only for successfully signed-in sessions</source>
+        <translation>로그인에 성공한 세션만 자동 로그인 등록</translation>
+    </message>
+    <message>
+        <source>Change</source>
+        <translation>변경</translation>
+    </message>
 </context>
 </TS>

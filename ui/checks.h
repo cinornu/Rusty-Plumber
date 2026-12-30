@@ -740,15 +740,30 @@ inline bool Window::check() {
             checked = false;
             dialogs.inspect = [&](QDialog *d) {
                 auto input = d->findChild<QLineEdit *>("currentMaster");
+                auto promptLbl = d->findChild<QLabel *>("masterPrompt");
+                auto statusLbl = d->findChild<QLabel *>("masterStatus");
+                auto reset = d->findChild<QPushButton *>("resetMaster");
                 auto box = d->findChild<QDialogButtonBox *>();
                 QStringList visible;
                 for (auto button : d->findChildren<QPushButton *>())
                     if (button->isVisible())
                         visible << button->text();
-                if (!input || !box || input->echoMode() != QLineEdit::NoEcho || visible.size() != 2 ||
+                if (!input || !promptLbl || !statusLbl || !reset || !box ||
+                    d->windowTitle() != "잠금 해제" ||
+                    promptLbl->text() != "마스터 비밀번호를 입력해야 잠금을 해제할 수 있습니다." ||
+                    input->accessibleName() != "비밀번호" ||
+                    input->echoMode() != QLineEdit::NoEcho || !reset->isVisible() ||
+                    visible.size() != 3 || !visible.contains("초기화") ||
                     !visible.contains("로그인") || !visible.contains("취소")) {
                     d->reject();
                     return;
+                }
+                if (!signIn) {
+                    box->button(QDialogButtonBox::Ok)->click();
+                    if (statusLbl->text() != "비밀번호를 다시 한번 확인해주세요.") {
+                        d->reject();
+                        return;
+                    }
                 }
                 checked = true;
                 input->setText("synthetic master");
@@ -835,6 +850,54 @@ inline bool Window::check() {
         };
         if (access.unlock(this) || !checked || access.vault->initialized())
             return uiCheckFailed(__LINE__);
+        // Verify Security menu Change/Delete master password actions and Delete warning confirmation.
+        {
+            auto *changeAct = findChild<QAction *>("changeMasterMenu");
+            auto *deleteAct = findChild<QAction *>("deleteMasterMenu");
+            if (!changeAct || !deleteAct || changeAct->text() != "마스터 비밀번호 변경" ||
+                deleteAct->text() != "마스터 비밀번호 삭제")
+                return uiCheckFailed(__LINE__);
+            // Create temporary master password, verify deleteMasterPassword NO keeps vault and YES resets it.
+            dialogs.inspect = [&](QDialog *d) {
+                auto next = d->findChild<QLineEdit *>("newMaster");
+                auto repeat = d->findChild<QLineEdit *>("repeatMaster");
+                auto box = d->findChild<QDialogButtonBox *>();
+                if (!next || !repeat || !box) {
+                    d->reject();
+                    return;
+                }
+                next->setText("temp master");
+                repeat->setText("temp master");
+                box->button(QDialogButtonBox::Ok)->click();
+            };
+            if (!access.unlock(this) || !access.vault->initialized())
+                return uiCheckFailed(__LINE__);
+            bool sawDeleteDialog = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto q = d->findChild<QLabel *>("resetQuestion");
+                auto yes = d->findChild<QPushButton *>("resetYes");
+                auto no = d->findChild<QPushButton *>("resetNo");
+                sawDeleteDialog = d->windowTitle() == "마스터 비밀번호 삭제" && q && yes && no &&
+                                  q->text() == "정말로 초기화하시겠습니까?" && no->isDefault() &&
+                                  !yes->autoDefault();
+                if (no)
+                    no->click();
+                else
+                    d->reject();
+            };
+            deleteAct->trigger();
+            if (!sawDeleteDialog || !access.vault->initialized())
+                return uiCheckFailed(__LINE__);
+            dialogs.inspect = [&](QDialog *d) {
+                if (auto yes = d->findChild<QPushButton *>("resetYes"))
+                    yes->click();
+                else
+                    d->reject();
+            };
+            deleteAct->trigger();
+            if (access.vault->initialized())
+                return uiCheckFailed(__LINE__);
+        }
     }
     {
         const auto hosts = desk.root + "/hosts";
@@ -916,6 +979,51 @@ inline bool Window::check() {
     auto about = findChild<QAction *>("about");
     if (!about)
         return uiCheckFailed(__LINE__);
+    // Verify Help -> Quick guide overlay tutorial, Esc & soft-red close button, and tutorial_seen persistence.
+    {
+        auto helpTut = findChild<QAction *>("helpTutorial");
+        if (!helpTut || helpTut->text() != "사용 안내")
+            return uiCheckFailed(__LINE__);
+        helpTut->trigger();
+        qApp->processEvents();
+        if (!tutorial || !tutorial->isVisible())
+            return uiCheckFailed(__LINE__);
+        auto *tTitle = tutorial->findChild<QLabel *>("tutorialHeaderTitle");
+        auto *tSub = tutorial->findChild<QLabel *>("tutorialHeaderSub");
+        auto *tClose = tutorial->findChild<QPushButton *>("tutorialCloseButton");
+        if (!tTitle || !tSub || !tClose || tTitle->text() != "Rusty Plumber 사용 안내" ||
+            tSub->text() != "ESC 혹은 우측 버튼으로 종료" || tClose->text() != "종료하기")
+            return uiCheckFailed(__LINE__);
+        // Background mouse click must NOT close the overlay.
+        QMouseEvent bgClick(QEvent::MouseButtonPress, QPointF(20, 20),
+                            tutorial->mapToGlobal(QPointF(20, 20)), Qt::LeftButton, Qt::LeftButton,
+                            Qt::NoModifier);
+        QApplication::sendEvent(tutorial, &bgClick);
+        if (!tutorial || !tutorial->isVisible())
+            return uiCheckFailed(__LINE__);
+        // Esc closes the overlay.
+        QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
+        QApplication::sendEvent(tutorial, &esc);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        if (tutorial)
+            return uiCheckFailed(__LINE__);
+        // First-run markSeen=true persists tutorial_seen=true when closed via Close button.
+        desk.config["tutorial_seen"] = false;
+        showTutorial(true);
+        qApp->processEvents();
+        if (!tutorial || !tutorial->isVisible())
+            return uiCheckFailed(__LINE__);
+        auto *closeBtn = tutorial->findChild<QPushButton *>("tutorialCloseButton");
+        if (!closeBtn)
+            return uiCheckFailed(__LINE__);
+        closeBtn->click();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        const auto reloaded =
+            QJsonDocument::fromJson(qs(load_settings(rs(desk.root))).toUtf8()).object();
+        if (tutorial || !desk.config["tutorial_seen"].toBool(false) ||
+            !reloaded["tutorial_seen"].toBool(false))
+            return uiCheckFailed(__LINE__);
+    }
     dialogs.inspect = [&](QDialog *d) {
         auto icon = d->findChild<QLabel *>("aboutIcon");
         auto title = d->findChild<QLabel *>("aboutTitle");
@@ -1347,9 +1455,11 @@ inline bool Window::check() {
         auto editor = d->findChild<QKeySequenceEdit *>("copyShortcut");
         auto extended = tabs->widget(4)->findChild<QCheckBox *>("extendedControls");
         auto record = tabs->widget(1)->findChild<QCheckBox *>("recordHistory");
+        auto lockMinutes = tabs->widget(1)->findChild<QSpinBox *>("lockMinutes");
+        auto settingsChangeMaster = tabs->widget(1)->findChild<QPushButton *>("settingsChangeMaster");
+        auto settingsDeleteMaster = tabs->widget(1)->findChild<QPushButton *>("settingsDeleteMaster");
         auto versionUpdateMode = tabs->widget(6)->findChild<QComboBox *>("updateMode");
         auto versionUpdateInfo = tabs->widget(6)->findChild<QLabel *>("updateStatus");
-        auto lockMinutes = d->findChild<QSpinBox *>("lockMinutes");
         auto lines = d->findChild<QSpinBox *>("historyLines");
         auto memory = d->findChild<QSpinBox *>("memoryWarningMiB");
         auto recover = d->findChild<QCheckBox *>("recoverOutput");
@@ -1407,8 +1517,11 @@ inline bool Window::check() {
             memory && memory->value() == 1024 && memory->minimum() == 64 && memory->maximum() == 65536 &&
             d->windowFlags().testFlag(Qt::FramelessWindowHint) && fields.contains("OpenGL") &&
             fields.contains("GPU") && fields.contains("Test GPU") && fields.contains("프레임 제한") &&
-            fields.contains("설정 파일 경로") && fields.contains("유휴 시 계정 잠금 (분)") &&
-            fields.contains("렌더러") && record->text() == "접속에 성공한 서버만 기록" &&
+            fields.contains("설정 파일 경로") && fields.contains("유휴 시 자동 잠금") &&
+            fields.contains("마스터 비밀번호") && fields.contains("렌더러") &&
+            record->text() == "로그인에 성공한 세션만 자동 로그인 등록" &&
+            settingsChangeMaster && settingsChangeMaster->text() == "변경" &&
+            settingsDeleteMaster && settingsDeleteMaster->text() == "삭제" &&
             titles == QStringList{"일반", "보안", "성능", "모양", "조작", "로그", "버전"} &&
             extended && !extended->isChecked() && extended->text() == "Rogue 모드" &&
             d->findChild<QLabel *>("rogueModeNote") &&

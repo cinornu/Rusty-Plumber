@@ -194,3 +194,31 @@ QPushButton#connectEmptyPane:hover {
     background: #1e2d3f;
     border-color: #69dfbf;
 }
+QFrame#tutorialHeaderCard {
+    background: #162230;
+    border: 1px solid #405c72;
+    border-radius: 10px;
+}
+QLabel#tutorialHeaderTitle {
+    color: #edf6ff;
+    font-weight: bold;
+    font-size: 14px;
+}
+QLabel#tutorialHeaderSub {
+    color: #bccbd9;
+    font-size: 11px;
+}
+QPushButton#tutorialCloseButton {
+    background: #d95c68;
+    color: #ffffff;
+    border: 1px solid #e47882;
+    border-radius: 6px;
+    padding: 5px 14px;
+    font-weight: bold;
+}
+QPushButton#tutorialCloseButton:hover {
+    background: #e46f7a;
+}
+QPushButton#tutorialCloseButton:pressed {
+    background: #c44d58;
+}

@@ -2,6 +2,7 @@
 #include "art.h"
 #include "layout.h"
 #include "split.h"
+#include "tutorial.h"
 #include "theme.h"
 #include "search.h"
 #include "hostkeys.h"
@@ -103,9 +104,10 @@ class Window final : public QMainWindow {
     bool floating = false;
     QPointer<Window> origin;
     QByteArray mainGeometry;
-    QAction *reconnect, *stop, *save, *previous, *favorite, *search, *splitAction;
+    QAction *reconnect, *stop, *save, *previous, *favorite, *search, *splitAction, *securityMenuAction;
     QPointer<QSplitter> emptySplitGroup;
     QPointer<SplitPicker> splitPicker;
+    QPointer<TutorialOverlay> tutorial;
     QLabel *stats, *status, *recoveryStatus, *logStatus, *rainbowStatus;
     QFrame *vaultSeparator, *vaultRightSeparator;
     QToolButton *vaultStatus, *aiStatus, *updateStatus;
@@ -1282,6 +1284,8 @@ class Window final : public QMainWindow {
                     delete splitPicker;
                     splitPicker.clear();
                 }
+                if (tutorial)
+                    tutorial->retranslate();
                 for (auto *w : ui.pages->findChildren<QWidget *>())
                     if (auto *empty = dynamic_cast<EmptyPane *>(w))
                         empty->retranslate();
@@ -1393,6 +1397,31 @@ class Window final : public QMainWindow {
     }
 
   public:
+    void showTutorial(bool markSeen) {
+        if (floating)
+            return;
+        if (splitPicker && splitPicker->isVisible())
+            splitPicker->hide();
+        if (tutorial) {
+            tutorial->raise();
+            tutorial->setFocus();
+            return;
+        }
+        tutorial = new TutorialOverlay(this, securityMenuAction, ui.files, vaultStatus, status);
+        tutorial->closed = [this, markSeen] {
+            tutorial.clear();
+            if (markSeen && !desk.config["tutorial_seen"].toBool(false)) {
+                desk.config["tutorial_seen"] = true;
+                try {
+                    store_settings(rs(desk.root),
+                                   rs(QString::fromUtf8(QJsonDocument(desk.config).toJson())));
+                } catch (const std::exception &) {
+                }
+            }
+            if (auto cur = current())
+                cur->focusContent();
+        };
+    }
     explicit Window(Workspace &workspace) : desk(workspace) {
         setWindowTitle("Rusty Plumber");
         resize(1160, 720);
@@ -1452,7 +1481,10 @@ class Window final : public QMainWindow {
                           current() ? current()->term->renderer : QString(),
                           current() ? current()->term->gpuDevice() : QString(),
                           [this](QWidget *parent) { return desk.accounts.prepareOutput(parent); },
-                          &*desk.updater)) {
+                          &*desk.updater,
+                          {[this] { return desk.accounts.vault->initialized(); },
+                           [this](QWidget *p) { desk.accounts.changeMasterPassword(p); },
+                           [this](QWidget *p) { desk.accounts.deleteMasterPassword(p); }})) {
                 desk.languages.select(desk.config["language"].toString());
                 desk.accounts.setMinutes(desk.config["lock_minutes"].toInt());
                 ++desk.settings;
@@ -1465,6 +1497,7 @@ class Window final : public QMainWindow {
                          {add, reconnect, stop, save, search, previous, favorite, splitAction, prefs});
         auto security = captions.bind(menuBar()->addMenu(QString()),
                                       QT_TRANSLATE_NOOP("UiText", "Security"), "title");
+        securityMenuAction = security->menuAction();
         auto keys =
             captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Host keys"));
         keys->setObjectName("hostKeys");
@@ -1475,12 +1508,30 @@ class Window final : public QMainWindow {
         security->addSeparator();
         auto manage =
             captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "SSH accounts"));
+        auto changeMaster = captions.bind(security->addAction(QString()),
+                                          QT_TRANSLATE_NOOP("UiText", "Change master password"));
+        changeMaster->setObjectName("changeMasterMenu");
+        auto deleteMaster = captions.bind(security->addAction(QString()),
+                                          QT_TRANSLATE_NOOP("UiText", "Delete master password"));
+        deleteMaster->setObjectName("deleteMasterMenu");
         auto lock =
             captions.bind(security->addAction(QString()), QT_TRANSLATE_NOOP("UiText", "Lock now"));
-        connect(security, &QMenu::aboutToShow, this,
-                [this, lock] { lock->setEnabled(desk.accounts.vault->unlocked()); });
+        connect(security, &QMenu::aboutToShow, this, [this, changeMaster, deleteMaster, lock] {
+            const bool init = desk.accounts.vault->initialized();
+            changeMaster->setEnabled(init);
+            deleteMaster->setEnabled(init);
+            lock->setEnabled(desk.accounts.vault->unlocked());
+        });
         connect(manage, &QAction::triggered, this, [this] {
             desk.accounts.manage(this);
+            wake();
+        });
+        connect(changeMaster, &QAction::triggered, this, [this] {
+            desk.accounts.changeMasterPassword(this);
+            wake();
+        });
+        connect(deleteMaster, &QAction::triggered, this, [this] {
+            desk.accounts.deleteMasterPassword(this);
             wake();
         });
         connect(lock, &QAction::triggered, this, [this] { desk.accounts.lock(); });
@@ -1693,6 +1744,11 @@ class Window final : public QMainWindow {
         statusBar()->addPermanentWidget(status);
         auto help =
             captions.bind(menuBar()->addMenu(QString()), QT_TRANSLATE_NOOP("UiText", "Help"), "title");
+        auto tutorialAction = captions.bind(help->addAction(QString()),
+                                            QT_TRANSLATE_NOOP("UiText", "Quick guide"));
+        tutorialAction->setObjectName("helpTutorial");
+        connect(tutorialAction, &QAction::triggered, this, [this] { showTutorial(false); });
+        help->addSeparator();
         auto about = help->addAction(QString(), this, [this] {
             QDialog d(this);
             d.setWindowTitle(UiText::tr("About Rusty Plumber"));
@@ -2224,7 +2280,11 @@ int32_t run_ui(bool test, bool safe) {
             cfg["font"] = Theme::initialMonoFamily();
     } else if (!cfg["complete"].toBool() &&
                !configure(nullptr, root, cfg, {}, {},
-                          [&accounts](QWidget *parent) { return accounts.prepareOutput(parent); }))
+                          [&accounts](QWidget *parent) { return accounts.prepareOutput(parent); },
+                          nullptr,
+                          {[&accounts] { return accounts.vault->initialized(); },
+                           [&accounts](QWidget *p) { accounts.changeMasterPassword(p); },
+                           [&accounts](QWidget *p) { accounts.deleteMasterPassword(p); }}))
         return 0;
     languages.select(cfg["language"].toString());
     accounts.setMinutes(cfg["lock_minutes"].toInt());
@@ -2276,6 +2336,8 @@ int32_t run_ui(bool test, bool safe) {
     window->setAttribute(Qt::WA_DeleteOnClose);
     desk.initialize();
     window->show();
+    if (cfg["complete"].toBool() && !cfg["tutorial_seen"].toBool(false))
+        QTimer::singleShot(0, window, [window] { window->showTutorial(true); });
     desk.updater->confirm_healthy_startup();
     if (cfg["complete"].toBool())
         desk.updater->check_updates(false, true);
