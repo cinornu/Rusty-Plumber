@@ -1034,6 +1034,20 @@ inline bool Window::check() {
         QApplication::sendEvent(tutorial, &shortcutCheck);
         if (!shortcutCheck.isAccepted() || !tutorial || !tutorial->isVisible())
             return uiCheckFailed(__LINE__);
+        // Painting on a moved window must keep all anchors window-local (not shifted by window pos).
+        const QPoint savedPos = pos();
+        move(320, 180);
+        qApp->processEvents();
+        const auto anchors = tutorial->debugAnchors();
+        const QRect expectedSftp(ui.files->mapTo(this, QPoint(0, 0)), ui.files->size());
+        if (anchors.secTab.top() >= 60.0 || anchors.secTab.left() >= 300.0 ||
+            anchors.setTab.top() >= 60.0 ||
+            std::abs(anchors.sftp.left() - (expectedSftp.left() + 2.0)) > 2.0 ||
+            std::abs(anchors.sftp.top() - (expectedSftp.top() + 2.0)) > 2.0 ||
+            !rect().contains(anchors.lockCenter.toPoint()))
+            return uiCheckFailed(__LINE__);
+        move(savedPos);
+        qApp->processEvents();
         // Painting on a small window size must not assert or crash.
         const QSize savedWinSize = size();
         resize(360, 320);

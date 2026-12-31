@@ -14,6 +14,34 @@ class TutorialOverlay final : public QWidget {
     QLabel *headerTitle = nullptr;
     QLabel *headerSub = nullptr;
     QPushButton *closeButton = nullptr;
+    bool syncQueued = false;
+
+    QPoint mapFromWidget(const QWidget *w, const QPoint &pt) const {
+        if (!w)
+            return pt;
+        if (host && host->isAncestorOf(w) && host->isAncestorOf(this))
+            return mapFrom(host, w->mapTo(host, pt));
+        return mapFromGlobal(w->mapToGlobal(pt));
+    }
+
+    void syncOverlay() {
+        if (!host)
+            return;
+        setGeometry(host->rect());
+        positionHeader();
+        raise();
+        update();
+    }
+
+    void scheduleSync() {
+        if (syncQueued)
+            return;
+        syncQueued = true;
+        QTimer::singleShot(0, this, [this] {
+            syncQueued = false;
+            syncOverlay();
+        });
+    }
 
     struct MenuItemBox {
         QString label;
@@ -72,12 +100,12 @@ class TutorialOverlay final : public QWidget {
             if (securityAction) {
                 const QRect ag = host->menuBar()->actionGeometry(securityAction);
                 if (!ag.isEmpty())
-                    secLocal = QRect(host->menuBar()->mapTo(this, ag.topLeft()), ag.size());
+                    secLocal = QRect(mapFromWidget(host->menuBar(), ag.topLeft()), ag.size());
             }
             if (settingsAction) {
                 const QRect ag = host->menuBar()->actionGeometry(settingsAction);
                 if (!ag.isEmpty())
-                    setLocal = QRect(host->menuBar()->mapTo(this, ag.topLeft()), ag.size());
+                    setLocal = QRect(mapFromWidget(host->menuBar(), ag.topLeft()), ag.size());
             }
         }
         if (secLocal.isEmpty())
@@ -165,17 +193,17 @@ class TutorialOverlay final : public QWidget {
         populateMenu(setEntries, g.setMenuRect, g.setMenuSeps, g.setMenuItems);
 
         if (filesPane && filesPane->isVisible()) {
-            const QRect fr(filesPane->mapTo(this, QPoint(0, 0)), filesPane->size());
+            const QRect fr(mapFromWidget(filesPane, QPoint(0, 0)), filesPane->size());
             g.sftpRect = QRectF(fr.intersected(rect())).adjusted(2.0, 2.0, -2.0, -2.0);
         } else {
             g.sftpRect = QRectF(6.0, H * 0.45, qMin<qreal>(300.0, W * 0.28), H * 0.48);
         }
 
         if (vaultButton && vaultButton->isVisible()) {
-            g.lockCenter = QPointF(vaultButton->mapTo(this, vaultButton->rect().center()));
+            g.lockCenter = QPointF(mapFromWidget(vaultButton, vaultButton->rect().center()));
             g.drawDemoLock = false;
         } else if (statusLabel && statusLabel->isVisible()) {
-            const QPoint stLeft = statusLabel->mapTo(this, QPoint(0, statusLabel->height() / 2));
+            const QPoint stLeft = mapFromWidget(statusLabel, QPoint(0, statusLabel->height() / 2));
             g.lockCenter = QPointF(stLeft.x() - 22.0, stLeft.y());
             g.drawDemoLock = true;
         } else {
@@ -321,10 +349,14 @@ class TutorialOverlay final : public QWidget {
         return QWidget::event(e);
     }
     bool eventFilter(QObject *obj, QEvent *ev) override {
-        if (obj == host && ev->type() == QEvent::Resize) {
-            setGeometry(host->rect());
-            positionHeader();
-            update();
+        if (obj == host && (ev->type() == QEvent::Resize ||
+                            ev->type() == QEvent::WindowStateChange ||
+                            ev->type() == QEvent::LayoutRequest)) {
+            syncOverlay();
+            scheduleSync();
+        } else if (obj == filesPane &&
+                   (ev->type() == QEvent::Resize || ev->type() == QEvent::Move)) {
+            scheduleSync();
         }
         return QWidget::eventFilter(obj, ev);
     }
@@ -480,6 +512,8 @@ class TutorialOverlay final : public QWidget {
         setAttribute(Qt::WA_StyledBackground, false);
         setGeometry(window->rect());
         window->installEventFilter(this);
+        if (filesPane)
+            filesPane->installEventFilter(this);
 
         headerCard = new QFrame(this);
         headerCard->setObjectName("tutorialHeaderCard");
@@ -510,12 +544,28 @@ class TutorialOverlay final : public QWidget {
         show();
         raise();
         setFocus();
+        scheduleSync();
     }
 
     ~TutorialOverlay() override {
         if (host)
             host->removeEventFilter(this);
+        if (filesPane)
+            filesPane->removeEventFilter(this);
     }
+
+#ifdef RP_SELF_TEST
+    struct AnchorSnapshot {
+        QRectF secTab;
+        QRectF setTab;
+        QRectF sftp;
+        QPointF lockCenter;
+    };
+    AnchorSnapshot debugAnchors() const {
+        const auto g = computeLayout();
+        return {g.secTabRect, g.setTabRect, g.sftpRect, g.lockCenter};
+    }
+#endif
 
     void retranslate() {
         if (headerTitle)
@@ -531,6 +581,8 @@ class TutorialOverlay final : public QWidget {
     void dismiss() {
         if (host)
             host->removeEventFilter(this);
+        if (filesPane)
+            filesPane->removeEventFilter(this);
         hide();
         auto cb = std::move(closed);
         deleteLater();
