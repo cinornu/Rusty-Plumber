@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod ai;
 mod book;
+mod crash;
 mod files;
 mod highlight;
 mod logger;
@@ -9,6 +10,7 @@ mod monitor;
 mod paths;
 use ai::{AiHub, new_ai_hub, sanitize_and_cap as ai_sanitize_text};
 use book::{Book, open_book};
+use crash::record_crash;
 use paths::{check_mcp_config_path, write_mcp_config};
 use std::{
     io,
@@ -257,6 +259,7 @@ mod ffi {
         #[cfg(feature = "self-test")]
         fn new_test_update_hub(root: String) -> Box<UpdateHub>;
         fn set_config(self: &UpdateHub, mode: u8, last_check: i64, last_attempt: i64);
+        fn set_channel(self: &UpdateHub, channel: String);
         fn set_log_dir(self: &UpdateHub, dir: String);
         fn mark_settings_readonly(self: &UpdateHub);
         fn confirm_healthy_startup(self: &UpdateHub);
@@ -338,6 +341,7 @@ mod ffi {
         fn delete_account(self: &mut Vault, id: u64) -> bool;
         fn history_bytes(cols: u32, rows: u32, history: u32, archive_mib: u32) -> u64;
         fn app_version() -> &'static str;
+        fn record_crash(kind: String, detail: String);
         type Book;
         fn open_book(root: String) -> Box<Book>;
         fn sites(self: &Book, seen: u64) -> Sites;
@@ -600,6 +604,7 @@ fn run() -> io::Result<i32> {
             // Self-test supplies its own isolated root in run_ui.
             return Ok(ffi::run_ui(true, options.safe));
         }
+        crash::install();
 
         let explicit = options.data_dir.is_some();
         let selected = options
@@ -607,12 +612,17 @@ fn run() -> io::Result<i32> {
             .map_or_else(paths::resolve_portable_root, Ok)?;
         if options.recover_update {
             let root = paths::normalize_root(&selected)?;
+            crash::set_log_root(&root);
             return update::recover_update_cli(&root);
         }
         if options.mcp {
+            if let Ok(root) = paths::normalize_root(&selected) {
+                crash::set_log_root(&root);
+            }
             return mcp::run_stdio(Some(&selected));
         }
         let root = paths::normalize_root(&selected)?;
+        crash::set_log_root(&root);
         let root = root.into_os_string().into_string().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -627,8 +637,13 @@ fn run() -> io::Result<i32> {
     })();
     match result {
         Err(error) if !headless_error => {
+            crash::record_crash_str("startup-error", &error.to_string());
             let _ = STARTUP_ERROR.set(error.to_string());
             Ok(ffi::run_ui(false, safe))
+        }
+        Err(error) => {
+            crash::record_crash_str("startup-error", &error.to_string());
+            Err(error)
         }
         result => result,
     }

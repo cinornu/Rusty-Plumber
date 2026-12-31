@@ -1326,6 +1326,8 @@ class Window final : public QMainWindow {
             desk.updater->set_config(quint8(desk.config["update_mode"].toInt(1)),
                                      desk.config["last_update_check"].toInteger(0),
                                      desk.config["last_update_attempt"].toInteger(0));
+            desk.updater->set_channel(
+                rs(desk.config["update_channel"].toString(QStringLiteral("stable"))));
             desk.updater->set_log_dir(rs(desk.config["log_dir"].toString()));
             const bool wantAi = desk.config["ai_api_enabled"].toBool(false);
             const auto aiSt = desk.ai->status();
@@ -2242,6 +2244,37 @@ class WindowsCopyInput final : public QAbstractNativeEventFilter {
     }
 };
 #endif
+static QtMessageHandler gPrevQtHandler = nullptr;
+static void rpQtCrashMessageHandler(QtMsgType type, const QMessageLogContext &ctx,
+                                    const QString &msg) {
+    if (type == QtFatalMsg) {
+        QString detail = msg;
+        if (ctx.file && *ctx.file) {
+            detail += QStringLiteral(" (%1:%2)")
+                          .arg(QString::fromUtf8(ctx.file))
+                          .arg(ctx.line);
+        }
+        record_crash(rs(QStringLiteral("qt-fatal")), rs(detail));
+    }
+    if (gPrevQtHandler)
+        gPrevQtHandler(type, ctx, msg);
+}
+
+static void rpCppTerminateHandler() {
+    QString detail = QStringLiteral("std::terminate called");
+    if (auto ep = std::current_exception()) {
+        try {
+            std::rethrow_exception(ep);
+        } catch (const std::exception &ex) {
+            detail = QString::fromUtf8(ex.what());
+        } catch (...) {
+            detail = QStringLiteral("unknown C++ exception");
+        }
+    }
+    record_crash(rs(QStringLiteral("cpp-terminate")), rs(detail));
+    std::abort();
+}
+
 int32_t run_ui(bool test, bool safe) {
 #ifndef RP_SELF_TEST
     if (test) {
@@ -2249,6 +2282,10 @@ int32_t run_ui(bool test, bool safe) {
         return 2;
     }
 #endif
+    if (!test) {
+        gPrevQtHandler = qInstallMessageHandler(rpQtCrashMessageHandler);
+        std::set_terminate(rpCppTerminateHandler);
+    }
     int argc = 1;
     char name[] = "rusty-plumber";
     char *argv[] = {name, nullptr};
@@ -2362,6 +2399,7 @@ int32_t run_ui(bool test, bool safe) {
     desk.updater->set_config(quint8(cfg["update_mode"].toInt(1)),
                              cfg["last_update_check"].toInteger(0),
                              cfg["last_update_attempt"].toInteger(0));
+    desk.updater->set_channel(rs(cfg["update_channel"].toString(QStringLiteral("stable"))));
     desk.updater->set_log_dir(rs(cfg["log_dir"].toString()));
     auto syncAiLocks = [&desk] {
         desk.ai->set_locked(desk.accounts.vault->initialized() && !desk.accounts.vault->unlocked());

@@ -61,6 +61,7 @@ struct Settings {
     ai_mcp_local_destination: bool,
     ai_mcp_client_name: String,
     update_mode: u8,
+    update_channel: String,
     last_update_check: i64,
     last_update_attempt: i64,
 }
@@ -110,6 +111,7 @@ impl Default for Settings {
             ai_mcp_local_destination: false,
             ai_mcp_client_name: String::new(),
             update_mode: 1,
+            update_channel: crate::update::default_channel().into(),
             last_update_check: 0,
             last_update_attempt: 0,
         }
@@ -216,6 +218,7 @@ impl Settings {
             || !(64..=65536).contains(&self.memory_warning_mib)
             || self.workspace_mode > 3
             || self.update_mode > 2
+            || !matches!(self.update_channel.as_str(), "stable" | "beta")
             || self.last_update_check < 0
             || self.last_update_attempt < 0
             || self.lock_minutes > 1440
@@ -598,6 +601,13 @@ fn audit3_o2_m11_settings_size_and_string_field_bounds() {
     assert!(bad_ver.validate().is_err());
     bad_ver.app_version = "0.1.1\n".into();
     assert!(bad_ver.validate().is_err());
+
+    let mut chan = Settings::default();
+    assert_eq!(chan.update_channel, "stable");
+    chan.update_channel = "beta".into();
+    assert!(chan.validate().is_ok());
+    chan.update_channel = "nightly".into();
+    assert!(chan.validate().is_err());
 }
 
 #[test]

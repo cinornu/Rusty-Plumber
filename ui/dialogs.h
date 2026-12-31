@@ -469,6 +469,14 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     updateMode.addItem(UiText::tr("Auto download and apply on exit"), 2);
     updateMode.setCurrentIndex(qBound(0, cfg["update_mode"].toInt(1), 2));
     versionTab->addRow(UiText::tr("Updates"), &updateMode);
+    QComboBox updateChannel;
+    updateChannel.setObjectName("updateChannel");
+    updateChannel.addItem(UiText::tr("Stable"), QStringLiteral("stable"));
+    updateChannel.addItem(UiText::tr("Beta"), QStringLiteral("beta"));
+    const QString savedChannel = cfg["update_channel"].toString(QStringLiteral("stable"));
+    const int channelIdx = updateChannel.findData(savedChannel);
+    updateChannel.setCurrentIndex(channelIdx < 0 ? 0 : channelIdx);
+    versionTab->addRow(UiText::tr("Update channel"), &updateChannel);
     if (updater) {
         auto updateInfo = new QLabel(versionTab->parentWidget());
         updateInfo->setObjectName("updateStatus");
@@ -565,10 +573,14 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             cancelBtn->setEnabled(canCancel);
         };
         QObject::connect(checkNow, &QPushButton::clicked, &d,
-                         [updater, &cfg, refreshUpdate] {
+                         [updater, &cfg, &updateChannel, refreshUpdate] {
+                             updater->set_channel(rs(updateChannel.currentData().toString()));
                              updater->check_updates(true, cfg["complete"].toBool());
                              refreshUpdate();
                          });
+        QObject::connect(&d, &QDialog::rejected, &d, [updater, savedChannel] {
+            updater->set_channel(rs(savedChannel));
+        });
         QObject::connect(downloadBtn, &QPushButton::clicked, &d, [updater, refreshUpdate] {
             updater->download_update();
             refreshUpdate();
@@ -1005,6 +1017,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                 continue;
             }
             next["update_mode"] = updateMode.currentIndex();
+            next["update_channel"] = updateChannel.currentData().toString();
             next["log_enabled"] = logEnabled.isChecked();
             next["log_dir"] = logDirText;
             next["log_buffer_mib"] = logBufferMiB.value();

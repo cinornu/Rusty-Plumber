@@ -18,7 +18,18 @@ use std::{
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_CHANNEL: &str = "stable";
+const DEFAULT_STABLE_MANIFEST_URL: &str =
+    "https://github.com/cinornu/Rusty-Plumber/releases/latest/download/release-manifest.json";
+const DEFAULT_BETA_MANIFEST_URL: &str =
+    "https://github.com/cinornu/Rusty-Plumber/releases/download/beta/release-manifest.json";
 const FORMAT: &str = "portable-zip";
+
+pub fn default_channel() -> &'static str {
+    match option_env!("RP_UPDATE_CHANNEL") {
+        Some("beta") => "beta",
+        _ => DEFAULT_CHANNEL,
+    }
+}
 const MANIFEST_LIMIT: u64 = 128 * 1024;
 const SIG_LIMIT: u64 = 512;
 const PACKAGE_LIMIT: u64 = 256 * 1024 * 1024;
@@ -2432,6 +2443,7 @@ pub(crate) fn recover_update_cli(root: &Path) -> io::Result<i32> {
 
 struct UpdateState {
     mode: u8,
+    selected_channel: String,
     last_check: i64,
     last_attempt: i64,
     complete: bool,
@@ -2453,6 +2465,8 @@ pub struct UpdateHub {
     root: PathBuf,
     app_dir_override: Option<PathBuf>,
     channel: Option<Channel>,
+    stable_channel: Option<Channel>,
+    beta_channel: Option<Channel>,
     can_self_install: bool,
     transport: Arc<dyn UpdateTransport>,
     state: Arc<Mutex<UpdateState>>,
@@ -2475,12 +2489,44 @@ fn configured_channel() -> Option<Channel> {
     )
 }
 
+fn configured_channels() -> (Option<Channel>, Option<Channel>, Option<Channel>) {
+    let primary = configured_channel();
+    let Some(pubkey) = option_env!("RP_UPDATE_PUBKEY_HEX") else {
+        return (None, None, None);
+    };
+    let stable_url = option_env!("RP_UPDATE_STABLE_MANIFEST_URL")
+        .or_else(|| {
+            if default_channel() == "stable" {
+                option_env!("RP_UPDATE_MANIFEST_URL")
+            } else {
+                None
+            }
+        })
+        .unwrap_or(DEFAULT_STABLE_MANIFEST_URL);
+    let beta_url = option_env!("RP_UPDATE_BETA_MANIFEST_URL")
+        .or_else(|| {
+            if default_channel() == "beta" {
+                option_env!("RP_UPDATE_MANIFEST_URL")
+            } else {
+                None
+            }
+        })
+        .unwrap_or(DEFAULT_BETA_MANIFEST_URL);
+    let stable = Channel::from_env(Some(stable_url), Some(pubkey), Some("stable"));
+    let beta = Channel::from_env(Some(beta_url), Some(pubkey), Some("beta"));
+    (primary, stable, beta)
+}
+
 pub fn new_update_hub(root: String) -> Box<UpdateHub> {
     let root_path = PathBuf::from(root);
     let can_install = detect_can_self_install(&root_path);
-    Box::new(UpdateHub::new_with_install(
+    let (primary, stable, beta) = configured_channels();
+    Box::new(UpdateHub::new_with_channels(
         root_path,
-        configured_channel(),
+        None,
+        primary,
+        stable,
+        beta,
         can_install,
         Arc::new(CurlTransport),
     ))
@@ -2513,8 +2559,35 @@ impl UpdateHub {
         can_self_install: bool,
         transport: Arc<dyn UpdateTransport>,
     ) -> Self {
+        let stable = channel.as_ref().filter(|c| c.channel == "stable").cloned();
+        let beta = channel.as_ref().filter(|c| c.channel == "beta").cloned();
+        Self::new_with_channels(
+            root,
+            app_dir_override,
+            channel,
+            stable,
+            beta,
+            can_self_install,
+            transport,
+        )
+    }
+
+    fn new_with_channels(
+        root: PathBuf,
+        app_dir_override: Option<PathBuf>,
+        channel: Option<Channel>,
+        stable_channel: Option<Channel>,
+        beta_channel: Option<Channel>,
+        can_self_install: bool,
+        transport: Arc<dyn UpdateTransport>,
+    ) -> Self {
+        let initial_channel = channel
+            .as_ref()
+            .map(|c| c.channel.clone())
+            .unwrap_or_else(|| default_channel().into());
         let mut state = UpdateState {
             mode: 1,
+            selected_channel: initial_channel,
             last_check: 0,
             last_attempt: 0,
             complete: false,
@@ -2630,6 +2703,8 @@ impl UpdateHub {
             root,
             app_dir_override,
             channel,
+            stable_channel,
+            beta_channel,
             can_self_install,
             transport,
             state: Arc::new(Mutex::new(state)),
@@ -2637,9 +2712,69 @@ impl UpdateHub {
         }
     }
 
+    fn active_channel(&self, selected: &str) -> Option<Channel> {
+        match selected {
+            "beta" => self.beta_channel.clone().or_else(|| {
+                self.channel
+                    .as_ref()
+                    .filter(|c| c.channel == "beta")
+                    .cloned()
+            }),
+            "stable" => self.stable_channel.clone().or_else(|| {
+                self.channel
+                    .as_ref()
+                    .filter(|c| c.channel == "stable")
+                    .cloned()
+            }),
+            _ => self.channel.clone(),
+        }
+    }
+
+    fn has_any_channel(&self) -> bool {
+        self.channel.is_some() || self.stable_channel.is_some() || self.beta_channel.is_some()
+    }
+
+    pub fn set_channel(&self, channel: String) {
+        if !matches!(channel.as_str(), "stable" | "beta") {
+            return;
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.selected_channel == channel {
+            return;
+        }
+        state.selected_channel = channel;
+        if !self.has_any_channel() {
+            return;
+        }
+        state.job_id = state.job_id.wrapping_add(1);
+        state.cancel_flag.store(true, Ordering::Relaxed);
+        state.active_origin = None;
+        if state.phase == State::Staged && !state.recovery_blocked && !journal_exists(&self.root) {
+            if let Ok(dir) = update_dir(&self.root) {
+                let staged = dir.join("staged");
+                if paths::check_directory(&staged).is_ok() {
+                    let _ = fs::remove_dir_all(&staged);
+                }
+            }
+            state.staged_origin = None;
+            state.staged_files.clear();
+        }
+        if !state.recovery_blocked {
+            state.phase = State::Idle;
+            state.release = None;
+            state.detail = if self.active_channel(&state.selected_channel).is_none() {
+                UNCONFIGURED.into()
+            } else {
+                String::new()
+            };
+        }
+        drop(state);
+        ffi::wake();
+    }
+
     /// Called by Qt UI AFTER settings load, account init, and main window display succeed (②, M1).
     pub fn confirm_healthy_startup(&self) {
-        if self.channel.is_none() {
+        if !self.has_any_channel() {
             return;
         }
         let mut state = self.state.lock().unwrap();
@@ -2794,7 +2929,7 @@ impl UpdateHub {
         {
             return false;
         }
-        let Some(channel) = self.channel.clone() else {
+        let Some(channel) = self.active_channel(&state.selected_channel) else {
             state.phase = State::Idle;
             state.detail = UNCONFIGURED.into();
             return true;
@@ -2917,15 +3052,14 @@ impl UpdateHub {
     }
 
     pub fn download_update(&self) -> bool {
-        let Some(channel) = self.channel.clone() else {
+        let mut state = self.state.lock().unwrap();
+        let Some(channel) = self.active_channel(&state.selected_channel) else {
             return false;
         };
         if !self.can_self_install {
-            let mut state = self.state.lock().unwrap();
             state.detail = UNSUPPORTED_INSTALL.into();
             return false;
         }
-        let mut state = self.state.lock().unwrap();
         if state.recovery_blocked || journal_exists(&self.root) {
             return false;
         }
@@ -3033,7 +3167,7 @@ impl UpdateHub {
         let state = self.state.lock().unwrap();
         let has_pkg = state.release.as_ref().is_some_and(|r| r.package.is_some());
         ffi::UpdateStatus {
-            configured: self.channel.is_some(),
+            configured: self.active_channel(&state.selected_channel).is_some(),
             can_self_install: self.can_self_install
                 && !state.recovery_blocked
                 && (state.release.is_none() || has_pkg),
@@ -3089,8 +3223,9 @@ impl UpdateHub {
         let log_dir = state.log_dir.clone();
         let current_mode = state.mode;
         let settings_readonly = state.settings_readonly;
+        let active = self.active_channel(&state.selected_channel);
         let result = (|| {
-            let channel = self.channel.as_ref().ok_or_else(|| invalid(UNCONFIGURED))?;
+            let channel = active.as_ref().ok_or_else(|| invalid(UNCONFIGURED))?;
             // Fast O(1) check on UI thread; full SHA-256 + ZIP re-verified by detached helper (M6).
             let (release, origin, files) = read_staged(&self.root, channel, now_unix()?, false)?
                 .ok_or_else(|| invalid("Staged update no longer exists"))?;
@@ -7439,5 +7574,66 @@ mod tests {
         assert!(WINDOWS_HELPER.contains("$header = \"`$pinnedWork = '$workName'`n\""));
         assert!(WINDOWS_HELPER.contains("4194304 - 256"));
         assert!(WINDOWS_HELPER.contains("if ($lockAcquired -and !$replaceStarted)"));
+    }
+
+    #[test]
+    fn switch_update_channel_between_stable_and_beta() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pair, stable_chan) = keypair();
+        let beta_chan = Channel {
+            manifest_url: "https://github.com/cinornu/Rusty-Plumber/releases/download/beta/release-manifest.json".into(),
+            pubkey: stable_chan.pubkey,
+            channel: "beta".into(),
+        };
+        let zip = sample_zip_for_target();
+        let v_stable = next_version(1);
+        let v_beta = next_version(2);
+        let m_stable = make_manifest_for(&v_stable, TARGET.os, &zip);
+        let mut m_beta = make_manifest_for(&v_beta, TARGET.os, &zip);
+        m_beta.channel = "beta".into();
+        let (sraw, ssig) = sign_manifest(&pair, &m_stable);
+        let (braw, bsig) = sign_manifest(&pair, &m_beta);
+
+        let transport = MockTransport::new();
+        transport.set(&stable_chan.manifest_url, sraw);
+        transport.set(&format!("{}.sig", stable_chan.manifest_url), ssig);
+        transport.set(&beta_chan.manifest_url, braw);
+        transport.set(&format!("{}.sig", beta_chan.manifest_url), bsig);
+
+        let hub = UpdateHub::new_with_channels(
+            dir.path().to_path_buf(),
+            None,
+            Some(stable_chan.clone()),
+            Some(stable_chan),
+            Some(beta_chan),
+            true,
+            transport,
+        );
+        let wait_ready = |hub: &UpdateHub| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            loop {
+                let st = hub.status();
+                if !st.busy {
+                    return st;
+                }
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        };
+        assert!(hub.check_now(true, true));
+        let st = wait_ready(&hub);
+        assert_eq!(st.state, State::Available as u8);
+        assert_eq!(st.available_version, v_stable);
+
+        hub.set_channel("beta".into());
+        assert_eq!(hub.status().state, State::Idle as u8);
+        assert!(hub.check_now(true, true));
+        let st2 = wait_ready(&hub);
+        assert_eq!(st2.state, State::Available as u8);
+        assert_eq!(st2.available_version, v_beta);
+
+        // Invalid channel name must be ignored.
+        hub.set_channel("canary".into());
+        assert_eq!(hub.status().available_version, v_beta);
     }
 }

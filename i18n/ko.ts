@@ -2842,5 +2842,17 @@ Please review the content carefully before approving.</source>
         <source>SFTP connection is disabled for this session.</source>
         <translation>이 세션에서는 SFTP 연결이 꺼져 있습니다.</translation>
     </message>
+    <message>
+        <source>Update channel</source>
+        <translation>업데이트 채널</translation>
+    </message>
+    <message>
+        <source>Stable</source>
+        <translation>안정판</translation>
+    </message>
+    <message>
+        <source>Beta</source>
+        <translation>베타</translation>
+    </message>
 </context>
 </TS>

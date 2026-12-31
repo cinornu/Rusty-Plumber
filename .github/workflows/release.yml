@@ -49,6 +49,8 @@ jobs:
       prerelease: ${{ steps.meta.outputs.prerelease }}
       signed: ${{ steps.meta.outputs.signed }}
       manifest_url: ${{ steps.meta.outputs.manifest_url }}
+      stable_manifest_url: ${{ steps.meta.outputs.stable_manifest_url }}
+      beta_manifest_url: ${{ steps.meta.outputs.beta_manifest_url }}
       pubkey_hex: ${{ steps.meta.outputs.pubkey_hex }}
       tag_exists: ${{ steps.meta.outputs.tag_exists }}
       crt_mode: ${{ steps.meta.outputs.crt_mode }}
@@ -190,6 +192,8 @@ jobs:
             echo "prerelease=${PRERELEASE}"
             echo "signed=${SIGNED}"
             echo "manifest_url=${MANIFEST_URL}"
+            echo "stable_manifest_url=${STABLE_URL}"
+            echo "beta_manifest_url=${BETA_URL:-https://github.com/${REPO}/releases/download/beta/release-manifest.json}"
             echo "pubkey_hex=${PUBKEY}"
             echo "tag_exists=${TAG_EXISTS}"
             echo "crt_mode=${INPUT_CRT_MODE}"
@@ -346,6 +350,8 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           SIGNED: ${{ needs.prepare.outputs.signed }}
           CFG_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
+          CFG_STABLE_MANIFEST_URL: ${{ needs.prepare.outputs.stable_manifest_url }}
+          CFG_BETA_MANIFEST_URL: ${{ needs.prepare.outputs.beta_manifest_url }}
           CFG_PUBKEY_HEX: ${{ needs.prepare.outputs.pubkey_hex }}
           CFG_CHANNEL: ${{ needs.prepare.outputs.channel }}
           CRT_MODE: ${{ needs.prepare.outputs.crt_mode }}
@@ -361,9 +367,11 @@ jobs:
           & rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal
           if ($LASTEXITCODE -ne 0) { throw 'rustup toolchain install failed' }
           $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-msvc'
-          Remove-Item Env:RP_UPDATE_MANIFEST_URL, Env:RP_UPDATE_PUBKEY_HEX, Env:RP_UPDATE_CHANNEL -ErrorAction SilentlyContinue
+          Remove-Item Env:RP_UPDATE_MANIFEST_URL, Env:RP_UPDATE_STABLE_MANIFEST_URL, Env:RP_UPDATE_BETA_MANIFEST_URL, Env:RP_UPDATE_PUBKEY_HEX, Env:RP_UPDATE_CHANNEL -ErrorAction SilentlyContinue
           if ($env:SIGNED -eq 'true') {
             $env:RP_UPDATE_MANIFEST_URL = $env:CFG_MANIFEST_URL
+            $env:RP_UPDATE_STABLE_MANIFEST_URL = $env:CFG_STABLE_MANIFEST_URL
+            $env:RP_UPDATE_BETA_MANIFEST_URL = $env:CFG_BETA_MANIFEST_URL
             $env:RP_UPDATE_PUBKEY_HEX = $env:CFG_PUBKEY_HEX
             $env:RP_UPDATE_CHANNEL = $env:CFG_CHANNEL
           }
@@ -490,14 +498,18 @@ jobs:
           TAG: ${{ needs.prepare.outputs.tag }}
           SIGNED: ${{ needs.prepare.outputs.signed }}
           MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
+          STABLE_MANIFEST_URL: ${{ needs.prepare.outputs.stable_manifest_url }}
+          BETA_MANIFEST_URL: ${{ needs.prepare.outputs.beta_manifest_url }}
           PUBKEY_HEX: ${{ needs.prepare.outputs.pubkey_hex }}
           CHANNEL: ${{ needs.prepare.outputs.channel }}
         run: |
           set -euo pipefail
           cargo fmt --check
-          unset RP_UPDATE_MANIFEST_URL RP_UPDATE_PUBKEY_HEX RP_UPDATE_CHANNEL
+          unset RP_UPDATE_MANIFEST_URL RP_UPDATE_STABLE_MANIFEST_URL RP_UPDATE_BETA_MANIFEST_URL RP_UPDATE_PUBKEY_HEX RP_UPDATE_CHANNEL
           if [ "$SIGNED" = "true" ]; then
             export RP_UPDATE_MANIFEST_URL="$MANIFEST_URL"
+            export RP_UPDATE_STABLE_MANIFEST_URL="$STABLE_MANIFEST_URL"
+            export RP_UPDATE_BETA_MANIFEST_URL="$BETA_MANIFEST_URL"
             export RP_UPDATE_PUBKEY_HEX="$PUBKEY_HEX"
             export RP_UPDATE_CHANNEL="$CHANNEL"
           fi

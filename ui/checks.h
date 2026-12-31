@@ -2138,84 +2138,44 @@ inline bool Window::check() {
         SignIn signIn(this, "[server.example:22]");
         auto user = signIn.findChild<QLineEdit *>("username");
         auto secret = signIn.findChild<QLineEdit *>("secret");
-        auto body = signIn.findChild<QPlainTextEdit *>("keyBody");
-        auto eye = signIn.findChild<QToolButton *>("showKey");
-        auto toggle = signIn.findChild<QPushButton *>("keyMode");
         auto remember = signIn.findChild<QCheckBox *>("rememberLogin");
         auto automatic = signIn.findChild<QCheckBox *>("autoLogin");
-        if (!remember || !automatic || remember->isChecked() || automatic->isEnabled())
+        auto submit = signIn.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
+        auto unlock = signIn.findChild<QPushButton *>("unlockAccounts");
+        // Duplicate SSH key controls must not exist in the ID/PW sign-in dialog.
+        if (signIn.findChild<QPushButton *>("keyMode") ||
+            signIn.findChild<QPlainTextEdit *>("keyBody") ||
+            signIn.findChild<QPushButton *>("pasteKey"))
+            return uiCheckFailed(__LINE__);
+        if (!remember || !automatic || remember->isChecked() || automatic->isEnabled() || !unlock ||
+            !user || !secret || submit->isEnabled() || secret->echoMode() != QLineEdit::NoEcho ||
+            secret->accessibleName() != "비밀번호")
             return uiCheckFailed(__LINE__);
         remember->click();
         automatic->click();
         if (!automatic->isChecked())
             return uiCheckFailed(__LINE__);
-        auto submit = signIn.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
-        auto unlock = signIn.findChild<QPushButton *>("unlockAccounts");
-        if (!unlock)
-            return uiCheckFailed(__LINE__);
-        unlock->setProperty("available", true);
-        unlock->show();
-        if (!user || !secret || !body || !eye || !toggle || submit->isEnabled() ||
-            secret->echoMode() != QLineEdit::NoEcho || toggle->isChecked() || !body->isHidden() ||
-            secret->accessibleName() != "비밀번호")
-            return uiCheckFailed(__LINE__);
         user->setText("demo");
+        if (submit->isEnabled())
+            return uiCheckFailed(__LINE__);
         secret->setText("sample password");
         if (!submit->isEnabled())
             return uiCheckFailed(__LINE__);
-        auto settleLogin = [&] {
-            QGuiApplication::sync();
-            const int height = signIn.minimumHeight();
-            if (signIn.height() != height) {
-                QEventLoop loop;
-                connect(signIn.windowHandle(), &QWindow::heightChanged, &loop, [&](int value) {
-                    if (value == height)
-                        loop.quit();
-                });
-                QTimer::singleShot(1200, &loop, &QEventLoop::quit);
-                loop.exec();
-            }
-            std::fprintf(stderr,
-                         "Login size %d/%d, password (%d,%d), toggle (%d,%d), body y=%d, save=%d, "
-                         "auto=%d, submit=%d\n",
-                         signIn.height(), height, secret->x(), secret->y(), toggle->x(), toggle->y(),
-                         body->y(), remember->isVisible(), automatic->isVisible(), submit->isEnabled());
-        };
-        signIn.show();
-        settleActivation(signIn);
-        settleLogin();
-        const int collapsed = signIn.height();
-        const auto passwordPos = secret->pos();
+
+        // Verify KeyBody / KeyEye security guarantees inside NewSessionDialog's SSH key panel.
+        NewSessionDialog keyCheck(this);
+        auto toggle = keyCheck.findChild<QToolButton *>("sshKeyToggle");
+        auto body = keyCheck.findChild<QPlainTextEdit *>("newSessionKeyBody");
+        auto eye = keyCheck.findChild<QToolButton *>("newSessionKeyEye");
+        if (!toggle || !body || !eye)
+            return uiCheckFailed(__LINE__);
+        keyCheck.show();
+        QApplication::processEvents();
         toggle->click();
-        settleLogin();
-        if (unlock->isVisible() || remember->isChecked() || automatic->isChecked() ||
-            !remember->isVisible() || !automatic->isVisible() ||
-            remember->text() != UiText::tr("Save account (includes SSH key / encrypted)") ||
-            user->text() != "demo" || !secret->text().isEmpty() || submit->isEnabled() ||
-            !body->isVisible() || eye->isChecked() || eye->isEnabled() ||
-            secret->accessibleName() != "키 암호" || toggle->text() != "SSH 키" ||
-            secret->pos() != passwordPos || toggle->x() >= secret->x() || body->y() <= toggle->y() ||
-            signIn.height() <= collapsed) {
-            return uiCheckFailed(__LINE__);
-        }
-        secret->setText("sample passphrase");
-        signIn.chooseFile("/sample/한글 key");
-        if (!body->placeholderText().endsWith("한글 key") || !submit->isEnabled() || eye->isEnabled() ||
-            secret->text().isEmpty())
-            return uiCheckFailed(__LINE__);
+        QApplication::processEvents();
         const QString sampleKey = "synthetic\nkey body";
-        if (QGuiApplication::platformName() == "offscreen") {
-            auto paste = signIn.findChild<QPushButton *>("pasteKey");
-            if (!paste)
-                return uiCheckFailed(__LINE__);
-            QApplication::clipboard()->setText(sampleKey);
-            paste->click();
-            QApplication::clipboard()->clear();
-        } else {
-            body->setPlainText(sampleKey);
-        }
-        if (!secret->text().isEmpty() || body->toPlainText() != sampleKey || !submit->isEnabled() ||
-            eye->isChecked() || !eye->isEnabled() || body->placeholderText().contains("한글 key"))
+        body->setPlainText(sampleKey);
+        if (body->toPlainText() != sampleKey || eye->isChecked() || !eye->isEnabled())
             return uiCheckFailed(__LINE__);
         auto *keyAccess = QAccessible::queryAccessibleInterface(body);
         if (!keyAccess || keyAccess->textInterface() || keyAccess->editableTextInterface() ||
@@ -2249,21 +2209,7 @@ inline bool Window::check() {
         eye->click();
         if (eye->isChecked() || body->grab().toImage() != masked)
             return uiCheckFailed(__LINE__);
-        body->clear();
-        if (submit->isEnabled())
-            return uiCheckFailed(__LINE__);
-        body->insertPlainText(sampleKey);
-        eye->click();
-        secret->setText("another passphrase");
-        toggle->click();
-        settleLogin();
-        if (!secret->text().isEmpty() || !body->toPlainText().isEmpty() || !submit->isEnabled() ||
-            eye->isChecked() || body->isVisible() || signIn.height() != collapsed) {
-            return uiCheckFailed(__LINE__);
-        }
-        toggle->click();
-        if (submit->isEnabled() || user->text() != "demo")
-            return uiCheckFailed(__LINE__);
+        keyCheck.hide();
     }
     Token id{1, 3};
     State s{id, Phase::Online, {}, true, false};
@@ -4253,7 +4199,32 @@ inline bool Window::check() {
         auto *panelEditor = disabledPanel.findChild<QLineEdit *>();
         if (!foundDisabledMsg || !panelEditor || panelEditor->isEnabled())
             return uiCheckFailed(__LINE__);
-        std::puts("PASS NewSessionDialog (1.5x, >/< SSH key panel, SFTP toggle) & disabled FilePanel");
+
+        // Verify Settings -> Version update channel combobox (Stable / Beta) saves cleanly.
+        bool channelChecked = false;
+        QJsonObject cfgCopy = desk.config;
+        dialogs.inspect = [&](QDialog *d) {
+            auto chan = d->findChild<QComboBox *>("updateChannel");
+            if (chan && chan->count() == 2 && chan->itemData(0).toString() == "stable" &&
+                chan->itemData(1).toString() == "beta" &&
+                chan->itemText(0) == UiText::tr("Stable") &&
+                chan->itemText(1) == UiText::tr("Beta")) {
+                chan->setCurrentIndex(1);
+                channelChecked = true;
+                d->accept();
+                return;
+            }
+            d->reject();
+        };
+        if (!configure(this, desk.root, cfgCopy, {}, {}, {}, &*desk.updater) ||
+            !channelChecked || cfgCopy["update_channel"].toString() != "beta")
+            return uiCheckFailed(__LINE__);
+        // Restore original config in settings.toml
+        store_settings(rs(desk.root),
+                       rs(QString::fromUtf8(QJsonDocument(desk.config).toJson(QJsonDocument::Compact))));
+        desk.updater->set_channel(
+            rs(desk.config["update_channel"].toString(QStringLiteral("stable"))));
+        std::puts("PASS NewSessionDialog (1.5x, >/< SSH key panel, SFTP toggle), disabled FilePanel & updateChannel");
     }
     std::puts(
         "PASS tab wheel, fallback font, clipboard, RP Sans, sign-in modes, licenses, file drag, "
