@@ -763,7 +763,7 @@
     </message>
     <message>
         <source>SSH sign-in</source>
-        <translation>SSH 일회성 로그인</translation>
+        <translation>로그인</translation>
     </message>
     <message>
         <source>Could not confirm account changes. Check the saved accounts, other running copies and folder permissions.</source>
@@ -831,7 +831,7 @@
     </message>
     <message>
         <source>Edit saved account</source>
-        <translation>저장 계정 수정</translation>
+        <translation>계정 정보 변경</translation>
     </message>
     <message>
         <source>New password</source>
@@ -849,11 +849,12 @@ Passwords can be up to 4,096 characters long.</source>
     </message>
     <message>
         <source>Leave blank to keep the password. Changing the username requires a new password.</source>
-        <translation>비워 두면 기존 비밀번호를 유지합니다. 계정명을 변경하면 새 비밀번호를 입력해야 합니다.</translation>
+        <translation>비워둘 시 기존 비밀번호를 유지합니다.
+계정명 변경 시 새 비밀번호 지정이 필요합니다.</translation>
     </message>
     <message>
         <source>Sign in automatically when this is the only account</source>
-        <translation>이 서버에 저장된 계정이 하나일 때 자동 로그인</translation>
+        <translation>대상 서버에 저장된 계정이 하나일 때 자동 로그인</translation>
     </message>
     <message>
         <source>Destination</source>
@@ -877,7 +878,7 @@ Passwords can be up to 4,096 characters long.</source>
     </message>
     <message>
         <source>Delete this saved account?</source>
-        <translation>이 계정의 로그인 정보를 삭제할까요?</translation>
+        <translation>이 계정 정보를 삭제할까요?</translation>
     </message>
     <message>
         <source>Close</source>

@@ -505,13 +505,8 @@ class SignIn final : public QDialog {
                 return;
             }
             refresh();
-            if (accountChoices.isEmpty()) {
-                QMessageBox::information(
-                    this, UiText::tr("Saved accounts"),
-                    UiText::tr("No matching account for this server key. Sign in manually."));
-            } else if (hasToggle) {
+            if (hasToggle)
                 toggleBtn->setChecked(true);
-            }
         });
         for (;;) {
             const auto result = exec();

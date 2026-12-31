@@ -614,7 +614,6 @@ class Accounts final : public QObject, public QAbstractNativeEventFilter {
         selected();
         controls.addStretch();
         action(UiText::tr("Change master password"), [&] { master(&d, true); });
-        action(UiText::tr("Lock now"), [&] { lock(); });
         action(UiText::tr("Close"), [&] { d.accept(); });
         d.resize(680, 360);
         d.exec();

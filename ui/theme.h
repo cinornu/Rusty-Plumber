@@ -209,9 +209,10 @@ enum class Tool {
 inline QIcon toolIcon(Tool tool) {
     QIcon icon;
     for (auto mode : {QIcon::Normal, QIcon::Disabled}) {
-        const bool green = tool == Tool::Up || tool == Tool::Refresh || tool == Tool::Upload;
+        const bool green = tool == Tool::Refresh || tool == Tool::Upload;
         const bool teal = tool == Tool::Connect || tool == Tool::Unlock;
         const QColor color = mode == QIcon::Disabled  ? QColor("#8496a9")
+                             : tool == Tool::Up       ? QColor("#f6dd7a")
                              : green                  ? QColor("#59dc92")
                              : tool == Tool::Download ? QColor("#65b5ff")
                              : teal                   ? Theme::accent
