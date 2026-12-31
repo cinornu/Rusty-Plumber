@@ -80,7 +80,8 @@ QStackedWidget#files, #sessions QListWidget, QTreeWidget#remote {
     background: #151f2b;
     border: none;
 }
-#sessions QListWidget::item, QTreeWidget#remote::item { padding: 4px 8px; }
+#sessions QListWidget::item { padding: 4px 8px; }
+QTreeWidget#remote::item { padding: 1px 8px; }
 #sessions QListWidget::item:hover, QTreeWidget#remote::item:hover { background: #202f40; }
 #sessions QListWidget::item:selected, QTreeWidget#remote::item:selected {
     background: #263f50;

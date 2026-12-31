@@ -381,7 +381,7 @@ class Window final : public QMainWindow {
             return nullptr;
         auto size = p->size() + QSize(6, ui.tabs->height() + 12);
         auto other = this;
-        if (ui.tabs->count() > homeOffset() + 1) {
+        if (!floating || ui.tabs->count() > homeOffset() + 1) {
             other = new Window(desk);
             other->origin = this;
             other->setAttribute(Qt::WA_DeleteOnClose);

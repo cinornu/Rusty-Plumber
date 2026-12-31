@@ -2582,10 +2582,18 @@ inline bool Window::check() {
         term->apply(cpu);
     }
     delete take(1);
-    if (detach(0, position) != this || !floating || current() != first || ui.left->isVisible())
+    QPointer<Window> solo = detach(0, position);
+    if (!solo || solo == this || !solo->floating || solo->current() != first ||
+        solo->ui.left->isVisible() || !solo->ui.dock->isVisible() ||
+        !isVisible() || floating || !hasHomeTab() || !onHomeTab() || !pages.isEmpty() ||
+        !ui.left->isVisible() || !ui.tools->isVisible() || !statusBar()->isVisible())
         return uiCheckFailed(__LINE__);
-    ui.dock->click();
-    if (floating || !ui.left->isVisible() || current() != first || !ui.tools->isVisible())
+    if (solo->detach(0, position + QPoint(24, 24)) != solo || !solo->floating ||
+        solo->current() != first)
+        return uiCheckFailed(__LINE__);
+    solo->ui.dock->click();
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    if (solo || floating || !ui.left->isVisible() || current() != first || !ui.tools->isVisible())
         return uiCheckFailed(__LINE__);
     for (QString folder : {QString("/한글/"), QString("/")}) {
         bool uploadChecked = false;
@@ -2992,7 +3000,20 @@ inline bool Window::check() {
     if ((separate && separate->isVisible()) || current() != single || !isVisible())
         return uiCheckFailed(__LINE__);
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    if (detach(0, position) != this || !floating || !closeWithEnter(Qt::Key_Enter))
+    QPointer<Window> detachedSingle = detach(0, position);
+    if (!detachedSingle || detachedSingle == this || !detachedSingle->floating ||
+        detachedSingle->current() != single || !isVisible() || floating || !pages.isEmpty() ||
+        ui.tabs->count() != homeOffset() || !hasHomeTab() || !onHomeTab() ||
+        ui.pages->currentIndex() != 0 || ui.files->currentIndex() != 0 || !ui.tools->isVisible())
+        return uiCheckFailed(__LINE__);
+    QKeyEvent enterSingle(QEvent::KeyPress, Qt::Key_Enter, Qt::NoModifier);
+    QApplication::sendEvent(single->term, &enterSingle);
+    QCoreApplication::sendPostedEvents(detachedSingle, QEvent::MetaCall);
+    if ((detachedSingle && detachedSingle->isVisible()) || !isVisible() || floating ||
+        !onHomeTab() || !pages.isEmpty())
+        return uiCheckFailed(__LINE__);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    if (detachedSingle)
         return uiCheckFailed(__LINE__);
     if (QGuiApplication::platformName() == "offscreen") {
         QTemporaryDir sandbox;
