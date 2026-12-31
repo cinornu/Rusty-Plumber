@@ -849,7 +849,7 @@ Passwords can be up to 4,096 characters long.</source>
     </message>
     <message>
         <source>Leave blank to keep the password. Changing the username requires a new password.</source>
-        <translation>비워둘 시 기존 비밀번호를 유지합니다.
+        <translation>비밀번호를 비워둘 시 기존 비밀번호를 유지합니다.
 계정명 변경 시 새 비밀번호 지정이 필요합니다.</translation>
     </message>
     <message>
