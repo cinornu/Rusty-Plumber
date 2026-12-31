@@ -5,6 +5,7 @@ use crate::{
 };
 use alacritty_terminal::term::TermMode;
 use std::{
+    cell::Cell,
     future::Future,
     io::Write,
     path::PathBuf,
@@ -16,6 +17,15 @@ use tokio::{
     task::JoinHandle,
 };
 use zeroize::Zeroizing;
+
+thread_local! {
+    static SCREEN_WAKE: Cell<bool> = const { Cell::new(false) };
+}
+
+// The synchronous C++ wake bridge consumes this marker on the sending thread.
+pub fn take_screen_wake() -> bool {
+    SCREEN_WAKE.replace(false)
+}
 
 pub enum LoginMethod {
     Password(Zeroizing<String>),
@@ -193,6 +203,7 @@ impl Link {
             logger.push(data);
         }
         self.dirty.store(true, std::sync::atomic::Ordering::Release);
+        SCREEN_WAKE.set(true);
         ffi::wake()
     }
     fn reply(&self, id: Token, phase: Phase) -> Option<Reply> {

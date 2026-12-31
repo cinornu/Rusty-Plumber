@@ -13,9 +13,12 @@
 #include "hostkeys.h"
 #include "workspace.h"
 #include "ai.h"
+#include <QScopeGuard>
 #include <atomic>
 #include <mutex>
 #include <cstdio>
+#include <optional>
+#include <tuple>
 
 #if defined(Q_OS_WIN) && defined(QT_STATIC)
 #include <QtPlugin>
@@ -26,16 +29,22 @@ Q_IMPORT_PLUGIN(QJpegPlugin)
 
 namespace {
 std::mutex wakeLock;
-QSet<QObject *> windows, queued;
+QSet<QObject *> windows;
+QHash<QObject *, bool> queued;
 const auto activity = static_cast<QEvent::Type>(QEvent::User + 12);
 } // namespace
 void wake() {
+    const bool screenOnly = take_screen_wake();
     std::lock_guard guard(wakeLock);
-    for (auto window : windows)
-        if (!queued.contains(window)) {
-            queued.insert(window);
+    for (auto window : windows) {
+        auto pending = queued.find(window);
+        if (pending == queued.end()) {
+            queued.insert(window, screenOnly);
             QCoreApplication::postEvent(window, new QEvent(activity));
+        } else if (!screenOnly) {
+            *pending = false;
         }
+    }
 }
 struct ExitSummary {
     int active = 0;
@@ -70,7 +79,11 @@ class Window final : public QMainWindow {
     Workspace &desk;
     quint64 seen = 0, settings = 0;
     FrameGate frames;
-    QTimer frameTimer;
+    QTimer frameTimer, statusTimer;
+    QElapsedTimer lastFullSync, vaultCheckTimer;
+    bool cachedHasVault = false, forceVaultCheck = true;
+    std::optional<bool> statsBorder;
+    std::optional<std::tuple<bool, bool, QString>> vaultDisplay;
     bool switching = false;
     static qint64 nowNs() {
         return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -992,6 +1005,25 @@ class Window final : public QMainWindow {
             statusBar()->showMessage(p->notice, 12000);
         sync();
     }
+    template <typename Widget>
+    static void setStatusWidget(Widget *widget, const QString &text, const QString &tip,
+                                bool visible = true) {
+        if (widget->text() != text)
+            widget->setText(text);
+        if (widget->toolTip() != tip)
+            widget->setToolTip(tip);
+        if (widget->isHidden() == visible)
+            widget->setVisible(visible);
+    }
+    bool hasVaultNow() {
+        if (forceVaultCheck || qApp->property("selfTest").toBool() ||
+            !vaultCheckTimer.isValid() || vaultCheckTimer.elapsed() >= 2000) {
+            cachedHasVault = desk.accounts.vault->initialized();
+            vaultCheckTimer.start();
+            forceVaultCheck = false;
+        }
+        return cachedHasVault;
+    }
     void renderStatus() {
         auto p = current();
         auto phase = p ? p->term->phase : Phase::Idle;
@@ -1010,115 +1042,101 @@ class Window final : public QMainWindow {
             const bool isSplit = currentSplitGroup() != nullptr;
             splitAction->setText(isSplit ? UiText::tr("Unsplit") : UiText::tr("Split view"));
         }
-        status->setText(p ? status->fontMetrics().elidedText(p->address(), Qt::ElideMiddle, 175) +
+        setStatusWidget(status,
+                        p ? status->fontMetrics().elidedText(p->address(), Qt::ElideMiddle, 175) +
                                 " · " + p->label
-                          : UiText::tr("Idle"));
-        status->setToolTip(p ? p->address() + "\n" + p->term->diagnostics() +
-                                   (p->notice.isEmpty() ? QString() : "\n" + p->notice)
-                             : QString());
+                          : UiText::tr("Idle"),
+                        p ? p->address() + "\n" + p->term->diagnostics() +
+                                (p->notice.isEmpty() ? QString() : "\n" + p->notice)
+                          : QString());
+        QString summary, logLabel, logTip;
         if (online) {
             const auto data = p->core->system();
             const auto users = data.users.empty() ? QString("—") : qs(data.users);
-            auto summary = UiText::tr("CPU %1   Memory %2   Users %3")
-                               .arg(data.cpu.empty() ? QString("—") : qs(data.cpu),
-                                    data.memory.empty() ? QString("—") : qs(data.memory), users);
-            stats->setText(summary + (data.failed ? UiText::tr("  (unavailable)") : QString()));
-            stats->show();
-        } else {
-            stats->clear();
-            stats->hide();
+            summary = UiText::tr("CPU %1   Memory %2   Users %3")
+                          .arg(data.cpu.empty() ? QString("—") : qs(data.cpu),
+                               data.memory.empty() ? QString("—") : qs(data.memory), users);
+            if (data.failed)
+                summary += UiText::tr("  (unavailable)");
         }
-        stats->setToolTip(online ? p->address() : QString());
+        setStatusWidget(stats, summary, online ? p->address() : QString(), online);
+        bool showLog = false;
         if (p) {
             const auto st = p->core->log_status();
+            showLog = st.failed || st.paused || st.active;
             if (st.failed) {
-                logStatus->setText(
-                    UiText::tr("Log failed (dropped %1)").arg(capacity(st.dropped_bytes)));
-                logStatus->setToolTip(QStringList{qs(st.detail), qs(st.path)}.join("\n").trimmed());
-                logStatus->show();
+                logLabel = UiText::tr("Log failed (dropped %1)").arg(capacity(st.dropped_bytes));
+                logTip = QStringList{qs(st.detail), qs(st.path)}.join("\n").trimmed();
             } else if (st.paused) {
-                logStatus->setText(UiText::tr("Log paused"));
-                logStatus->setToolTip(qs(st.path));
-                logStatus->show();
+                logLabel = UiText::tr("Log paused");
+                logTip = qs(st.path);
             } else if (st.active) {
-                auto label = UiText::tr("Logging · RAM %1 / Disk %2")
-                                 .arg(capacity(st.buffered_bytes), capacity(st.written_bytes));
+                logLabel = UiText::tr("Logging · RAM %1 / Disk %2")
+                               .arg(capacity(st.buffered_bytes), capacity(st.written_bytes));
                 if (st.dropped_bytes > 0)
-                    label += " · " + UiText::tr("dropped %1").arg(capacity(st.dropped_bytes));
-                logStatus->setText(label);
-                logStatus->setToolTip(st.path.empty() ? UiText::tr("Waiting for first flush")
-                                                      : qs(st.path));
-                logStatus->show();
-            } else {
-                logStatus->clear();
-                logStatus->setToolTip(QString());
-                logStatus->hide();
+                    logLabel += " · " + UiText::tr("dropped %1").arg(capacity(st.dropped_bytes));
+                logTip = st.path.empty() ? UiText::tr("Waiting for first flush") : qs(st.path);
             }
-        } else {
-            logStatus->clear();
-            logStatus->setToolTip(QString());
-            logStatus->hide();
         }
-        const bool hasVault = desk.accounts.vault->initialized();
+        setStatusWidget(logStatus, logLabel, logTip, showLog);
+        const bool hasVault = hasVaultNow();
         const bool vaultLocked = hasVault && !desk.accounts.vault->unlocked();
-        stats->setStyleSheet(online && !hasVault
-                                 ? QStringLiteral("border: none; border-right: 1px solid #33475c;")
-                                 : QStringLiteral("border: none;"));
-        vaultSeparator->setVisible(hasVault);
-        vaultStatus->setVisible(hasVault);
-        vaultRightSeparator->setVisible(hasVault);
-        if (hasVault) {
-            const auto label = vaultLocked ? UiText::tr("Locked · Unlock") : UiText::tr("Unlocked · Lock");
-            vaultStatus->setToolButtonStyle(Qt::ToolButtonIconOnly);
-            vaultStatus->setIcon(toolIcon(vaultLocked ? Tool::Lock : Tool::Unlock));
-            vaultStatus->setText(label);
-            vaultStatus->setAccessibleName(label);
-            vaultStatus->setToolTip(vaultLocked
-                ? UiText::tr("Master password is locked. Click to unlock saved accounts, restored output, "
-                             "and AI sharing.")
-                : UiText::tr("Master password is unlocked. Click to lock saved accounts, restored output, "
-                             "and AI sharing immediately."));
+        const bool border = online && !hasVault;
+        if (statsBorder != border) {
+            statsBorder = border;
+            stats->setStyleSheet(border ? QStringLiteral("border: none; border-right: 1px solid #33475c;")
+                                        : QStringLiteral("border: none;"));
+        }
+        const auto presentation = std::tuple(hasVault, vaultLocked, language);
+        if (vaultDisplay != presentation) {
+            vaultDisplay = presentation;
+            vaultSeparator->setVisible(hasVault);
+            vaultStatus->setVisible(hasVault);
+            vaultRightSeparator->setVisible(hasVault);
+            if (hasVault) {
+                const auto label = vaultLocked ? UiText::tr("Locked · Unlock")
+                                               : UiText::tr("Unlocked · Lock");
+                vaultStatus->setIcon(toolIcon(vaultLocked ? Tool::Lock : Tool::Unlock));
+                vaultStatus->setText(label);
+                vaultStatus->setAccessibleName(label);
+                vaultStatus->setToolTip(vaultLocked
+                    ? UiText::tr("Master password is locked. Click to unlock saved accounts, restored output, "
+                                 "and AI sharing.")
+                    : UiText::tr("Master password is unlocked. Click to lock saved accounts, restored output, "
+                                 "and AI sharing immediately."));
+            }
         }
         const auto ai = desk.ai->status();
         const bool aiWanted = desk.config["ai_api_enabled"].toBool(false);
-        if (!ai.enabled && !(ai.failed && aiWanted)) {
-            aiStatus->hide();
-            aiStatus->setText(QString());
-            aiStatus->setToolTip(QString());
-        } else {
-            QString text;
+        const bool showAi = ai.enabled || (ai.failed && aiWanted);
+        QString aiText, aiTip;
+        if (showAi) {
             if (ai.failed)
-                text = UiText::tr("AI API error");
+                aiText = UiText::tr("AI API error");
             else if (ai.locked)
-                text = UiText::tr("AI API locked");
+                aiText = UiText::tr("AI API locked");
             else if (ai.pending_count > 0)
-                text = UiText::tr("AI request pending (%1)").arg(ai.pending_count);
+                aiText = UiText::tr("AI request pending (%1)").arg(ai.pending_count);
             else if (ai.active_grants > 0)
-                text = UiText::tr("AI sharing active (%1)").arg(ai.active_grants);
+                aiText = UiText::tr("AI sharing active (%1)").arg(ai.active_grants);
             else
-                text = UiText::tr("AI API ready");
-            aiStatus->setText(text);
-            QString tip = qs(ai.endpoint);
+                aiText = UiText::tr("AI API ready");
+            aiTip = qs(ai.endpoint);
             if (!ai.detail.empty())
-                tip += QStringLiteral("\n") + qs(ai.detail);
-            aiStatus->setToolTip(tip.trimmed());
-            aiStatus->show();
+                aiTip += QStringLiteral("\n") + qs(ai.detail);
         }
+        setStatusWidget(aiStatus, aiText, aiTip.trimmed(), showAi);
         const auto upd = desk.updater->status();
-        if (upd.state == 3) {
-            updateStatus->setText(UiText::tr("Update available: v%1").arg(qs(upd.available_version)));
-            updateStatus->setToolTip(qs(upd.notes).trimmed().left(320));
-            updateStatus->show();
-        } else if (upd.state == 5 && upd.can_self_install) {
-            updateStatus->setText(
-                UiText::tr("Update v%1 ready on exit").arg(qs(upd.available_version)));
-            updateStatus->setToolTip(translatedMessage(qs(upd.detail)));
-            updateStatus->show();
-        } else {
-            updateStatus->setText(QString());
-            updateStatus->setToolTip(QString());
-            updateStatus->hide();
-        }
+        if (upd.state == 3)
+            setStatusWidget(updateStatus,
+                            UiText::tr("Update available: v%1").arg(qs(upd.available_version)),
+                            qs(upd.notes).trimmed().left(320));
+        else if (upd.state == 5 && upd.can_self_install)
+            setStatusWidget(updateStatus,
+                            UiText::tr("Update v%1 ready on exit").arg(qs(upd.available_version)),
+                            translatedMessage(qs(upd.detail)));
+        else
+            setStatusWidget(updateStatus, {}, {}, false);
         updateAiSharingUi();
     }
     void updateAiSharingUi() {
@@ -1272,10 +1290,13 @@ class Window final : public QMainWindow {
             menu.exec(list->viewport()->mapToGlobal(pos));
         });
     }
-    void sync() {
-        updateBook();
-        if (settings != desk.settings) {
+    void sync(bool screenOnlyWake = false) {
+        const bool settingsChanged = settings != desk.settings;
+        if (!screenOnlyWake || settingsChanged)
+            updateBook();
+        if (settingsChanged) {
             settings = desk.settings;
+            forceVaultCheck = true;
             if (kWelcomeImageEnabled && desk.config["show_image"].toBool())
                 artwork->apply({}, desk.config["welcome_image"].toString());
             else
@@ -1336,8 +1357,7 @@ class Window final : public QMainWindow {
                 if (aiSt.enabled || aiSt.failed)
                     desk.ai->set_enabled(false);
             } else if (!aiSt.enabled) {
-                desk.ai->set_locked(desk.accounts.vault->initialized() &&
-                                    !desk.accounts.vault->unlocked());
+                desk.ai->set_locked(hasVaultNow() && !desk.accounts.vault->unlocked());
                 desk.ai->set_screen_locked(desk.accounts.isScreenLocked() ||
                                            !desk.accounts.screenLockAvailable());
                 if (!desk.ai->set_enabled(true)) {
@@ -1350,6 +1370,7 @@ class Window final : public QMainWindow {
             }
         }
         const bool recordHistory = desk.config["record_history"].toBool(true);
+        bool otherChanged = settingsChanged, screenChanged = false, visibleScreenChanged = false;
         for (int i = 0; i < pages.size(); ++i) {
             auto p = pages.at(i);
             auto old = p->notice;
@@ -1357,7 +1378,8 @@ class Window final : public QMainWindow {
                 continue;
             const auto prevPhase = p->term->phase;
             const auto prevId = p->term->id;
-            if (p->sync(*desk.book, recordHistory)) {
+            const auto result = p->sync(*desk.book, recordHistory);
+            if (result.transitioned) {
                 if (prevId.session != 0 && !sameTarget(prevId, p->term->id))
                     desk.ai->invalidate_session(prevId);
                 else if (p->term->phase == Phase::Closed && prevPhase != Phase::Closed &&
@@ -1371,15 +1393,40 @@ class Window final : public QMainWindow {
                     (p->term->phase == Phase::Online || p->term->phase == Phase::Closed))
                     p->focusContent();
             }
-            if (p == current() && p->notice != old)
+            const bool noticeChanged = p->notice != old;
+            if (p == current() && noticeChanged)
                 statusBar()->showMessage(p->notice, 12000);
-            p->core->poll_log_flush(false);
+            otherChanged |= result.transitioned || result.other || noticeChanged;
+            if (result.screen) {
+                p->term->dirty(false, false);
+                screenChanged = true;
+                visibleScreenChanged |= p->term->isVisible();
+            }
         }
+        if (visibleScreenChanged && !frameTimer.isActive() && !isMinimized()) {
+            frames.visible = frames.dirty = true;
+            if (frames.waitNs(nowNs()) == 0)
+                dispatchFrames();
+            else
+                scheduleFrame();
+        }
+        const bool selfTest = qApp->property("selfTest").toBool();
+        if (screenOnlyWake && screenChanged && !otherChanged && !selfTest &&
+            lastFullSync.isValid() && lastFullSync.elapsed() < statusTimer.interval()) {
+            if (!statusTimer.isActive())
+                statusTimer.start();
+            return;
+        }
+        statusTimer.stop();
+        if (screenOnlyWake && !settingsChanged)
+            updateBook();
+        for (auto p : pages)
+            if (!p->locked)
+                p->core->poll_log_flush(false);
         const auto upd = desk.updater->status();
         const qint64 savedCheck = desk.config["last_update_check"].toInteger(0);
         const qint64 savedAttempt = desk.config["last_update_attempt"].toInteger(0);
-        if (!qApp->property("selfTest").toBool() &&
-            (upd.last_check != savedCheck || upd.last_attempt != savedAttempt)) {
+        if (!selfTest && (upd.last_check != savedCheck || upd.last_attempt != savedAttempt)) {
             desk.config["last_update_check"] = qint64(upd.last_check);
             desk.config["last_update_attempt"] = qint64(upd.last_attempt);
             try {
@@ -1409,6 +1456,7 @@ class Window final : public QMainWindow {
             if (!desk.aiPromptOpen && (isActiveWindow() || desk.opened.value(0) == this))
                 desk.scheduleAiPrompt(this);
         }
+        lastFullSync.start();
     }
 
   public:
@@ -1444,6 +1492,9 @@ class Window final : public QMainWindow {
         frameTimer.setSingleShot(true);
         frameTimer.setTimerType(Qt::PreciseTimer);
         connect(&frameTimer, &QTimer::timeout, this, &Window::dispatchFrames);
+        statusTimer.setSingleShot(true);
+        statusTimer.setInterval(200);
+        connect(&statusTimer, &QTimer::timeout, this, [this] { sync(); });
         auto add = action(QT_TRANSLATE_NOOP("UiText", "Connect"), Tool::Connect, [this] { begin(); });
         reconnect = action(QT_TRANSLATE_NOOP("UiText", "Reconnect"), Tool::Reconnect, [this] {
             if (auto page = current())
@@ -1694,6 +1745,7 @@ class Window final : public QMainWindow {
         vaultStatus = new QToolButton;
         vaultStatus->setObjectName("vaultStatus");
         vaultStatus->setAutoRaise(true);
+        vaultStatus->setToolButtonStyle(Qt::ToolButtonIconOnly);
         vaultStatus->setIcon(toolIcon(Tool::Lock));
         vaultStatus->setIconSize(QSize(16, 16));
         vaultStatus->hide();
@@ -1917,18 +1969,23 @@ class Window final : public QMainWindow {
         }
         switching = true;
         frameTimer.stop();
+        statusTimer.stop();
         delete takeCentralWidget();
     }
     void customEvent(QEvent *e) override {
         if (e->type() != activity)
             return;
+        bool screenOnly;
         {
             std::lock_guard guard(wakeLock);
-            queued.remove(this);
+            screenOnly = queued.take(this);
         }
-        sync();
+        sync(screenOnly);
     }
-    void refreshStatus() { renderStatus(); }
+    void refreshStatus() {
+        forceVaultCheck = true;
+        renderStatus();
+    }
     bool persistConfig() {
         try {
             store_settings(rs(desk.root),
@@ -2294,6 +2351,7 @@ int32_t run_ui(bool test, bool safe) {
     QGuiApplication::setHighDpiScaleFactorRoundingPolicy(
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough);
     QApplication app(argc, argv);
+    const auto clearToolIcons = qScopeGuard([] { toolIcons().clear(); });
     Languages languages;
     languages.select("ko");
     const auto startupError = startup_error();

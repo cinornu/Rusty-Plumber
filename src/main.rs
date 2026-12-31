@@ -29,7 +29,7 @@ mod trust;
 use trust::{forget_host_key, host_fingerprint, host_keys};
 mod update;
 mod vault;
-use session::{Core, SearchSource, new_core};
+use session::{Core, SearchSource, new_core, take_screen_wake};
 use settings::{load_settings, parse_art, store_settings};
 #[cfg(feature = "self-test")]
 use update::new_test_update_hub;
@@ -362,6 +362,8 @@ mod ffi {
         fn sftp_enabled(self: &Core) -> bool;
         fn system(self: &Core) -> SystemInfo;
         fn panel(self: &Core, revision: u64) -> Panel;
+        fn panel_changed(self: &Core) -> bool;
+        fn take_screen_wake() -> bool;
         fn file_action(
             self: &Core,
             id: Token,

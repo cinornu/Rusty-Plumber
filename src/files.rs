@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     task::{Context, Poll, ready},
@@ -144,6 +144,7 @@ pub struct Remote {
     pub selected: watch::Sender<bool>,
     pub system: Mutex<ffi::SystemInfo>,
     panel: Mutex<Panel>,
+    panel_dirty: AtomicBool,
     pending: Mutex<Option<Request>>,
     wake: Notify,
     stop: Notify,
@@ -151,11 +152,20 @@ pub struct Remote {
     cancel: Arc<AtomicBool>,
     committing: AtomicBool,
 }
+impl Remote {
+    fn panel_mut(&self) -> MutexGuard<'_, Panel> {
+        let panel = self.panel.lock().unwrap();
+        // A reader that consumes the flag waits for this write under the same lock.
+        self.panel_dirty.store(true, Ordering::Release);
+        panel
+    }
+}
 impl Default for Remote {
     fn default() -> Self {
         Self {
             selected: watch::channel(false).0,
             system: Default::default(),
+            panel_dirty: AtomicBool::new(true),
             panel: Mutex::new(Panel {
                 busy: true,
                 message: "Loading home folder".into(),
@@ -365,6 +375,9 @@ fn verify_local_download_target(
     Ok((parent, current))
 }
 impl Core {
+    pub fn panel_changed(&self) -> bool {
+        self.link.remote.panel_dirty.swap(false, Ordering::AcqRel)
+    }
     pub fn panel(&self, revision: u64) -> Panel {
         if !self.link.sftp_enabled {
             return Panel {
@@ -408,7 +421,7 @@ impl Core {
             return false;
         }
         let r = &self.link.remote;
-        let mut p = r.panel.lock().unwrap();
+        let mut p = r.panel_mut();
         if revision != p.revision {
             return false;
         }
@@ -527,7 +540,7 @@ impl Core {
             return false;
         }
         let r = &self.link.remote;
-        let mut p = r.panel.lock().unwrap();
+        let mut p = r.panel_mut();
         if revision != p.revision || p.busy || p.stale || p.path.is_empty() {
             return false;
         }
@@ -719,7 +732,7 @@ async fn list_with_limits(
             .cmp(&a.directory)
             .then_with(|| a.name.cmp(&b.name))
     });
-    let mut p = r.panel.lock().unwrap();
+    let mut p = r.panel_mut();
     p.path = path;
     p.stale = false;
     p.revision += 1;
@@ -739,7 +752,7 @@ async fn copy_into(
     let mut buf = vec![0; file_total.saturating_add(1).min(COPY_BUFFER_BYTES as u64) as usize];
     let mut done = 0u64;
     {
-        let mut panel = r.panel.lock().unwrap();
+        let mut panel = r.panel_mut();
         panel.done = base_done;
         panel.total = batch_total;
     }
@@ -759,7 +772,7 @@ async fn copy_into(
         progress(dst.write_all(&buf[..n])).await?;
         done += n as u64;
         if done == file_total || last.elapsed() >= Duration::from_millis(80) {
-            r.panel.lock().unwrap().done = base_done + done;
+            r.panel_mut().done = base_done + done;
             ffi::wake();
             last = Instant::now();
         }
@@ -953,7 +966,7 @@ async fn download_batch(s: &Sftp, r: &Remote, req: &Request) -> Result<usize> {
     }
     let plan = plan_downloads(s, r, req).await?;
     {
-        let mut panel = r.panel.lock().unwrap();
+        let mut panel = r.panel_mut();
         panel.done = 0;
         panel.total = plan.total_bytes;
     }
@@ -982,7 +995,7 @@ async fn download_batch(s: &Sftp, r: &Remote, req: &Request) -> Result<usize> {
             return Err(CANCELLED);
         }
         if multi {
-            r.panel.lock().unwrap().filename = format!("({}/{}) {rel}", idx + 1, file_count);
+            r.panel_mut().filename = format!("({}/{}) {rel}", idx + 1, file_count);
             ffi::wake();
         }
         let attrs = request(s.client.symlink_metadata(remote.as_str())).await?;
@@ -1031,7 +1044,7 @@ async fn download_batch(s: &Sftp, r: &Remote, req: &Request) -> Result<usize> {
     }
 
     {
-        let mut panel = r.panel.lock().unwrap();
+        let mut panel = r.panel_mut();
         panel.filename = req.summary.clone();
         panel.done = plan.total_bytes;
     }
@@ -1268,7 +1281,7 @@ async fn upload_batch(
         require_absent(s, &child(&req.path, top)).await?;
     }
     {
-        let mut panel = r.panel.lock().unwrap();
+        let mut panel = r.panel_mut();
         panel.done = 0;
         panel.total = plan.total_bytes;
     }
@@ -1291,7 +1304,7 @@ async fn upload_batch(
             return Err(CANCELLED);
         }
         if multi {
-            r.panel.lock().unwrap().filename = format!("({}/{}) {rel}", idx + 1, file_count);
+            r.panel_mut().filename = format!("({}/{}) {rel}", idx + 1, file_count);
             ffi::wake();
         }
         let (std_file, size) = tokio::task::spawn_blocking(move || {
@@ -1362,7 +1375,7 @@ async fn upload_batch(
     }
 
     {
-        let mut panel = r.panel.lock().unwrap();
+        let mut panel = r.panel_mut();
         panel.filename = req.summary.clone();
         panel.done = plan.total_bytes;
     }
@@ -1460,7 +1473,7 @@ async fn mutate(s: &Sftp, r: &Remote, req: &Request, target: &str) -> Result<()>
         s.client.remove_file(target).await.map_err(request_error)?;
     }
     if listing(s, r, &req.path).await.is_err() {
-        let mut p = r.panel.lock().unwrap();
+        let mut p = r.panel_mut();
         p.entries.clear();
         p.revision += 1;
         return Err("Change applied. Refresh the folder to see it.");
@@ -1489,7 +1502,7 @@ async fn execute(s: &Sftp, r: &Remote, req: Request) -> Result<usize> {
                     if mutated && err != SLOW && err != DISCONNECTED {
                         let refreshed = !r.is_stopped() && listing(s, r, &req.path).await.is_ok();
                         if !refreshed {
-                            let mut p = r.panel.lock().unwrap();
+                            let mut p = r.panel_mut();
                             if !p.path.is_empty() && !p.stale {
                                 p.revision += 1;
                             }
@@ -1529,7 +1542,7 @@ async fn connect(session: &Handle<Verifier>) -> Result<Sftp> {
     Sftp::new(ch.into_stream()).await
 }
 fn finish(link: &Link, outcome: Result<usize>) {
-    let mut p = link.remote.panel.lock().unwrap();
+    let mut p = link.remote.panel_mut();
     link.remote.committing.store(false, Ordering::Release);
     p.busy = false;
     p.complete = outcome.is_ok() && p.transfer;
@@ -1583,7 +1596,7 @@ pub async fn run(session: &Handle<Verifier>, link: &Link) {
             || (outcome.is_err() && r.panel.lock().unwrap().path.is_empty())
         {
             connection = None;
-            let mut panel = r.panel.lock().unwrap();
+            let mut panel = r.panel_mut();
             if !panel.path.is_empty() && !panel.stale {
                 panel.revision += 1;
             }
@@ -1623,7 +1636,7 @@ mod tests {
         let id = core.state().id;
         core.link.publish(Phase::Online, String::new(), None);
         {
-            let mut p = core.link.remote.panel.lock().unwrap();
+            let mut p = core.link.remote.panel_mut();
             p.path = "/example".into();
             p.revision = 7;
             p.busy = true;
@@ -1640,7 +1653,7 @@ mod tests {
         let core = crate::session::new_core(String::new());
         let id = core.state().id;
         core.link.publish(Phase::Online, String::new(), None);
-        *core.link.remote.panel.lock().unwrap() = Panel {
+        *core.link.remote.panel_mut() = Panel {
             path: "/example".into(),
             revision: 42,
             entries: vec![Entry {
@@ -1663,13 +1676,22 @@ mod tests {
         assert!(!core.file_action(id, 42, FileOp::Remove, "name".into(), String::new()));
     }
     #[test]
+    fn panel_change_is_consumed_and_rearmed() {
+        let core = crate::session::new_core(String::new());
+        assert!(core.panel_changed());
+        assert!(!core.panel_changed());
+        core.link.remote.panel_mut().message = "Panel changed".into();
+        assert!(core.panel_changed());
+        assert!(!core.panel_changed());
+    }
+    #[test]
     fn transfer_pins_path_and_attempt() {
         let core = crate::session::new_core(String::new());
         let dir = tempfile::tempdir().unwrap();
         let id = core.state().id;
         let remote = &core.link.remote;
         core.link.publish(Phase::Online, String::new(), None);
-        *remote.panel.lock().unwrap() = Panel {
+        *remote.panel_mut() = Panel {
             revision: 3,
             path: "/home/demo".into(),
             ..Default::default()
@@ -1792,7 +1814,7 @@ mod tests {
         let id = core.state().id;
         core.link.publish(Phase::Online, String::new(), None);
         let r = &core.link.remote;
-        *r.panel.lock().unwrap() = Panel {
+        *r.panel_mut() = Panel {
             stale: true,
             path: "/old".into(),
             entries: vec![Entry {
@@ -1921,7 +1943,7 @@ mod tests {
         let id = core.state().id;
         core.link.publish(Phase::Online, String::new(), None);
         {
-            let mut p = core.link.remote.panel.lock().unwrap();
+            let mut p = core.link.remote.panel_mut();
             p.busy = false;
             p.path = "/srv".into();
             p.revision = 5;

@@ -657,7 +657,10 @@ class Page final : public QWidget {
         recorded = s.id;
         return enabled;
     }
-    bool sync(Book &book, bool recordHistory) {
+    struct SyncResult {
+        bool transitioned, other, screen;
+    };
+    SyncResult sync(Book &book, bool recordHistory) {
         auto result = qs(core->save_result());
         if (!result.isEmpty()) {
             saving = false;
@@ -665,10 +668,12 @@ class Page final : public QWidget {
         }
         auto s = core->state();
         const bool saveFailed = accounts && !accounts->vault->finish_login(*core);
-        bool changed = s.phase != term->phase || !sameTarget(s.id, term->id);
-        if (shouldRecord(s, recordHistory) && !book.visit(rs(host), port, sftpEnabled))
+        const bool changed = s.phase != term->phase || !sameTarget(s.id, term->id);
+        const bool recorded = shouldRecord(s, recordHistory);
+        if (recorded && !book.visit(rs(host), port, sftpEnabled))
             notice = UiText::tr("Could not record this connection");
-        if (deferredKeySave.active) {
+        const bool deferred = deferredKeySave.active;
+        if (deferred) {
             if (s.phase == Phase::Closed || !sameTarget(deferredKeySave.id, s.id)) {
                 deferredKeySave.clear();
             } else if (s.phase == Phase::Online && s.reached_shell && accounts) {
@@ -713,10 +718,9 @@ class Page final : public QWidget {
         }
         if (!changed && inspection && s.phase == Phase::Connecting)
             inspection->updateSession(label, qs(core->peer_ip()), qs(core->account()));
-        if (s.phase == Phase::Online)
+        const bool panelChanged = core->panel_changed();
+        if (s.phase == Phase::Online && (changed || panelChanged))
             files->refresh();
-        if (core->screen_changed())
-            term->dirty(false);
         if (saveFailed) {
             if (accounts && !accounts->vault->unlocked())
                 accounts->lock();
@@ -727,6 +731,9 @@ class Page final : public QWidget {
             warning->setAttribute(Qt::WA_DeleteOnClose);
             warning->open();
         }
-        return changed;
+        const bool authPending = !prompt && (s.phase == Phase::HostKey || s.phase == Phase::Login);
+        return {changed, recorded || deferred || panelChanged || !result.isEmpty() || saveFailed ||
+                             authPending,
+                core->screen_changed()};
     }
 };

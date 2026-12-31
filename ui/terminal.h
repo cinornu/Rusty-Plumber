@@ -886,7 +886,7 @@ class Terminal final : public QWidget {
             update();
         else if (!damage.isEmpty())
             update(damage);
-        if (hasFocus())
+        if (hasFocus() && (cursorMoved || !preedit.isEmpty() || hadPreedit || all))
             QGuiApplication::inputMethod()->update(Qt::ImCursorRectangle);
     }
     QString endpoint, renderer = UiText::tr("CPU (S/W)");
@@ -927,10 +927,10 @@ class Terminal final : public QWidget {
         cancelPasteReturn();
         dropSurface();
     }
-    void dirty(bool local = true) {
+    void dirty(bool local = true, bool schedule = true) {
         localChange |= local;
         pending = true;
-        if (scheduleFrame && isVisible())
+        if (schedule && scheduleFrame && isVisible())
             scheduleFrame();
     }
     static QFont terminalFont(const QJsonObject &cfg) {

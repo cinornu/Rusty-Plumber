@@ -2293,7 +2293,10 @@ inline bool Window::check() {
     normalizePasteNewlines(twoLines);
     if (pasted(twoLines, false) != "  first  \n\tsecond")
         return uiCheckFailed(__LINE__);
-    const auto homeIcon = toolIcon(Tool::Home).pixmap(QSize(16, 16), 1.0).toImage();
+    const auto homeTool = toolIcon(Tool::Home);
+    if (homeTool.cacheKey() != toolIcon(Tool::Home).cacheKey())
+        return uiCheckFailed(__LINE__);
+    const auto homeIcon = homeTool.pixmap(QSize(16, 16), 1.0).toImage();
     if (homeIcon.pixelColor(8, 2).red() < 230 || homeIcon.pixelColor(3, 11).green() < 230 ||
         homeIcon.pixelColor(6, 9).blue() <= homeIcon.pixelColor(6, 9).red())
         return uiCheckFailed(__LINE__);
@@ -2397,6 +2400,13 @@ inline bool Window::check() {
     frames.next = 0;
     dispatchFrames();
     if (first->term->requests != hiddenFrames || second->term->requests != rightFrames + 2)
+        return uiCheckFailed(__LINE__);
+    // An idle screen update uses the available frame slot without a zero-timer tick.
+    frames.next = 0;
+    const auto idleFrames = second->term->requests;
+    second->core->append_notice(second->core->state().id, rs("idle screen update"));
+    sync();
+    if (frameTimer.isActive() || second->term->requests != idleFrames + 1 || frames.dirty)
         return uiCheckFailed(__LINE__);
     auto third = new Page(desk.root, first->host, first->port, config);
     adopt(third);

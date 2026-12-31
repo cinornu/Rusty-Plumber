@@ -148,7 +148,7 @@ class FilePanel final : public QWidget {
     QTimer expiry;
     const char *dragStatus = nullptr;
     bool exportSkippedSymlinks = false;
-    bool enabled = false;
+    bool enabled = false, disabledShown = false;
     bool retryMode = false, navigating = false, confirmingUpload = false;
     bool ready() const { return enabled && editor->text() == path; }
     bool sameListing(Token target, quint64 listing) const {
@@ -224,7 +224,7 @@ class FilePanel final : public QWidget {
     }
     void exportMessage(const char *source) {
         dragStatus = source;
-        message->setText(formatDragStatus(source));
+        setMessage(formatDragStatus(source));
         message->show();
     }
     void offerExport() {
@@ -555,6 +555,7 @@ class FilePanel final : public QWidget {
         reset();
     }
     void reset(bool keepEditor = false) {
+        disabledShown = false;
         clearExport();
         dragStatus = nullptr;
         tree->clear();
@@ -571,32 +572,44 @@ class FilePanel final : public QWidget {
         updateActions();
         progress->hide();
         cancel->hide();
-        message->clear();
+        setMessage({});
+    }
+    void setMessage(const QString &text) {
+        if (message->text() != text)
+            message->setText(text);
     }
     void setConnection(const QString &state) {
         const auto full = endpoint.isEmpty() ? state : endpoint + " - " + state;
-        where->setToolTip(full);
-        where->setText(full);
+        if (where->toolTip() != full)
+            where->setToolTip(full);
+        if (where->text() != full)
+            where->setText(full);
+    }
+    void showDisabled() {
+        if (disabledShown)
+            return;
+        reset(false);
+        disabledShown = true;
+        setConnection(UiText::tr("SFTP disabled"));
+        setMessage(UiText::tr("SFTP connection is disabled for this session."));
+        message->setVisible(true);
     }
     void bind(const State &s, QString address) {
+        disabledShown = false;
         const bool same = s.id.session == id.session && s.id.attempt == id.attempt;
-        if (!same || s.phase != Phase::Online)
-            reset(s.phase == Phase::Closed && same && window()->focusWidget() == editor);
         id = s.id;
         endpoint = address;
         if (!core.sftp_enabled()) {
-            reset(false);
-            setConnection(UiText::tr("SFTP disabled"));
-            message->setText(UiText::tr("SFTP connection is disabled for this session."));
-            message->setVisible(true);
+            showDisabled();
             return;
         }
+        if (!same || s.phase != Phase::Online)
+            reset(s.phase == Phase::Closed && same && window()->focusWidget() == editor);
         setConnection(s.phase == Phase::Closed ? UiText::tr("SFTP disconnected")
                                                : UiText::tr("SFTP waiting"));
-        if (s.phase == Phase::Online)
-            refresh();
     }
     void retranslate(const State &s, const QString &address) {
+        disabledShown = false;
         captions.refresh();
         tree->setHeaderLabels({UiText::tr("Name"), UiText::tr("Size")});
         if (retryMode)
@@ -614,12 +627,10 @@ class FilePanel final : public QWidget {
     void refresh() { displayPanel(core.panel(revision)); }
     void displayPanel(const Panel &p) {
         if (p.disabled || !core.sftp_enabled()) {
-            reset(false);
-            setConnection(UiText::tr("SFTP disabled"));
-            message->setText(UiText::tr("SFTP connection is disabled for this session."));
-            message->setVisible(true);
+            showDisabled();
             return;
         }
+        disabledShown = false;
         if (revision != p.revision) {
             if (dragging)
                 QDrag::cancel();
@@ -670,7 +681,7 @@ class FilePanel final : public QWidget {
         auto text = dragStatus ? formatDragStatus(dragStatus) : translatedMessage(qs(p.message));
         if (!p.filename.empty() && (p.busy || p.complete))
             text += " · " + qs(p.filename);
-        message->setText(text);
+        setMessage(text);
         message->setVisible(dragStatus || !p.message.empty());
         progress->setVisible(p.transfer);
         cancel->setVisible(transferring);

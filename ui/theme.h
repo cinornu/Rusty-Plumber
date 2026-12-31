@@ -206,7 +206,16 @@ enum class Tool {
     Download
 };
 
+inline QHash<Tool, QIcon> &toolIcons() {
+    static QHash<Tool, QIcon> cache;
+    return cache;
+}
+
 inline QIcon toolIcon(Tool tool) {
+    auto &cache = toolIcons();
+    const auto cached = cache.constFind(tool);
+    if (cached != cache.cend())
+        return *cached;
     QIcon icon;
     for (auto mode : {QIcon::Normal, QIcon::Disabled}) {
         const bool green = tool == Tool::Refresh || tool == Tool::Upload;
@@ -349,5 +358,6 @@ inline QIcon toolIcon(Tool tool) {
             icon.addPixmap(pm, mode);
         }
     }
+    cache.insert(tool, icon);
     return icon;
 }
