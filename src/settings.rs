@@ -603,7 +603,7 @@ fn audit3_o2_m11_settings_size_and_string_field_bounds() {
     assert!(bad_ver.validate().is_err());
 
     let mut chan = Settings::default();
-    assert_eq!(chan.update_channel, "stable");
+    assert_eq!(chan.update_channel, crate::update::default_channel());
     chan.update_channel = "beta".into();
     assert!(chan.validate().is_ok());
     chan.update_channel = "nightly".into();

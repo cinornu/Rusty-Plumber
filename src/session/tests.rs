@@ -383,6 +383,96 @@ fn local_ssh() {
 }
 
 #[test]
+#[ignore = "binds a temporary IPv4 loopback port"]
+fn retry_keeps_login_prompt_and_never_sends_old_key_credentials() {
+    let root = tempfile::tempdir().unwrap();
+    let mut core = new_core(root.path().to_string_lossy().into_owned());
+    let listener = core
+        .runtime
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = || {
+        Arc::new(server::Config {
+            keys: vec![PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap()],
+            auth_rejection_time: Duration::ZERO,
+            ..Default::default()
+        })
+    };
+    let first = config();
+    let replacement = config();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let server_calls = calls.clone();
+    let (disconnect, disconnected) = oneshot::channel();
+    let (closed, server_closed) = oneshot::channel();
+    core.runtime.spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let first = server::run_stream(
+            first.clone(),
+            stream,
+            Echo(server_calls.clone(), first.keys[0].public_key().clone()),
+        )
+        .await
+        .unwrap();
+        disconnected.await.unwrap();
+        first
+            .handle()
+            .disconnect(
+                russh::Disconnect::ByApplication,
+                "test".into(),
+                String::new(),
+            )
+            .await
+            .unwrap();
+        let _ = first.await;
+        closed.send(()).unwrap();
+
+        let (stream, _) = listener.accept().await.unwrap();
+        let second = server::run_stream(
+            replacement.clone(),
+            stream,
+            Echo(server_calls, replacement.keys[0].public_key().clone()),
+        )
+        .await
+        .unwrap();
+        let _ = second.await;
+    });
+    assert!(core.start("127.0.0.1".into(), port, false, "test".into()));
+    let id = core.state().id;
+    reach(&core, Phase::HostKey);
+    assert!(core.approve(id));
+    reach(&core, Phase::Login);
+    assert!(core.login(id, "demo".into(), "wrong".into()));
+    reach(&core, Phase::Login);
+    let original_sequence = core.auth_sequence();
+    let original_fp = core.link.fingerprint();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    disconnect.send(()).unwrap();
+    core.runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(3), server_closed)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    });
+    assert_eq!(core.state().phase, Phase::Login);
+    assert_eq!(core.auth_sequence(), original_sequence);
+    assert!(core.login(id, "demo".into(), "synthetic".into()));
+    reach(&core, Phase::HostKey);
+    assert!(core.approve(id));
+    reach(&core, Phase::Login);
+    assert_ne!(core.link.fingerprint(), original_fp);
+    assert_eq!(core.auth_sequence(), original_sequence + 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    assert!(core.login(id, "demo".into(), "synthetic".into()));
+    reach(&core, Phase::Online);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    core.stop(id);
+}
+
+#[test]
 fn immediate_cancel_keeps_earlier_output() {
     let root = tempfile::tempdir().unwrap();
     let mut core = new_core(root.path().to_string_lossy().into_owned());
@@ -490,6 +580,8 @@ fn account_choices_require_verified_key_and_current_attempt() {
     for user in ["first", "second", "rejected"] {
         let (core, _rx) = make("host.example", 22, "test-key");
         assert!(v.remember_login(&core, core.state().id, user.into(), "fake".into(), true));
+        core.link
+            .authenticated(Zeroizing::new(user.into()), "test-key".into());
         core.link.publish(
             if user == "rejected" {
                 Phase::Closed
@@ -520,6 +612,23 @@ fn account_choices_require_verified_key_and_current_attempt() {
     assert!(!v.edit_account(choices[0].id, "second".into(), "fake".into(), false));
     assert!(v.use_account(&core, id, choices[1].id));
     assert!(rx.try_recv().unwrap().0.as_str() == "second");
+    // The UI can miss both Connecting and the next Login; only the successful sequence saves.
+    let (rapid, mut rx) = make("rapid.example", 22, "test-key");
+    let rapid_id = rapid.state().id;
+    assert!(v.remember_login(&rapid, rapid_id, "same".into(), "bad".into(), true));
+    let (_, _, fp) = rx.try_recv().unwrap();
+    assert_eq!(fp, "test-key");
+    let (tx, mut retry) = oneshot::channel();
+    rapid
+        .link
+        .publish(Phase::Login, "failed".into(), Some(Reply::Login(tx)));
+    assert!(rapid.login(rapid_id, "same".into(), "good".into()));
+    let (user, _, fp) = retry.try_recv().unwrap();
+    rapid.link.authenticated(user, fp);
+    rapid.link.publish(Phase::Online, String::new(), None);
+    assert!(v.finish_login(&rapid));
+    assert_eq!(v.profiles().len(), 2);
+
     let (pending, _rx) = make("host.example", 22, "test-key");
     assert!(v.remember_login(
         &pending,
@@ -585,13 +694,14 @@ fn ssh_key_vault_login_and_deferred_save() {
         "secret-pass".into(),
         true,
     ));
-    let (user, method) = rx.try_recv().unwrap();
+    let (user, method, fp) = rx.try_recv().unwrap();
     assert_eq!(user.as_str(), "root");
     assert!(matches!(
         method,
         LoginMethod::PrivateKey { ref key, from_file: false, ref passphrase }
             if key.as_str() == "SYNTHETIC-PEM-KEY" && passphrase.as_str() == "secret-pass"
     ));
+    core.link.authenticated(user, fp);
     core.link.publish(Phase::Online, String::new(), None);
     assert!(v.finish_login(&core));
     let profiles = v.profiles();
@@ -601,7 +711,7 @@ fn ssh_key_vault_login_and_deferred_save() {
     // Automatic sign-in with saved SSH key dispatches LoginMethod::PrivateKey
     let (core2, mut rx2) = make("key.example", 22, "SHA256:keyfp");
     assert!(v.use_account(&core2, core2.state().id, 0));
-    let (user2, method2) = rx2.try_recv().unwrap();
+    let (user2, method2, _) = rx2.try_recv().unwrap();
     assert_eq!(user2.as_str(), "root");
     assert!(matches!(
         method2,
@@ -611,24 +721,55 @@ fn ssh_key_vault_login_and_deferred_save() {
 
     // Deferred post-login save (for vault-locked direct SSH key connect)
     let (core3, _rx3) = make("deferred.example", 2222, "SHA256:def-fp");
+    let sequence = core3.auth_sequence();
     assert!(!v.save_key_account(
         &core3,
         core3.state().id,
+        sequence,
         "user".into(),
         "DEFERRED-KEY".into(),
         String::new(),
         false,
     ));
+    core3
+        .link
+        .authenticated(Zeroizing::new("user".into()), "SHA256:def-fp".into());
     core3.link.publish(Phase::Online, String::new(), None);
     assert!(v.save_key_account(
         &core3,
         core3.state().id,
+        sequence,
         "user".into(),
         "DEFERRED-KEY".into(),
         String::new(),
         true,
     ));
     assert_eq!(v.profiles().len(), 2);
+
+    for (seq, user) in [(sequence + 1, "user"), (sequence, "other")] {
+        assert!(!v.save_key_account(
+            &core3,
+            core3.state().id,
+            seq,
+            user.into(),
+            "DEFERRED-KEY".into(),
+            String::new(),
+            false,
+        ));
+    }
+    core3.link.verified_key("SHA256:changed".into());
+    assert!(
+        core3
+            .verified_online_target(core3.state().id, sequence, "user")
+            .is_none()
+    );
+    core3.link.verified_key("SHA256:def-fp".into());
+    core3.link.close(String::new());
+    assert!(
+        core3
+            .verified_online_target(core3.state().id, sequence, "user")
+            .is_none()
+    );
 
     // Direct password account addition bound to verified host key during Phase::Login
     let (core4, _rx4) = make("added.example", 22, "SHA256:add-fp");
@@ -684,4 +825,12 @@ fn sftp_disabled_blocks_panel_actions() {
         vec![false],
         String::new()
     ));
+}
+
+#[test]
+fn notices_remove_terminal_escape_sequences() {
+    assert_eq!(
+        clean_notice("start\x1b[31m red\x07\x1b]0;title\x07\u{9b}2J\u{85}\r\nnext"),
+        "start red\nnext"
+    );
 }

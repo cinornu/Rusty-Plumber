@@ -473,9 +473,14 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     updateChannel.setObjectName("updateChannel");
     updateChannel.addItem(UiText::tr("Stable"), QStringLiteral("stable"));
     updateChannel.addItem(UiText::tr("Beta"), QStringLiteral("beta"));
-    const QString savedChannel = cfg["update_channel"].toString(QStringLiteral("stable"));
-    const int channelIdx = updateChannel.findData(savedChannel);
+    const int channelIdx = updateChannel.findData(cfg["update_channel"].toString());
     updateChannel.setCurrentIndex(channelIdx < 0 ? 0 : channelIdx);
+    const QString savedChannel = updateChannel.currentData().toString();
+    QString checkedChannel = savedChannel;
+    auto setUpdateMode = [updater, &cfg](int mode) {
+        updater->set_config(quint8(mode), cfg["last_update_check"].toInteger(0),
+                            cfg["last_update_attempt"].toInteger(0));
+    };
     versionTab->addRow(UiText::tr("Update channel"), &updateChannel);
     if (updater) {
         auto updateInfo = new QLabel(versionTab->parentWidget());
@@ -507,7 +512,8 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                 return QString::number(double(bytes) / 1024.0, 'f', 1) + " KiB";
             return QString::number(bytes) + " B";
         };
-        auto refreshUpdate = [updater, updateInfo, checkNow, downloadBtn, cancelBtn, formatSize] {
+        auto refreshUpdate = [updater, updateInfo, checkNow, downloadBtn, cancelBtn, formatSize,
+                              &checkedChannel, savedChannel, &updateChannel] {
             const auto st = updater->status();
             QStringList lines;
             const QString curVer =
@@ -564,23 +570,41 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             }
             updateInfo->setText(lines.join('\n'));
             checkNow->setEnabled(!st.busy && st.state != 5 && !st.recovery_blocked);
-            downloadBtn->setVisible(st.state == 3 && st.can_self_install && !st.recovery_blocked);
-            downloadBtn->setEnabled(st.state == 3 && st.can_self_install && !st.busy &&
-                                    !st.recovery_blocked);
+            const bool canDownload =
+                checkedChannel == savedChannel && updateChannel.currentData().toString() == savedChannel &&
+                st.state == 3 && st.can_self_install && !st.recovery_blocked;
+            downloadBtn->setVisible(canDownload);
+            downloadBtn->setEnabled(canDownload && !st.busy);
             const bool canCancel =
                 !st.recovery_blocked && (st.state == 4 || st.state == 5 || st.state == 6);
             cancelBtn->setVisible(canCancel);
             cancelBtn->setEnabled(canCancel);
         };
+        QObject::connect(&updateChannel, &QComboBox::currentIndexChanged, &d, refreshUpdate);
         QObject::connect(checkNow, &QPushButton::clicked, &d,
-                         [updater, &cfg, &updateChannel, refreshUpdate] {
-                             updater->set_channel(rs(updateChannel.currentData().toString()));
+                         [updater, &cfg, &updateChannel, &checkedChannel, savedChannel,
+                          refreshUpdate, setUpdateMode] {
+                             const auto st = updater->status();
+                             if (st.busy || st.state == 5 || st.recovery_blocked)
+                                 return;
+                             const QString channel = updateChannel.currentData().toString();
+                             updater->set_channel(rs(channel));
+                             // An unsaved channel check may fetch a manifest, but must not stage.
+                             if (channel != savedChannel)
+                                 setUpdateMode(1);
+                             else if (checkedChannel != savedChannel)
+                                 setUpdateMode(cfg["update_mode"].toInt(1));
+                             checkedChannel = channel;
                              updater->check_updates(true, cfg["complete"].toBool());
                              refreshUpdate();
                          });
-        QObject::connect(&d, &QDialog::rejected, &d, [updater, savedChannel] {
-            updater->set_channel(rs(savedChannel));
-        });
+        QObject::connect(&d, &QDialog::rejected, &d,
+                         [updater, savedChannel, &checkedChannel, setUpdateMode, &cfg] {
+                             updater->cancel_update_check();
+                             updater->set_channel(rs(savedChannel));
+                             if (checkedChannel != savedChannel)
+                                 setUpdateMode(cfg["update_mode"].toInt(1));
+                         });
         QObject::connect(downloadBtn, &QPushButton::clicked, &d, [updater, refreshUpdate] {
             updater->download_update();
             refreshUpdate();
@@ -1122,6 +1146,15 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             continue;
         }
         cfg = next;
+        if (updater) {
+            const QString committedChannel =
+                cfg["update_channel"].toString(QStringLiteral("stable"));
+            if (committedChannel != checkedChannel)
+                updater->cancel_update_check();
+            updater->set_channel(rs(committedChannel));
+            if (checkedChannel != savedChannel)
+                setUpdateMode(cfg["update_mode"].toInt(1));
+        }
         return true;
     }
 }

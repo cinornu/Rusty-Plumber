@@ -20,11 +20,17 @@ use std::{
 };
 use zeroize::{Zeroize, Zeroizing};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Tab {
     host: String,
     port: u16,
+    #[serde(default = "default_true")]
+    sftp_enabled: bool,
     color: String,
     phase: u8,
     group: i32,
@@ -438,6 +444,23 @@ mod tests {
         serde_json::json!([{"rect":[0,0,900,600],"maximized":false,"floating":false,"origin":-1,
             "active":0,"book":0,"outer":[300,600],"left":[200,400],
             "tabs":[{"host":host,"port":22,"color":"","phase":4,"group":-1,"order":-1,"vertical":false,"weight":0}]}]).to_string()
+    }
+    #[test]
+    fn workspace_sftp_defaults_enabled_and_roundtrips_disabled() {
+        let legacy = layout("ssh.example");
+        let mut data: serde_json::Value = serde_json::from_str(&legacy).unwrap();
+        let tab = &mut data[0]["tabs"][0];
+        assert!(
+            serde_json::from_value::<Tab>(tab.clone())
+                .unwrap()
+                .sftp_enabled
+        );
+        tab["sftp_enabled"] = false.into();
+        let decoded: Tab = serde_json::from_value(tab.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(decoded).unwrap()["sftp_enabled"],
+            false
+        );
     }
     #[test]
     fn encrypted_output_is_bound_to_one_tab_and_unlock() {

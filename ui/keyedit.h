@@ -31,21 +31,29 @@ class KeyBody final : public QPlainTextEdit {
     void insertFromMimeData(const QMimeData *source) override {
         if (!source || !source->hasText())
             return;
-        const auto inserted = source->text();
-        if (!fitsPaste(inserted))
-            return;
-        const auto cursor = textCursor();
-        auto remaining = toPlainText();
-        remaining.remove(cursor.selectionStart(), cursor.selectionEnd() - cursor.selectionStart());
-        if (remaining.toUtf8().size() + inserted.toUtf8().size() <= maxPasteBytes)
-            insertPlainText(inserted);
+        auto inserted = source->text();
+        if (inserted.size() <= maxPasteBytes) {
+            auto insertedBytes = inserted.toUtf8();
+            if (insertedBytes.size() <= maxPasteBytes) {
+                const auto cursor = textCursor();
+                auto remaining = toPlainText();
+                const auto originalSize = remaining.size();
+                remaining.remove(cursor.selectionStart(), cursor.selectionEnd() - cursor.selectionStart());
+                auto remainingBytes = remaining.toUtf8();
+                remaining.resize(originalSize);
+                remaining.fill(QChar(0));
+                const bool fits = remainingBytes.size() + insertedBytes.size() <= maxPasteBytes;
+                remainingBytes.fill(0);
+                if (fits)
+                    insertPlainText(inserted);
+            }
+            insertedBytes.fill(0);
+        }
+        inserted.fill(QChar(0));
     }
 
   public:
     static constexpr int maxPasteBytes = 1024 * 1024;
-    static bool fitsPaste(const QString &text) {
-        return text.size() <= maxPasteBytes && text.toUtf8().size() <= maxPasteBytes;
-    }
 
     KeyBody() {
         static const bool factoryInstalled = [] {

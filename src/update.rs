@@ -16,7 +16,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-const CURRENT: &str = env!("CARGO_PKG_VERSION");
+const CURRENT: &str = crate::app_version();
 const DEFAULT_CHANNEL: &str = "stable";
 const DEFAULT_STABLE_MANIFEST_URL: &str =
     "https://github.com/cinornu/Rusty-Plumber/releases/latest/download/release-manifest.json";
@@ -125,17 +125,80 @@ fn sha256_file(path: &Path) -> io::Result<String> {
     Ok(hex(&hasher.finalize()))
 }
 
-fn parse_semver(value: &str) -> Option<[u64; 3]> {
-    let mut parts = value.split('.');
-    let mut version = [0; 3];
-    for part in &mut version {
+#[derive(Eq, PartialEq)]
+struct SemVer<'a> {
+    core: [u64; 3],
+    prerelease: Option<&'a str>,
+}
+
+impl Ord for SemVer<'_> {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.core.cmp(&other.core).then_with(|| {
+            let (Some(left), Some(right)) = (self.prerelease, other.prerelease) else {
+                return self.prerelease.is_none().cmp(&other.prerelease.is_none());
+            };
+            let mut left = left.split('.');
+            let mut right = right.split('.');
+            loop {
+                match (left.next(), right.next()) {
+                    (Some(a), Some(b)) => {
+                        let numeric = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+                        let order = match (numeric(a), numeric(b)) {
+                            (true, true) => a.len().cmp(&b.len()).then_with(|| a.cmp(b)),
+                            (true, false) => std::cmp::Ordering::Less,
+                            (false, true) => std::cmp::Ordering::Greater,
+                            (false, false) => a.cmp(b),
+                        };
+                        if !order.is_eq() {
+                            return order;
+                        }
+                    }
+                    (a, b) => return a.is_some().cmp(&b.is_some()),
+                }
+            }
+        })
+    }
+}
+
+impl PartialOrd for SemVer<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_semver(value: &str) -> Option<SemVer<'_>> {
+    let valid_identifier =
+        |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let numeric = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let (version, build) = value.split_once('+').unwrap_or((value, ""));
+    if value.contains('+') && !build.split('.').all(valid_identifier) {
+        return None;
+    }
+    let (version, prerelease) = match version.split_once('-') {
+        Some((core, pre)) => {
+            if !pre
+                .split('.')
+                .all(|s| valid_identifier(s) && !(numeric(s) && s.len() > 1 && s.starts_with('0')))
+            {
+                return None;
+            }
+            (core, Some(pre))
+        }
+        None => (version, None),
+    };
+    let mut parts = version.split('.');
+    let mut core = [0; 3];
+    for part in &mut core {
         let s = parts.next()?;
-        if !s.bytes().all(|b| b.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+        if !numeric(s) || (s.len() > 1 && s.starts_with('0')) {
             return None;
         }
         *part = s.parse().ok()?;
     }
-    parts.next().is_none().then_some(version)
+    parts
+        .next()
+        .is_none()
+        .then_some(SemVer { core, prerelease })
 }
 
 fn is_leap_year(y: i64) -> bool {
@@ -2517,10 +2580,15 @@ fn configured_channels() -> (Option<Channel>, Option<Channel>, Option<Channel>) 
     (primary, stable, beta)
 }
 
-pub fn new_update_hub(root: String) -> Box<UpdateHub> {
+pub fn new_update_hub(root: String, selected: String) -> Box<UpdateHub> {
     let root_path = PathBuf::from(root);
     let can_install = detect_can_self_install(&root_path);
     let (primary, stable, beta) = configured_channels();
+    let primary = match selected.as_str() {
+        "stable" => stable.clone().or(primary),
+        "beta" => beta.clone().or(primary),
+        _ => primary,
+    };
     Box::new(UpdateHub::new_with_channels(
         root_path,
         None,
@@ -2734,6 +2802,18 @@ impl UpdateHub {
         self.channel.is_some() || self.stable_channel.is_some() || self.beta_channel.is_some()
     }
 
+    pub fn cancel_update_check(&self) {
+        let mut state = self.state.lock().unwrap();
+        if state.phase == State::Checking && state.active_origin == Some(StageOrigin::Manual) {
+            state.job_id = state.job_id.wrapping_add(1);
+            state.cancel_flag.store(true, Ordering::Relaxed);
+            state.active_origin = None;
+            state.phase = State::Idle;
+            drop(state);
+            ffi::wake();
+        }
+    }
+
     pub fn set_channel(&self, channel: String) {
         if !matches!(channel.as_str(), "stable" | "beta") {
             return;
@@ -2944,7 +3024,7 @@ impl UpdateHub {
         state.phase = State::Checking;
         state.detail.clear();
         state.release = None;
-        state.active_origin = None;
+        state.active_origin = manual.then_some(StageOrigin::Manual);
         let previous_attempt = state.last_attempt;
         state.last_attempt = now.max(previous_attempt);
         let can_install = self.can_self_install;
@@ -2956,6 +3036,7 @@ impl UpdateHub {
                 if current.job_id != my_job_id || cancel.load(Ordering::Relaxed) {
                     return;
                 }
+                current.active_origin = None;
                 match result {
                     Ok(Some(release)) => {
                         current.last_check = now.max(current.last_check);
@@ -5003,8 +5084,80 @@ mod tests {
     const FUTURE_PUBLISHED: &str = "2026-12-21T00:00:00Z";
     const FUTURE_EXPIRES: &str = "2099-01-01T00:00:00Z";
 
+    #[test]
+    fn selected_beta_restores_stage_and_cancels_only_manual_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pair, mut stable) = keypair();
+        stable.channel = "stable".into();
+        let mut beta = stable.clone();
+        beta.channel = "beta".into();
+        beta.manifest_url = DEFAULT_BETA_MANIFEST_URL.into();
+        let version = format!("{}-beta.1", next_version(1));
+        let zip = sample_zip_for_target();
+        let mut manifest = make_manifest_for(&version, TARGET.os, &zip);
+        manifest.channel = beta.channel.clone();
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+        let transport = MockTransport::with_delay(80);
+        transport.set(&beta.manifest_url, raw);
+        transport.set(format!("{}.sig", beta.manifest_url), sig);
+        transport.set(&manifest.packages[0].url, zip);
+        let open = |selected: &str| {
+            UpdateHub::new_with_channels(
+                dir.path().to_path_buf(),
+                None,
+                Some(if selected == "beta" {
+                    beta.clone()
+                } else {
+                    stable.clone()
+                }),
+                Some(stable.clone()),
+                Some(beta.clone()),
+                true,
+                transport.clone(),
+            )
+        };
+        let hub = open("stable");
+        hub.set_channel("beta".into());
+        assert!(hub.check_now(true, true));
+        assert_eq!(wait_idle(&hub).state, State::Available as u8);
+        assert!(hub.download_update());
+        assert_eq!(wait_idle(&hub).state, State::Staged as u8);
+        drop(hub);
+
+        let hub = open("beta");
+        let staged = hub.status();
+        assert_eq!(staged.state, State::Staged as u8);
+        assert_eq!(staged.available_version, version);
+        hub.cancel_update_check();
+        assert_eq!(hub.status().state, State::Staged as u8);
+
+        assert!(hub.cancel_staged());
+        assert!(hub.check_now(true, true));
+        let (job_id, cancel) = {
+            let state = hub.state.lock().unwrap();
+            assert_eq!(state.phase, State::Checking);
+            (state.job_id, state.cancel_flag.clone())
+        };
+        hub.cancel_update_check();
+        assert!(cancel.load(Ordering::Relaxed));
+        assert_ne!(hub.state.lock().unwrap().job_id, job_id);
+        thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(hub.status().state, State::Idle as u8);
+    }
+
+    #[test]
+    fn semver_prerelease_precedence() {
+        let v = |s| parse_semver(s).unwrap();
+        assert!(v("0.1.4-beta.1") < v("0.1.4-beta.2"));
+        assert!(v("0.1.4-beta.2") < v("0.1.4-beta.10"));
+        assert!(v("0.1.4-beta.10") < v("0.1.4"));
+        assert!(v("0.1.4+build.1") == v("0.1.4+build.2"));
+        assert!(parse_semver("0.1.4-beta.01").is_none());
+        assert!(parse_semver("0.1.4-beta..1").is_none());
+    }
+
     fn next_version(bump: u64) -> String {
-        let [maj, min, pat] = parse_semver(CURRENT).unwrap();
+        let [maj, min, pat] = parse_semver(CURRENT).unwrap().core;
         format!("{maj}.{min}.{}", pat + bump)
     }
 

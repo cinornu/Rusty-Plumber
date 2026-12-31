@@ -273,44 +273,47 @@ impl Engine for Russh {
         let mut prev_user: Option<Zeroizing<String>> = None;
         let mut prev_error = String::new();
         let mut transport_broken = false;
-        let authed_user = {
+        let (authed_user, authed_fp) = {
             let mut attempt = 1u8;
             loop {
-                let (tx, rx) = oneshot::channel();
+                let (tx, mut rx) = oneshot::channel();
                 if !link.publish(Phase::Login, prev_error.clone(), Some(Reply::Login(tx))) {
                     return Ok(());
                 }
-                let (user, method) = if transport_broken {
+                let (user, method, credential_fp) = if transport_broken {
                     rx.await.map_err(|_| "Login cancelled")?
                 } else {
                     tokio::select! {
-                        creds = rx => creds.map_err(|_| "Login cancelled")?,
+                        creds = &mut rx => creds.map_err(|_| "Login cancelled")?,
                         _ = &mut session => {
                             if attempt == 1 {
                                 return Err("Disconnected before authentication".into());
                             }
                             transport_broken = true;
-                            continue;
+                            rx.await.map_err(|_| "Login cancelled")?
                         }
                     }
                 };
-                if !matches!(trust.inspect(&link.fingerprint()), Ok(Decision::Match)) {
-                    return Err(
-                        "Host trust changed before sign-in. Reconnect and verify the host key."
-                            .into(),
-                    );
-                }
                 let user_changed = prev_user
                     .as_deref()
                     .is_some_and(|prev| prev.as_str() != user.as_str());
                 if transport_broken || user_changed {
                     session = connect_ssh(&host, port, &trust, &link).await?;
-                    if !matches!(trust.inspect(&link.fingerprint()), Ok(Decision::Match)) {
-                        return Err(
-                            "Host trust changed before sign-in. Reconnect and verify the host key."
-                                .into(),
-                        );
-                    }
+                    transport_broken = false;
+                }
+                let verified_fp = link.fingerprint();
+                if !matches!(trust.inspect(&verified_fp), Ok(Decision::Match)) {
+                    return Err(
+                        "Host trust changed before sign-in. Reconnect and verify the host key."
+                            .into(),
+                    );
+                }
+                if credential_fp != verified_fp {
+                    drop(method);
+                    drop(user);
+                    prev_user = None;
+                    prev_error = "Host key changed. Enter credentials again.".into();
+                    continue;
                 }
                 match timeout(
                     Duration::from_secs(30),
@@ -318,7 +321,7 @@ impl Engine for Russh {
                 )
                 .await
                 {
-                    Ok(Ok(())) => break user,
+                    Ok(Ok(())) => break (user, credential_fp),
                     Ok(Err((reason, broken))) => {
                         if attempt >= MAX_LOGIN_ATTEMPTS {
                             return Err(reason);
@@ -341,7 +344,7 @@ impl Engine for Russh {
                 }
             }
         };
-        link.authenticated(authed_user);
+        link.authenticated(authed_user, authed_fp);
         let channel = timeout(Duration::from_secs(30), async {
             let mut channel = session
                 .channel_open_session()

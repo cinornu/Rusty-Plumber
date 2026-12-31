@@ -19,6 +19,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 const FORMAT_V1: &[u8] = b"RPV1:argon2id-v19:65536:3:4:aes256gcm\0";
 const FORMAT_V2: &[u8] = b"RPV2:argon2id-v19:131072:3:4:hkdf-sha512:aes256gcm\0";
+const FORMAT_V3: &[u8] = b"RPV3:argon2id-v19:131072:3:4:hkdf-sha512:aes256gcm\0";
 const HKDF_INFO_VAULT_KEY: &[u8] = b"vault-encryption-key";
 const SALT_V1_LEN: usize = 16;
 const SALT_V2_LEN: usize = 32;
@@ -114,9 +115,9 @@ fn derive_v2(password: &str, salt: &[u8; SALT_V2_LEN]) -> Option<Key> {
     okm.fill(key.as_mut()).ok()?;
     Some(key)
 }
-fn aad_v2(salt: &[u8; SALT_V2_LEN]) -> [u8; FORMAT_V2.len() + SALT_V2_LEN] {
+fn vault_aad(format: &[u8], salt: &[u8; SALT_V2_LEN]) -> [u8; FORMAT_V2.len() + SALT_V2_LEN] {
     let mut aad = [0u8; FORMAT_V2.len() + SALT_V2_LEN];
-    aad[..FORMAT_V2.len()].copy_from_slice(FORMAT_V2);
+    aad[..FORMAT_V2.len()].copy_from_slice(format);
     aad[FORMAT_V2.len()..].copy_from_slice(salt);
     aad
 }
@@ -170,7 +171,10 @@ impl Opened {
         if data.len() > LIMIT {
             return None;
         }
-        if let Some(encoded) = data.strip_prefix(FORMAT_V2) {
+        if let Some((format, encoded)) = [FORMAT_V2, FORMAT_V3]
+            .into_iter()
+            .find_map(|format| Some((format, data.strip_prefix(format)?)))
+        {
             let salt: [u8; SALT_V2_LEN] = encoded.get(..SALT_V2_LEN)?.try_into().ok()?;
             let nonce: [u8; NONCE_LEN] = encoded
                 .get(SALT_V2_LEN..SALT_V2_LEN + NONCE_LEN)?
@@ -179,7 +183,7 @@ impl Opened {
             let ciphertext = encoded.get(SALT_V2_LEN + NONCE_LEN..)?;
             let key = derive_v2(password, &salt)?;
             let cipher = Aes256Gcm::new_from_slice(key.as_ref()).ok()?;
-            let aad = aad_v2(&salt);
+            let aad = vault_aad(format, &salt);
             let plain = Zeroizing::new(
                 cipher
                     .decrypt(
@@ -238,7 +242,15 @@ impl Opened {
         }
         plain.extend_from_slice(&encoded);
         let cipher = Aes256Gcm::new_from_slice(self.key.as_ref()).ok()?;
-        let aad = aad_v2(&self.salt);
+        let format = if accounts
+            .iter()
+            .any(|a| a.is_key() || !a.passphrase.is_empty())
+        {
+            FORMAT_V3
+        } else {
+            FORMAT_V2
+        };
+        let aad = vault_aad(format, &self.salt);
         let encrypted = cipher
             .encrypt(
                 &nonce.into(),
@@ -248,14 +260,14 @@ impl Opened {
                 },
             )
             .ok()?;
-        if FORMAT_V2.len() + SALT_V2_LEN + NONCE_LEN + encrypted.len() > LIMIT {
+        if format.len() + SALT_V2_LEN + NONCE_LEN + encrypted.len() > LIMIT {
             return None;
         }
         let parent = path.parent()?;
         crate::paths::ensure_directory(parent).ok()?;
         crate::paths::check_entry(path).ok()?;
         let mut tmp = tempfile::NamedTempFile::new_in(parent).ok()?;
-        for bytes in [FORMAT_V2, &self.salt, &nonce, &encrypted] {
+        for bytes in [format, &self.salt, &nonce, &encrypted] {
             tmp.write_all(bytes).ok()?;
         }
         crate::storage::publish(tmp, path, create).ok()
@@ -328,6 +340,7 @@ impl MasterJob {
 }
 struct Pending {
     token: Token,
+    sequence: u64,
     replaces: u64,
     account: Account,
 }
@@ -525,17 +538,17 @@ impl Vault {
             };
             a
         };
-        if account.is_key() {
-            core.login_key(
-                id,
-                account.user.clone(),
-                account.private_key.clone(),
-                false,
-                account.passphrase.clone(),
-            )
+        let method = if account.is_key() {
+            crate::session::LoginMethod::PrivateKey {
+                key: Zeroizing::new(account.private_key.clone()),
+                from_file: false,
+                passphrase: Zeroizing::new(account.passphrase.clone()),
+            }
         } else {
-            core.login(id, account.user.clone(), account.password.clone())
-        }
+            crate::session::LoginMethod::Password(Zeroizing::new(account.password.clone()))
+        };
+        core.submit_login(id, account.user.clone(), method, Some(&account.fingerprint))
+            .is_some()
     }
     pub fn remember_login(
         &mut self,
@@ -545,6 +558,7 @@ impl Vault {
         password: String,
         automatic: bool,
     ) -> bool {
+        self.cancel_remember(id);
         let password = Zeroizing::new(password);
         let Some((host, port, fingerprint)) = core.verified_target(id) else {
             return false;
@@ -563,14 +577,16 @@ impl Vault {
         let Some(key) = random().map(u64::from_le_bytes) else {
             return false;
         };
-        if key == 0
-            || opened.accounts.iter().any(|a| a.id == key)
-            || !core.login(id, user.clone(), password.to_string())
-        {
+        if key == 0 || opened.accounts.iter().any(|a| a.id == key) {
             return false;
         }
+        let method = crate::session::LoginMethod::Password(Zeroizing::new(password.to_string()));
+        let Some(sequence) = core.submit_login(id, user.clone(), method, Some(&fingerprint)) else {
+            return false;
+        };
         self.pending.push(Pending {
             token: id,
+            sequence,
             replaces,
             account: Account {
                 id: key,
@@ -597,6 +613,7 @@ impl Vault {
         passphrase: String,
         automatic: bool,
     ) -> bool {
+        self.cancel_remember(id);
         let passphrase = Zeroizing::new(passphrase);
         let Ok(key_text) = crate::ssh::load_key_text(Zeroizing::new(key), from_file) else {
             return false;
@@ -618,20 +635,20 @@ impl Vault {
         let Some(account_id) = random().map(u64::from_le_bytes) else {
             return false;
         };
-        if account_id == 0
-            || opened.accounts.iter().any(|a| a.id == account_id)
-            || !core.login_key(
-                id,
-                user.clone(),
-                key_text.to_string(),
-                false,
-                passphrase.to_string(),
-            )
-        {
+        if account_id == 0 || opened.accounts.iter().any(|a| a.id == account_id) {
             return false;
         }
+        let method = crate::session::LoginMethod::PrivateKey {
+            key: Zeroizing::new(key_text.to_string()),
+            from_file: false,
+            passphrase: Zeroizing::new(passphrase.to_string()),
+        };
+        let Some(sequence) = core.submit_login(id, user.clone(), method, Some(&fingerprint)) else {
+            return false;
+        };
         self.pending.push(Pending {
             token: id,
+            sequence,
             replaces,
             account: Account {
                 id: account_id,
@@ -651,6 +668,7 @@ impl Vault {
         &mut self,
         core: &Core,
         id: Token,
+        sequence: u64,
         user: String,
         key: String,
         passphrase: String,
@@ -660,7 +678,8 @@ impl Vault {
         let Ok(key_text) = crate::ssh::load_key_text(Zeroizing::new(key), false) else {
             return false;
         };
-        let Some((host, port, fingerprint)) = core.verified_online_target(id) else {
+        let Some((host, port, fingerprint)) = core.verified_online_target(id, sequence, &user)
+        else {
             return false;
         };
         let Some(opened) = &self.opened else {
@@ -678,6 +697,12 @@ impl Vault {
             return false;
         };
         if account_id == 0 || opened.accounts.iter().any(|a| a.id == account_id) {
+            return false;
+        }
+        if core
+            .verified_online_target(id, sequence, &user)
+            .is_none_or(|(_, _, fp)| fp != fingerprint)
+        {
             return false;
         }
         self.replace(
@@ -758,7 +783,12 @@ impl Vault {
             return true;
         };
         let pending = self.pending.remove(idx);
-        if !state.reached_shell {
+        if !core.authenticated_login(
+            state.id,
+            pending.sequence,
+            &pending.account.user,
+            &pending.account.fingerprint,
+        ) {
             return true;
         }
         self.replace(pending.replaces, Some(pending.account))
@@ -905,6 +935,51 @@ mod tests {
             automatic: true,
         }
     }
+    #[test]
+    fn ssh_key_accounts_use_authenticated_rpv3_header() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("vault");
+        let guard = Arc::new(File::create(temp.path().join("lock")).unwrap());
+        let salt = [0x73; SALT_V2_LEN];
+        let opened = Opened {
+            guard: guard.clone(),
+            salt,
+            key: derive_v2("synthetic-master", &salt).unwrap(),
+            accounts: Vec::new(),
+            output_key: None,
+        };
+        let mut account = Account {
+            id: 1,
+            host: "ssh.example".into(),
+            port: 22,
+            fingerprint: "SHA256:test".into(),
+            user: "user".into(),
+            password: String::new(),
+            private_key: "synthetic-key".into(),
+            passphrase: "synthetic-passphrase".into(),
+            automatic: false,
+        };
+        for passphrase_only in [false, true] {
+            if passphrase_only {
+                account.private_key.clear();
+            }
+            opened
+                .write(&path, std::slice::from_ref(&account), false)
+                .unwrap();
+            let mut raw = fs::read(&path).unwrap();
+            assert!(raw.starts_with(FORMAT_V3));
+            let Some(Loaded::V2(reloaded)) = Opened::read(&path, guard.clone(), "synthetic-master")
+            else {
+                panic!("RPV3 did not unlock");
+            };
+            assert_eq!(reloaded.accounts[0].private_key, account.private_key);
+            assert_eq!(reloaded.accounts[0].passphrase, account.passphrase);
+            raw[..FORMAT_V2.len()].copy_from_slice(FORMAT_V2);
+            fs::write(&path, &raw).unwrap();
+            assert!(Opened::read(&path, guard.clone(), "synthetic-master").is_none());
+        }
+    }
+
     #[test]
     fn failed_delete_locks_vault_and_preserves_original() {
         let dir = tempfile::tempdir().unwrap();

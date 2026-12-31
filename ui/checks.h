@@ -2165,6 +2165,15 @@ inline bool Window::check() {
         if (!unlock->isVisible() || unlock->icon().isNull() || accToggle->isVisible() ||
             accPanel->isVisible())
             return uiCheckFailed(__LINE__);
+        for (const bool isKey : {false, true}) {
+            signIn.setSavedAccountsForTest({{"single", isKey}}, false);
+            if (unlock->isVisible() || !accToggle->isVisible() || accPanel->isVisible())
+                return uiCheckFailed(__LINE__);
+            accToggle->click();
+            if (!accPanel->isVisible() || !savedLoginBtn->isEnabled())
+                return uiCheckFailed(__LINE__);
+            accToggle->click();
+        }
         // Unlocked with 2+ saved accounts: padlock hidden, > toggle visible and expandable
         signIn.setSavedAccountsForTest({{"root", true}, {"ubuntu", false}}, false);
         QApplication::processEvents();
@@ -4233,6 +4242,90 @@ inline bool Window::check() {
         if (!foundDisabledMsg || !panelEditor || panelEditor->isEnabled())
             return uiCheckFailed(__LINE__);
 
+        {
+            QPointer<Page> page(new Page(desk.root, "server.example", 22, desk.config));
+            State mismatch{};
+            mismatch.id = page->core->state().id;
+            mismatch.phase = Phase::HostKey;
+            mismatch.detail = rs("HOST KEY CHANGED\nStored: old\nPresented: new");
+            bool warningChecked = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto accept = d->findChild<QPushButton *>("hostKeyConnectBtn");
+                auto reject = d->findChild<QPushButton *>("hostKeyDisconnectBtn");
+                auto warning = d->findChild<QLabel *>("hostKeyReplacementWarning");
+                warningChecked =
+                    d->objectName() == "hostKeyMismatchDialog" && d->windowTitle() == "경고!" &&
+                    accept && accept->text() == "접속" && !accept->autoDefault() &&
+                    !accept->isDefault() && reject && reject->text() == "연결 해제" &&
+                    reject->isDefault() && warning &&
+                    warning->text() == "접속을 선택하면 저장된 호스트 키가 새 키로 교체됩니다.";
+                delete page.data(); // A tab can be destroyed while its prompt is open.
+            };
+            page->authenticate(mismatch, desk.accounts);
+            if (!warningChecked || page)
+                return uiCheckFailed(__LINE__);
+        }
+        {
+            QTemporaryDir sandbox;
+            if (!sandbox.isValid())
+                return uiCheckFailed(__LINE__);
+            Workspace session{sandbox.path(), desk.config, open_book(rs(sandbox.path())),
+                              desk.languages, desk.accounts, new_ai_hub(rs(sandbox.path())),
+                              new_test_update_hub(rs(sandbox.path()))};
+            QJsonArray layout;
+            {
+                Window original(session);
+                auto first = new Page(session.root, "127.0.0.1", 1, session.config, false);
+                original.adopt(first);
+                QMenu tabMenu;
+                original.populateTabMenu(tabMenu, first);
+                auto dup = menuAction(tabMenu, UiText::tr("Duplicate tab"));
+                if (!dup)
+                    return uiCheckFailed(__LINE__);
+                dup->trigger();
+                if (original.pages.size() != 2 || original.pages.back()->sftpEnabled)
+                    return uiCheckFailed(__LINE__);
+                original.pages.back()->core->stop(original.pages.back()->core->state().id);
+                layout = session.capture();
+                const auto tabs = layout.first().toObject()["tabs"].toArray();
+                if (tabs.size() != 2 || tabs[1].toObject()["sftp_enabled"].toBool(true))
+                    return uiCheckFailed(__LINE__);
+            }
+            Window restored(session);
+            session.restore(layout);
+            if (restored.pages.size() != 2 || restored.pages[0]->sftpEnabled ||
+                restored.pages[1]->sftpEnabled)
+                return uiCheckFailed(__LINE__);
+        }
+
+        bool channelCancelled = false;
+        QJsonObject cancelledConfig = desk.config;
+        cancelledConfig["update_channel"] = "stable";
+        const auto beforePreview = cancelledConfig;
+        auto previewUpdater = new_test_update_hub(rs(desk.root));
+        dialogs.inspect = [&](QDialog *d) {
+            auto chan = d->findChild<QComboBox *>("updateChannel");
+            auto check = d->findChild<QPushButton *>("checkUpdateNow");
+            if (chan && chan->currentData().toString() == "stable" && check && check->isEnabled()) {
+                chan->setCurrentIndex(1);
+                check->click();
+                channelCancelled = !previewUpdater->status().detail.empty();
+            }
+            d->reject();
+        };
+        if (configure(this, desk.root, cancelledConfig, {}, {}, {}, &*previewUpdater) ||
+            !channelCancelled || cancelledConfig != beforePreview || previewUpdater->status().busy)
+            return uiCheckFailed(__LINE__);
+        bool channelRestored = false;
+        dialogs.inspect = [&](QDialog *d) {
+            auto chan = d->findChild<QComboBox *>("updateChannel");
+            channelRestored = chan && chan->currentData().toString() == "stable";
+            d->reject();
+        };
+        if (configure(this, desk.root, cancelledConfig, {}, {}, {}, &*previewUpdater) ||
+            !channelRestored)
+            return uiCheckFailed(__LINE__);
+
         // Verify Settings -> Version update channel combobox (Stable / Beta) saves cleanly.
         bool channelChecked = false;
         QJsonObject cfgCopy = desk.config;
@@ -4257,7 +4350,7 @@ inline bool Window::check() {
                        rs(QString::fromUtf8(QJsonDocument(desk.config).toJson(QJsonDocument::Compact))));
         desk.updater->set_channel(
             rs(desk.config["update_channel"].toString(QStringLiteral("stable"))));
-        std::puts("PASS NewSessionDialog (1.5x, >/< SSH key panel, SFTP toggle), disabled FilePanel & updateChannel");
+        std::puts("PASS NewSessionDialog (1.5x, >/< SSH key panel, SFTP toggle), disabled FilePanel, saved host key warning, SFTP duplicate/restore & updateChannel rollback");
     }
     std::puts(
         "PASS tab wheel, fallback font, clipboard, RP Sans, sign-in modes, licenses, file drag, "

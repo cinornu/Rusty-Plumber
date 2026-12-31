@@ -186,7 +186,7 @@ jobs:
 
           {
             echo "tag=${TAG}"
-            echo "version=${VERSION}"
+            echo "version=${TAG#v}"
             echo "channel=${CHANNEL}"
             echo "draft=${DRAFT}"
             echo "prerelease=${PRERELEASE}"
@@ -348,6 +348,7 @@ jobs:
         shell: pwsh
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
+          RP_APP_VERSION: ${{ needs.prepare.outputs.version }}
           SIGNED: ${{ needs.prepare.outputs.signed }}
           CFG_MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
           CFG_STABLE_MANIFEST_URL: ${{ needs.prepare.outputs.stable_manifest_url }}
@@ -496,6 +497,7 @@ jobs:
       - name: Build, verify, and package Linux x64 release tarball
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
+          RP_APP_VERSION: ${{ needs.prepare.outputs.version }}
           SIGNED: ${{ needs.prepare.outputs.signed }}
           MANIFEST_URL: ${{ needs.prepare.outputs.manifest_url }}
           STABLE_MANIFEST_URL: ${{ needs.prepare.outputs.stable_manifest_url }}
@@ -636,12 +638,22 @@ jobs:
 
           ZIP_PATH="dist/rusty-plumber-${TAG}-windows-x64-portable.zip"
           python3 scripts/release-manifest.py generate \
-            --version "$VERSION" \
+            --version "${VERSION%%-*}" \
             --channel "$CHANNEL" \
             --base-url "https://github.com/${REPO}/releases/download/${TAG}" \
             --notes "Rusty Plumber ${TAG}" \
             --package "windows:x86_64:portable-zip:${ZIP_PATH}" \
             --out "dist/release-manifest.json"
+          # The legacy generator accepts only X.Y.Z. Set precedence before signing.
+          if [ "$CHANNEL" = "beta" ]; then
+            python3 - "$VERSION" dist/release-manifest.json <<'PY'
+          import json, pathlib, sys
+          path = pathlib.Path(sys.argv[2])
+          manifest = json.loads(path.read_text(encoding="utf-8"))
+          manifest["version"] = sys.argv[1]
+          path.write_text(json.dumps(manifest, ensure_ascii=False) + "\n", encoding="utf-8")
+          PY
+          fi
           python3 scripts/release-manifest.py sign \
             --manifest "dist/release-manifest.json" \
             --key "${TMPDIR_KEY}/priv.pem" \

@@ -255,11 +255,12 @@ mod ffi {
     }
     extern "Rust" {
         type UpdateHub;
-        fn new_update_hub(root: String) -> Box<UpdateHub>;
+        fn new_update_hub(root: String, selected: String) -> Box<UpdateHub>;
         #[cfg(feature = "self-test")]
         fn new_test_update_hub(root: String) -> Box<UpdateHub>;
         fn set_config(self: &UpdateHub, mode: u8, last_check: i64, last_attempt: i64);
         fn set_channel(self: &UpdateHub, channel: String);
+        fn cancel_update_check(self: &UpdateHub);
         fn set_log_dir(self: &UpdateHub, dir: String);
         fn mark_settings_readonly(self: &UpdateHub);
         fn confirm_healthy_startup(self: &UpdateHub);
@@ -315,6 +316,7 @@ mod ffi {
             self: &mut Vault,
             core: &Core,
             id: Token,
+            sequence: u64,
             user: String,
             key: String,
             passphrase: String,
@@ -385,6 +387,7 @@ mod ffi {
         fn state(self: &Core) -> State;
         fn peer_ip(self: &Core) -> String;
         fn account(self: &Core) -> String;
+        fn auth_sequence(self: &Core) -> u64;
         fn approve(self: &Core, id: Token) -> bool;
         fn reject(self: &Core, id: Token) -> bool;
         fn login(self: &Core, id: Token, user: String, password: String) -> bool;
@@ -666,8 +669,8 @@ fn main() {
     std::process::exit(status);
 }
 
-fn app_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
+const fn app_version() -> &'static str {
+    env!("RP_APP_VERSION")
 }
 
 #[cfg(test)]

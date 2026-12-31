@@ -330,10 +330,14 @@ class NewSessionDialog final : public QDialog {
         out.remember = saveAccount->isChecked();
         out.automatic = out.remember && autoLogin->isChecked();
         out.user = keyUser->text().trimmed();
-        out.key = keyBody->toPlainText().toUtf8();
-        out.passphrase = keyPass->text().toUtf8();
+        auto key = keyBody->toPlainText();
+        auto passphrase = keyPass->text();
+        out.key = key.toUtf8();
+        out.passphrase = passphrase.toUtf8();
         keyPass->setText({});
+        passphrase.fill(QChar(0));
         keyEye->setChecked(false);
         keyBody->clear();
+        key.fill(QChar(0));
     }
 };

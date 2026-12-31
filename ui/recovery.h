@@ -99,6 +99,7 @@ inline QJsonArray Workspace::capture() const {
             tabs.append(QJsonObject{{"host", p->host},
                                     {"output", outputEnabled() ? p->outputId : QString()},
                                     {"port", p->port},
+                                    {"sftp_enabled", p->sftpEnabled},
                                     {"phase", int(p->term->phase)},
                                     {"color", p->tabColor.isValid() ? p->tabColor.name() : QString()},
                                     {"group", groups.value(split, -1)},
@@ -145,7 +146,8 @@ inline void Workspace::restore(const QJsonArray &layout) {
         QMap<int, QMultiMap<int, int>> groups;
         for (int j = 0; j < tabs.size(); ++j) {
             auto tab = tabs.at(j).toObject();
-            auto p = new Page(root, tab["host"].toString(), tab["port"].toInt(), config);
+            auto p = new Page(root, tab["host"].toString(), tab["port"].toInt(), config,
+                              tab["sftp_enabled"].toBool(true));
             p->core->restore_tab(rs(p->host), p->port);
             if (outputEnabled() && !tab["output"].toString().isEmpty()) {
                 p->outputId = tab["output"].toString();

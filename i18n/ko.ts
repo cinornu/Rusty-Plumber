@@ -2923,5 +2923,17 @@ Please review the content carefully before approving.</source>
         <source>Disconnect now</source>
         <translation>연결 해제</translation>
     </message>
+    <message>
+        <source>The saved account is no longer available. Select another account or enter your credentials.</source>
+        <translation>저장된 계정을 사용할 수 없습니다. 다른 계정을 선택하거나 로그인 정보를 입력해 주세요.</translation>
+    </message>
+    <message>
+        <source>Could not start the shell. (%1)</source>
+        <translation>셸을 시작하지 못했습니다. (%1)</translation>
+    </message>
+    <message>
+        <source>Choosing Connect anyway will replace the saved host key with the new key.</source>
+        <translation>접속을 선택하면 저장된 호스트 키가 새 키로 교체됩니다.</translation>
+    </message>
 </context>
 </TS>

@@ -37,7 +37,7 @@ class Page final : public QWidget {
     QPushButton *aiStopButton;
     quint32 aiGrantCount = 0;
     QWidget *footer;
-    QDialog *prompt = nullptr;
+    QPointer<QDialog> prompt;
     Accounts *accounts = nullptr;
     QPointer<SessionInspection> inspection;
     QColor tabColor;
@@ -49,6 +49,7 @@ class Page final : public QWidget {
     struct DeferredKeySave {
         bool active = false;
         bool automatic = false;
+        uint64_t sequence = 0;
         Token id{};
         QString user;
         QByteArray key;
@@ -415,39 +416,40 @@ class Page final : public QWidget {
         dialog.exec();
     }
     void authenticate(const State &s, Accounts &access) {
+        const QPointer<Page> self(this);
         accounts = &access;
         if (s.phase == Phase::HostKey) {
             const QString detail = qs(s.detail);
+            auto *d = new QDialog(this);
             if (detail.startsWith(QStringLiteral("HOST KEY CHANGED\nStored: "))) {
                 const auto parts = detail.split('\n');
                 const QString storedFp = parts.size() >= 2 ? parts[1].mid(8) : QString();
                 const QString serverFp = parts.size() >= 3 ? parts[2].mid(10) : QString();
-                QDialog d(this);
-                d.setObjectName("hostKeyMismatchDialog");
-                d.setWindowTitle(UiText::tr("Warning!"));
-                d.setMinimumWidth(460);
-                auto *layout = new QVBoxLayout(&d);
+                d->setObjectName("hostKeyMismatchDialog");
+                d->setWindowTitle(UiText::tr("Warning!"));
+                d->setMinimumWidth(460);
+                auto *layout = new QVBoxLayout(d);
                 layout->setContentsMargins(20, 16, 20, 18);
                 layout->setSpacing(10);
 
-                auto *title = new QLabel(UiText::tr("Warning!"), &d);
+                auto *title = new QLabel(UiText::tr("Warning!"), d);
                 title->setStyleSheet(
                     QStringLiteral("color: #ff8182; font-weight: 700; font-size: 15px;"));
                 layout->addWidget(title);
 
-                auto *addr = new QLabel(address(), &d);
+                auto *addr = new QLabel(address(), d);
                 addr->setTextFormat(Qt::PlainText);
                 addr->setTextInteractionFlags(Qt::TextSelectableByMouse);
                 addr->setStyleSheet(QStringLiteral("font-weight: 600;"));
                 layout->addWidget(addr);
 
-                auto *storedLbl = new QLabel(UiText::tr("Stored fingerprint: %1").arg(storedFp), &d);
+                auto *storedLbl = new QLabel(UiText::tr("Stored fingerprint: %1").arg(storedFp), d);
                 storedLbl->setTextFormat(Qt::PlainText);
                 storedLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
                 storedLbl->setWordWrap(true);
                 layout->addWidget(storedLbl);
 
-                auto *serverLbl = new QLabel(UiText::tr("Server fingerprint: %1").arg(serverFp), &d);
+                auto *serverLbl = new QLabel(UiText::tr("Server fingerprint: %1").arg(serverFp), d);
                 serverLbl->setTextFormat(Qt::PlainText);
                 serverLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
                 serverLbl->setWordWrap(true);
@@ -455,26 +457,31 @@ class Page final : public QWidget {
 
                 layout->addSpacing(8);
 
-                auto *line1 = new QLabel(UiText::tr("The server's host key does not match."), &d);
+                auto *line1 = new QLabel(UiText::tr("The server's host key does not match."), d);
                 line1->setWordWrap(true);
                 layout->addWidget(line1);
 
                 auto *line2 = new QLabel(
                     UiText::tr("This server is very likely not the one you previously connected to."),
-                    &d);
+                    d);
                 line2->setObjectName("hostKeyMismatchBoldWarning");
                 line2->setWordWrap(true);
                 line2->setStyleSheet(QStringLiteral("font-weight: 700;"));
                 layout->addWidget(line2);
 
-                auto *line3 =
-                    new QLabel(UiText::tr("Do you still want to try connecting?"), &d);
+                auto *line3 = new QLabel(UiText::tr("Do you still want to try connecting?"), d);
                 line3->setWordWrap(true);
                 layout->addWidget(line3);
+                auto *replacement = new QLabel(
+                    UiText::tr("Choosing Connect anyway will replace the saved host key with the new key."),
+                    d);
+                replacement->setWordWrap(true);
+                replacement->setObjectName("hostKeyReplacementWarning");
+                layout->addWidget(replacement);
 
                 layout->addSpacing(8);
 
-                auto *box = new QDialogButtonBox(&d);
+                auto *box = new QDialogButtonBox(d);
                 auto *connectBtn =
                     box->addButton(UiText::tr("Connect anyway"), QDialogButtonBox::AcceptRole);
                 auto *disconnectBtn =
@@ -484,45 +491,40 @@ class Page final : public QWidget {
                 connectBtn->setAutoDefault(false);
                 disconnectBtn->setDefault(true);
                 disconnectBtn->setFocus();
-                connect(box, &QDialogButtonBox::accepted, &d, &QDialog::accept);
-                connect(box, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+                connect(box, &QDialogButtonBox::accepted, d, &QDialog::accept);
+                connect(box, &QDialogButtonBox::rejected, d, &QDialog::reject);
                 layout->addWidget(box);
-
-                prompt = &d;
-                if (d.exec() == QDialog::Accepted)
-                    core->approve(s.id);
-                else
-                    core->reject(s.id);
-                prompt = nullptr;
             } else {
-                QDialog d(this);
-                d.setWindowTitle(UiText::tr("Verify host key"));
-                QFormLayout form(&d);
-                form.addRow(UiText::tr("Destination"), new QLabel(address()));
+                d->setWindowTitle(UiText::tr("Verify host key"));
+                auto *form = new QFormLayout(d);
+                form->addRow(UiText::tr("Destination"), new QLabel(address()));
                 auto fingerprint = new QLabel(detail);
                 fingerprint->setTextFormat(Qt::PlainText);
                 fingerprint->setTextInteractionFlags(Qt::TextSelectableByMouse);
-                form.addRow(fingerprint);
-                form.addRow(new QLabel(
+                form->addRow(fingerprint);
+                form->addRow(new QLabel(
                     UiText::tr("Verify the fingerprint through a separate channel before accepting.")));
-                form.addRow(new QLabel(
+                form->addRow(new QLabel(
                     UiText::tr("The host and port are stored with this key, separately from history.")));
-                auto box = buttons(d, form);
+                auto box = buttons(*d, *form);
                 box->button(QDialogButtonBox::Ok)->setText(UiText::tr("Save key and connect"));
                 box->button(QDialogButtonBox::Cancel)->setDefault(true);
-                prompt = &d;
-                if (d.exec() == QDialog::Accepted)
-                    core->approve(s.id);
-                else
-                    core->reject(s.id);
-                prompt = nullptr;
             }
+            prompt = d;
+            const int result = d->exec();
+            if (!self)
+                return;
+            delete prompt.data();
+            if (result == QDialog::Accepted)
+                core->approve(s.id);
+            else
+                core->reject(s.id);
         } else if (directKey.active) {
             const bool remember = directKey.remember;
             const bool automatic = directKey.automatic;
-            QString user = directKey.user;
-            QByteArray key = directKey.key;
-            QByteArray pass = directKey.passphrase;
+            auto user = std::move(directKey.user);
+            auto key = std::move(directKey.key);
+            auto pass = std::move(directKey.passphrase);
             directKey.clear();
 
             bool sent = false;
@@ -531,6 +533,7 @@ class Page final : public QWidget {
                     *core, s.id, rs(user), rust::String(key.constData(), key.size()), false,
                     rust::String(pass.constData(), pass.size()), automatic);
             } else {
+                const auto sequence = core->auth_sequence();
                 sent = core->login_key(s.id, rs(user), rust::String(key.constData(), key.size()),
                                        false, rust::String(pass.constData(), pass.size()));
                 if (sent && remember) {
@@ -538,9 +541,10 @@ class Page final : public QWidget {
                     deferredKeySave.active = true;
                     deferredKeySave.automatic = automatic;
                     deferredKeySave.id = s.id;
-                    deferredKeySave.user = user;
-                    deferredKeySave.key = key;
-                    deferredKeySave.passphrase = pass;
+                    deferredKeySave.sequence = sequence;
+                    deferredKeySave.user = std::move(user);
+                    deferredKeySave.key = std::move(key);
+                    deferredKeySave.passphrase = std::move(pass);
                 }
             }
             user.fill(QChar(0));
@@ -551,14 +555,16 @@ class Page final : public QWidget {
             else
                 core->stop(s.id);
         } else {
-            SignIn d(this, address());
-            prompt = &d;
-            const bool allowAutoLogin = s.detail.empty();
-            if (d.authenticate(access, *core, s.id, allowAutoLogin))
+            auto *d = new SignIn(this, address());
+            prompt = d;
+            const bool signedIn = d->authenticate(access, *core, s.id, s.detail.empty());
+            if (!self)
+                return;
+            delete prompt.data();
+            if (signedIn)
                 authAttempted = true;
             else
                 core->stop(s.id);
-            prompt = nullptr;
         }
         wake();
     }
@@ -568,6 +574,7 @@ class Page final : public QWidget {
             return;
         }
         const Token id = deferredKeySave.id;
+        const auto sequence = deferredKeySave.sequence;
         const bool automatic = deferredKeySave.automatic;
         QString user = deferredKeySave.user;
         QByteArray key = deferredKeySave.key;
@@ -577,7 +584,7 @@ class Page final : public QWidget {
         const auto st = core->state();
         if (sameTarget(id, st.id) && st.reached_shell && accounts->unlock(this)) {
             const bool saved = accounts->vault->save_key_account(
-                *core, id, rs(user), rust::String(key.constData(), key.size()),
+                *core, id, sequence, rs(user), rust::String(key.constData(), key.size()),
                 rust::String(pass.constData(), pass.size()), automatic);
             if (!saved) {
                 if (!accounts->vault->unlocked())
@@ -682,8 +689,10 @@ class Page final : public QWidget {
             if (s.phase == Phase::Closed) {
                 directKey.clear();
                 if (s.failed && authAttempted && !s.detail.empty()) {
-                    const QString failMsg =
-                        UiText::tr("Sign-in failed. (%1)").arg(translatedMessage(qs(s.detail)));
+                    const QString reason = translatedMessage(qs(s.detail));
+                    const QString failMsg = core->account().empty()
+                                                ? UiText::tr("Sign-in failed. (%1)").arg(reason)
+                                                : UiText::tr("Could not start the shell. (%1)").arg(reason);
                     core->append_notice(s.id, rs(failMsg + QStringLiteral("\r\n")));
                 }
                 authAttempted = false;

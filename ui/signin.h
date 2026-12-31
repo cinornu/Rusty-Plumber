@@ -1,5 +1,6 @@
 #pragma once
 #include "accounts.h"
+#include <QScopeGuard>
 
 inline QString cleanSignInAddress(QString address) {
     if (address.size() > 2 && address.startsWith('[') && address.endsWith(']'))
@@ -27,13 +28,23 @@ class SignIn final : public QDialog {
     QVBoxLayout *cardsLayout;
     QPushButton *addAccountBtn;
     QPushButton *savedSignInBtn;
-    QLabel *limitWarning;
+    QLabel *limitWarning, *accountWarning;
 
     QVector<AccountChoice> accountChoices;
     quint64 selectedAccountId = 0;
     bool expanded = false;
     bool hasToggle = false;
     std::function<void()> onAddAccount;
+
+    void refreshSavedPanel(bool locked) {
+        unlock->setVisible(locked);
+        hasToggle = !locked && !accountChoices.isEmpty();
+        toggleBtn->setVisible(hasToggle);
+        rebuildCards();
+        if (!hasToggle && expanded)
+            toggleBtn->setChecked(false);
+        setExpanded(expanded && hasToggle);
+    }
 
     void validate() {
         const bool tooLong = secret->isTooLong();
@@ -262,6 +273,12 @@ class SignIn final : public QDialog {
         automatic->setEnabled(false);
         leftLayout->addWidget(automatic);
 
+        accountWarning = new QLabel(
+            UiText::tr("The saved account is no longer available. Select another account or enter your credentials."),
+            leftPane);
+        accountWarning->setWordWrap(true);
+        accountWarning->hide();
+        leftLayout->addWidget(accountWarning);
         leftLayout->addStretch(1);
 
         auto *box = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, leftPane);
@@ -275,7 +292,7 @@ class SignIn final : public QDialog {
 
         root->addWidget(leftPane, 0);
 
-        // Right vertical toggle strip (> / <), visible when unlocked & >= 2 saved accounts
+        // Right vertical toggle strip (> / <), visible when unlocked with saved accounts
         toggleBtn = new QToolButton(this);
         toggleBtn->setObjectName("savedAccountsToggle");
         toggleBtn->setCheckable(true);
@@ -366,8 +383,9 @@ class SignIn final : public QDialog {
                 done(3);
         });
         connect(addAccountBtn, &QPushButton::clicked, this, [this] {
-            if (onAddAccount)
-                onAddAccount();
+            const auto add = onAddAccount;
+            if (add)
+                add();
         });
 
         setExpanded(false);
@@ -383,15 +401,14 @@ class SignIn final : public QDialog {
         quint64 nextId = 1;
         for (const auto &entry : entries)
             accountChoices.push_back({nextId++, entry.first, entry.second});
-        unlock->setVisible(locked);
-        hasToggle = !locked && accountChoices.size() >= 2;
-        toggleBtn->setVisible(hasToggle);
-        rebuildCards();
-        setExpanded(false);
+        toggleBtn->setChecked(false);
+        refreshSavedPanel(locked);
     }
     bool openAddAccountDialog(Vault &vault, Core &core, Token id, quint64 &addedId) {
         addedId = 0;
-        QDialog d(this);
+        const QPointer<QDialog> dialog(new QDialog(this));
+        auto cleanup = qScopeGuard([dialog] { delete dialog.data(); });
+        auto &d = *dialog;
         d.setProperty("accountDialog", true);
         d.setObjectName("addAccountDialog");
         d.setWindowTitle(UiText::tr("Add account · %1").arg(displayAddress));
@@ -447,7 +464,10 @@ class SignIn final : public QDialog {
         connect(addPass, &QLineEdit::textChanged, &d, check);
 
         addUser->setFocus();
-        if (d.exec() != QDialog::Accepted) {
+        const int result = d.exec();
+        if (!dialog)
+            return false;
+        if (result != QDialog::Accepted) {
             addPass->setText({});
             return false;
         }
@@ -468,57 +488,65 @@ class SignIn final : public QDialog {
         auto &vault = *access.vault;
         if (allowAutoLogin && vault.use_account(core, id, 0))
             return true;
-        auto refresh = [&] {
-            setProperty("accountDialog", vault.unlocked());
+        auto refresh = [this, vault = &vault, core = &core, id] {
+            setProperty("accountDialog", vault->unlocked());
             accountChoices.clear();
-            if (vault.unlocked()) {
-                for (const auto &profile : vault.choices(core, id))
+            if (vault->unlocked()) {
+                for (const auto &profile : vault->choices(*core, id))
                     accountChoices.push_back({profile.id, qs(profile.user), profile.is_key});
             }
-            const bool locked = vault.initialized() && !vault.unlocked();
-            unlock->setVisible(locked);
-            hasToggle = vault.unlocked() && accountChoices.size() >= 2;
-            toggleBtn->setVisible(hasToggle);
-            rebuildCards();
-            if (!hasToggle && expanded) {
-                toggleBtn->setChecked(false);
-                setExpanded(false);
-            } else {
-                setExpanded(expanded);
-            }
+            refreshSavedPanel(vault->initialized() && !vault->unlocked());
         };
-        onAddAccount = [&] {
-            if (!vault.unlocked())
+        const QPointer<SignIn> self(this);
+        onAddAccount = [self, vault = &vault, core = &core, id, refresh] {
+            if (!self || !vault->unlocked())
                 return;
             quint64 addedId = 0;
-            if (openAddAccountDialog(vault, core, id, addedId) && addedId != 0) {
-                selectedAccountId = addedId;
+            if (self->openAddAccountDialog(*vault, *core, id, addedId) && self && addedId != 0) {
+                self->selectedAccountId = addedId;
                 refresh();
             }
         };
         refresh();
-        connect(unlock, &QToolButton::clicked, this, [&] {
-            if (!access.unlock(this) || !isVisible())
-                return;
-            if (allowAutoLogin && vault.use_account(core, id, 0)) {
-                done(2);
-                return;
-            }
-            refresh();
-            if (hasToggle)
-                toggleBtn->setChecked(true);
+        const auto unlockConnection = connect(
+            unlock, &QToolButton::clicked, this,
+            [self, access = &access, vault = &vault, core = &core, id, allowAutoLogin, refresh] {
+                if (!access->unlock(self) || !self || !self->isVisible())
+                    return;
+                if (allowAutoLogin && vault->use_account(*core, id, 0)) {
+                    self->done(2);
+                    return;
+                }
+                refresh();
+                if (self->hasToggle)
+                    self->toggleBtn->setChecked(true);
+            });
+        auto clearCallbacks = qScopeGuard([self, unlockConnection] {
+            QObject::disconnect(unlockConnection);
+            if (self)
+                self->onAddAccount = {};
         });
         for (;;) {
             const auto result = exec();
+            if (!self)
+                return false;
             if (result == 2)
                 return true;
-            if (result == 3 && selectedAccountId != 0)
-                return vault.use_account(core, id, selectedAccountId);
+            if (result == 3) {
+                if (selectedAccountId != 0 && vault.use_account(core, id, selectedAccountId))
+                    return true;
+                refresh();
+                accountWarning->show();
+                continue;
+            }
             if (result != QDialog::Accepted)
                 return false;
             if (!remember->isChecked())
                 return sendLogin(core, id);
-            if (!access.unlock(parentWidget())) {
+            const bool unlocked = access.unlock(parentWidget());
+            if (!self)
+                return false;
+            if (!unlocked) {
                 if (core.state().phase != Phase::Login)
                     return false;
                 secret->setText({});

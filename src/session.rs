@@ -25,7 +25,7 @@ pub enum LoginMethod {
         passphrase: Zeroizing<String>,
     },
 }
-pub type Credentials = (Zeroizing<String>, LoginMethod);
+pub type Credentials = (Zeroizing<String>, LoginMethod, String);
 pub type Outcome = Result<(), String>;
 pub trait Engine: Send + 'static {
     fn run(self, connection: Connection) -> impl Future<Output = Outcome> + Send;
@@ -49,6 +49,8 @@ struct Progress {
     peer: Option<std::net::IpAddr>,
     account: Zeroizing<String>,
     fingerprint: String,
+    authenticated_fp: String,
+    auth_sequence: u64,
 }
 pub struct Link {
     pub remote: crate::files::Remote,
@@ -91,6 +93,8 @@ impl Link {
                 peer: None,
                 account: Default::default(),
                 fingerprint: String::new(),
+                authenticated_fp: String::new(),
+                auth_sequence: 0,
             }),
             screen: Mutex::new(Screen::new(size, tx)),
             logger: Mutex::new(crate::logger::SessionLogger::new(
@@ -110,13 +114,19 @@ impl Link {
     pub fn fingerprint(&self) -> String {
         self.status.lock().unwrap().fingerprint.clone()
     }
-    pub fn authenticated(&self, account: Zeroizing<String>) {
-        self.status.lock().unwrap().account = account;
+    pub fn authenticated(&self, account: Zeroizing<String>, fingerprint: String) {
+        let mut p = self.status.lock().unwrap();
+        p.account = account;
+        p.authenticated_fp = fingerprint;
     }
     pub fn publish(&self, phase: Phase, detail: String, pending: Option<Reply>) -> bool {
         let mut p = self.status.lock().unwrap();
         if p.state.phase == Phase::Closed {
             return false;
+        }
+        if phase == Phase::Login {
+            p.auth_sequence += 1;
+            p.authenticated_fp.clear();
         }
         p.state.phase = phase;
         p.state.reached_shell |= phase == Phase::Online;
@@ -195,6 +205,35 @@ impl Link {
         p.pending.take()
     }
 }
+pub(crate) fn clean_notice(text: &str) -> String {
+    struct Notice(String);
+    impl alacritty_terminal::vte::Perform for Notice {
+        fn print(&mut self, ch: char) {
+            if !ch.is_control() {
+                self.0.push(ch);
+            }
+        }
+        fn execute(&mut self, byte: u8) {
+            if byte == b'\n' {
+                self.0.push('\n');
+            }
+        }
+    }
+    let mut out = Notice(String::new());
+    // VTE implements 7-bit escapes; normalize Unicode C1 equivalents first.
+    let mut input = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '\u{90}' | '\u{98}' | '\u{9b}'..='\u{9f}') {
+            input.push('\x1b');
+            input.push(char::from(ch as u8 - 0x40));
+        } else {
+            input.push(ch);
+        }
+    }
+    alacritty_terminal::vte::Parser::new().advance(&mut out, input.as_bytes());
+    out.0
+}
+
 pub struct SearchSource(Arc<Link>);
 impl SearchSource {
     pub fn text(&self) -> String {
@@ -308,11 +347,38 @@ impl Core {
         (p.state.id == id && p.state.phase == Phase::Login && !p.fingerprint.is_empty())
             .then(|| (host.as_str(), *port, p.fingerprint.clone()))
     }
-    pub(crate) fn verified_online_target(&self, id: Token) -> Option<(&str, u16, String)> {
+    pub fn auth_sequence(&self) -> u64 {
+        self.link.status.lock().unwrap().auth_sequence
+    }
+    pub(crate) fn verified_online_target(
+        &self,
+        id: Token,
+        seq: u64,
+        user: &str,
+    ) -> Option<(&str, u16, String)> {
         let p = self.link.status.lock().unwrap();
         let (host, port) = self.endpoint.as_ref()?;
-        (p.state.id == id && p.state.reached_shell && !p.fingerprint.is_empty())
+        (p.state.phase == Phase::Online && Self::authenticated_as(&p, id, seq, user))
             .then(|| (host.as_str(), *port, p.fingerprint.clone()))
+    }
+    pub(crate) fn authenticated_login(
+        &self,
+        id: Token,
+        seq: u64,
+        user: &str,
+        fingerprint: &str,
+    ) -> bool {
+        let p = self.link.status.lock().unwrap();
+        p.state.reached_shell
+            && Self::authenticated_as(&p, id, seq, user)
+            && p.authenticated_fp == fingerprint
+    }
+    fn authenticated_as(p: &Progress, id: Token, seq: u64, user: &str) -> bool {
+        p.state.id == id
+            && p.auth_sequence == seq
+            && p.account.as_str() == user
+            && !p.authenticated_fp.is_empty()
+            && p.authenticated_fp == p.fingerprint
     }
     pub fn account(&self) -> String {
         self.link.status.lock().unwrap().account.to_string()
@@ -445,7 +511,13 @@ impl Core {
         }
     }
     pub fn login(&self, id: Token, user: String, password: String) -> bool {
-        self.submit_login(id, user, LoginMethod::Password(Zeroizing::new(password)))
+        self.submit_login(
+            id,
+            user,
+            LoginMethod::Password(Zeroizing::new(password)),
+            None,
+        )
+        .is_some()
     }
     pub fn login_key(
         &self,
@@ -463,14 +535,32 @@ impl Core {
                 from_file,
                 passphrase: Zeroizing::new(passphrase),
             },
+            None,
         )
+        .is_some()
     }
-    fn submit_login(&self, id: Token, user: String, method: LoginMethod) -> bool {
-        let creds = (Zeroizing::new(user), method);
-        match self.link.reply(id, Phase::Login) {
-            Some(Reply::Login(tx)) => tx.send(creds).is_ok(),
-            _ => false,
+    pub(crate) fn submit_login(
+        &self,
+        id: Token,
+        user: String,
+        method: LoginMethod,
+        expected_fp: Option<&str>,
+    ) -> Option<u64> {
+        let mut p = self.link.status.lock().unwrap();
+        if p.state.id != id
+            || p.state.phase != Phase::Login
+            || expected_fp.is_some_and(|fp| fp != p.fingerprint)
+        {
+            return None;
         }
+        let Some(Reply::Login(tx)) = p.pending.take() else {
+            return None;
+        };
+        p.state.phase = Phase::Connecting;
+        p.state.detail.clear();
+        tx.send((Zeroizing::new(user), method, p.fingerprint.clone()))
+            .ok()?;
+        Some(p.auth_sequence)
     }
     pub fn stop(&mut self, id: Token) {
         if self.state().id != id {
@@ -487,13 +577,14 @@ impl Core {
     }
     pub fn append_notice(&self, id: Token, text: String) {
         if self.state().id == id && !text.is_empty() && text.len() <= 4096 {
-            let bytes = text.as_bytes();
+            let text = clean_notice(&text);
+            let terminal = text.replace('\n', "\r\n");
             {
                 let mut screen = self.link.screen.lock().unwrap();
                 let mut logger = self.link.logger.lock().unwrap();
-                screen.feed(bytes);
+                screen.feed(terminal.as_bytes());
                 if !logger.is_closed() {
-                    logger.push(bytes);
+                    logger.push(text.as_bytes());
                 }
             }
             self.link

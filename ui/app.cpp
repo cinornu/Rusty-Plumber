@@ -13,6 +13,7 @@
 #include "hostkeys.h"
 #include "workspace.h"
 #include "ai.h"
+#include <atomic>
 #include <mutex>
 #include <cstdio>
 
@@ -193,9 +194,9 @@ class Window final : public QMainWindow {
             page->directKey.active = true;
             page->directKey.remember = directKey.remember;
             page->directKey.automatic = directKey.automatic;
-            page->directKey.user = directKey.user;
-            page->directKey.key = directKey.key;
-            page->directKey.passphrase = directKey.passphrase;
+            page->directKey.user = std::move(directKey.user);
+            page->directKey.key = std::move(directKey.key);
+            page->directKey.passphrase = std::move(directKey.passphrase);
             directKey.clear();
         }
         if (!page->start(false)) {
@@ -947,7 +948,7 @@ class Window final : public QMainWindow {
         menu.addSeparator();
         menu.addAction(UiText::tr("Duplicate tab"), this, [this, page, valid] {
             if (valid())
-                begin(page->host, page->port);
+                begin(page->host, page->port, nullptr, page->sftpEnabled);
         });
         auto colors = menu.addMenu(UiText::tr("Tab color"));
         fillTabColors(colors, page->tabColor, [this, page, valid](QColor color) {
@@ -2201,6 +2202,7 @@ static bool migrateLegacyFontSettings(const QString &root, QJsonObject &cfg) {
         store_settings(rs(root),
                        rs(QString::fromUtf8(QJsonDocument(cfg).toJson(QJsonDocument::Compact))));
     } catch (const std::exception &) {
+        return false;
     }
     return true;
 }
@@ -2244,7 +2246,7 @@ class WindowsCopyInput final : public QAbstractNativeEventFilter {
     }
 };
 #endif
-static QtMessageHandler gPrevQtHandler = nullptr;
+static std::atomic<QtMessageHandler> gPrevQtHandler{nullptr};
 static void rpQtCrashMessageHandler(QtMsgType type, const QMessageLogContext &ctx,
                                     const QString &msg) {
     if (type == QtFatalMsg) {
@@ -2256,8 +2258,8 @@ static void rpQtCrashMessageHandler(QtMsgType type, const QMessageLogContext &ct
         }
         record_crash(rs(QStringLiteral("qt-fatal")), rs(detail));
     }
-    if (gPrevQtHandler)
-        gPrevQtHandler(type, ctx, msg);
+    if (const auto previous = gPrevQtHandler.load())
+        previous(type, ctx, msg);
 }
 
 static void rpCppTerminateHandler() {
@@ -2283,7 +2285,7 @@ int32_t run_ui(bool test, bool safe) {
     }
 #endif
     if (!test) {
-        gPrevQtHandler = qInstallMessageHandler(rpQtCrashMessageHandler);
+        gPrevQtHandler.store(qInstallMessageHandler(rpQtCrashMessageHandler));
         std::set_terminate(rpCppTerminateHandler);
     }
     int argc = 1;
@@ -2387,7 +2389,7 @@ int32_t run_ui(bool test, bool safe) {
 #ifdef RP_SELF_TEST
                    test ? new_test_update_hub(rs(root)) :
 #endif
-                   new_update_hub(rs(root))};
+                   new_update_hub(rs(root), rs(cfg["update_channel"].toString()))};
 #ifdef RP_SELF_TEST
     if (test) {
         Window window(desk);
@@ -2399,7 +2401,6 @@ int32_t run_ui(bool test, bool safe) {
     desk.updater->set_config(quint8(cfg["update_mode"].toInt(1)),
                              cfg["last_update_check"].toInteger(0),
                              cfg["last_update_attempt"].toInteger(0));
-    desk.updater->set_channel(rs(cfg["update_channel"].toString(QStringLiteral("stable"))));
     desk.updater->set_log_dir(rs(cfg["log_dir"].toString()));
     auto syncAiLocks = [&desk] {
         desk.ai->set_locked(desk.accounts.vault->initialized() && !desk.accounts.vault->unlocked());

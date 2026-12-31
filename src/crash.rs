@@ -1,10 +1,10 @@
 use std::{
     backtrace::Backtrace,
-    fs::{self, OpenOptions},
+    fs,
     io::{self, Write},
     path::{Path, PathBuf},
     sync::{
-        Mutex, OnceLock,
+        OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -15,22 +15,10 @@ const MAX_DETAIL_BYTES: usize = 4096;
 const MAX_BACKTRACE_BYTES: usize = 56 * 1024;
 const MAX_REPORT_BYTES: usize = 64 * 1024;
 
-static CRASH_DIR: OnceLock<Mutex<PathBuf>> = OnceLock::new();
+static CRASH_DIR: OnceLock<PathBuf> = OnceLock::new();
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static IN_HANDLER: AtomicBool = AtomicBool::new(false);
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
-
-#[cfg(unix)]
-struct SignalPathCell(std::cell::UnsafeCell<[u8; 512]>);
-#[cfg(unix)]
-unsafe impl Sync for SignalPathCell {}
-
-#[cfg(unix)]
-static SIGNAL_PATH_LOCK: Mutex<()> = Mutex::new(());
-#[cfg(unix)]
-static SIGNAL_PATH_RAW: SignalPathCell = SignalPathCell(std::cell::UnsafeCell::new([0u8; 512]));
-#[cfg(unix)]
-static SIGNAL_PATH_LEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn default_crash_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
@@ -41,57 +29,73 @@ fn default_crash_dir() -> PathBuf {
     std::env::temp_dir().join("rusty-plumber-logs")
 }
 
-fn dir_cell() -> &'static Mutex<PathBuf> {
-    CRASH_DIR.get_or_init(|| Mutex::new(default_crash_dir()))
-}
-
 fn current_crash_dir() -> PathBuf {
-    dir_cell()
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_else(|_| default_crash_dir())
-}
-
-#[cfg(unix)]
-fn refresh_signal_path(dir: &Path) {
-    let target = dir.join(format!("crash-signal-{}.log", std::process::id()));
-    let bytes = target.as_os_str().as_encoded_bytes();
-    if bytes.is_empty() || bytes.len() >= 511 || bytes.contains(&0) {
-        return;
-    }
-    if let Ok(_guard) = SIGNAL_PATH_LOCK.lock() {
-        SIGNAL_PATH_LEN.store(0, Ordering::Release);
-        // SAFETY: Serialized by SIGNAL_PATH_LOCK while SIGNAL_PATH_LEN == 0.
-        unsafe {
-            let buf = &mut *SIGNAL_PATH_RAW.0.get();
-            buf[..bytes.len()].copy_from_slice(bytes);
-            buf[bytes.len()] = 0;
-        }
-        SIGNAL_PATH_LEN.store(bytes.len(), Ordering::Release);
-    }
+    CRASH_DIR.get().cloned().unwrap_or_else(default_crash_dir)
 }
 
 pub fn set_log_root(root: &Path) {
     let dir = crate::paths::logs_dir(root);
-    if let Ok(mut guard) = dir_cell().lock() {
-        *guard = dir.clone();
+    if CRASH_DIR.set(dir.clone()).is_ok() {
+        platform::install(&dir);
+        prune_old_crash_logs(&dir);
     }
-    #[cfg(unix)]
-    refresh_signal_path(&dir);
 }
 
 fn sanitize_text(input: &str, max_bytes: usize) -> String {
+    const REDACTED: &str = "[redacted]";
     let mut out = String::with_capacity(input.len().min(max_bytes));
-    for ch in input.chars() {
-        let mapped = if ch == '\n' || ch == '\t' || !ch.is_control() {
-            ch
-        } else {
-            ' '
-        };
-        if out.len() + mapped.len_utf8() > max_bytes {
+    // Strip terminal sequences as well as bare controls before inspecting secret markers.
+    let bounded: String = input.chars().take(max_bytes.saturating_add(128)).collect();
+    let clean = crate::session::clean_notice(&bounded);
+    let lower = clean.to_ascii_lowercase();
+    let markers = [
+        "private key",
+        "privatekey",
+        "private_key",
+        "putty-user-key-file",
+        "-----begin",
+        "password",
+        "passwd",
+        "passphrase",
+        "token",
+        "authorization",
+        "bearer ",
+        "cookie",
+        "secret",
+        "api key",
+        "api_key",
+        "api-key",
+        "apikey",
+        "credential",
+        "pwd=",
+        "pwd:",
+        "ghp_",
+        "github_pat_",
+        "xoxb-",
+        "xoxp-",
+        "sk-",
+        "eyj",
+    ];
+    if markers.iter().any(|marker| lower.contains(marker))
+        || lower
+            .split_whitespace()
+            .any(|word| word.contains("://") && word.contains('@'))
+        || clean.lines().any(|line| {
+            let line = line.trim();
+            line.len() >= 40
+                && line
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"+/=_-".contains(&b))
+        })
+    {
+        out.push_str(&REDACTED[..REDACTED.len().min(max_bytes)]);
+        return out;
+    }
+    for ch in clean.chars() {
+        if out.len() + ch.len_utf8() > max_bytes {
             break;
         }
-        out.push(mapped);
+        out.push(ch);
     }
     out
 }
@@ -121,10 +125,13 @@ fn format_utc_stamp(secs: u64) -> (String, String) {
 }
 
 fn prune_old_crash_logs(dir: &Path) {
+    if crate::paths::check_directory(dir).is_err() {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let mut files: Vec<String> = entries
+    let mut files: Vec<(SystemTime, String)> = entries
         .filter_map(|e| e.ok())
         .filter_map(|entry| {
             let name = entry.file_name().into_string().ok()?;
@@ -135,7 +142,7 @@ fn prune_old_crash_logs(dir: &Path) {
             if !meta.is_file() || meta.file_type().is_symlink() {
                 return None;
             }
-            Some(name)
+            Some((meta.modified().ok()?, name))
         })
         .collect();
     if files.len() <= MAX_CRASH_LOGS {
@@ -143,7 +150,7 @@ fn prune_old_crash_logs(dir: &Path) {
     }
     files.sort();
     let excess = files.len() - MAX_CRASH_LOGS;
-    for old in &files[..excess] {
+    for (_, old) in &files[..excess] {
         let _ = fs::remove_file(dir.join(old));
     }
 }
@@ -154,16 +161,12 @@ pub(crate) fn write_crash_report(
     detail: &str,
     backtrace: &str,
 ) -> io::Result<PathBuf> {
-    crate::paths::ensure_directory(dir)?;
-    let epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+    let epoch = crash_epoch();
     let (iso, compact) = format_utc_stamp(epoch);
     let pid = std::process::id();
     let seq = SEQUENCE.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("crash-{compact}-{pid}-{seq}.log"));
-    crate::paths::check_entry(&path)?;
+    let name = format!("crash-{compact}-{pid}-{seq}.log");
+    let path = dir.join(&name);
 
     let clean_kind = sanitize_text(kind, 64);
     let clean_detail = sanitize_text(detail, MAX_DETAIL_BYTES);
@@ -177,7 +180,7 @@ pub(crate) fn write_crash_report(
          pid: {pid}\n\
          kind: {clean_kind}\n\
          detail: {clean_detail}\n",
-        env!("CARGO_PKG_VERSION"),
+        crate::app_version(),
         std::env::consts::OS,
         std::env::consts::ARCH,
     );
@@ -197,10 +200,17 @@ pub(crate) fn write_crash_report(
         report.push_str("\n[truncated]\n");
     }
 
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)?;
+    #[cfg(unix)]
+    let mut file = platform::create_report(dir, &name)?;
+    #[cfg(not(unix))]
+    let mut file = {
+        crate::paths::ensure_directory(dir)?;
+        crate::paths::check_entry(&path)?;
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?
+    };
     file.write_all(report.as_bytes())?;
     let _ = file.sync_all();
     prune_old_crash_logs(dir);
@@ -250,50 +260,86 @@ mod platform {
         ) -> UnhandledExceptionFilter;
     }
 
-    fn exception_name(code: u32) -> &'static str {
-        match code {
-            0xC000_0005 => "ACCESS_VIOLATION",
-            0xC000_001D => "ILLEGAL_INSTRUCTION",
-            0xC000_008C => "ARRAY_BOUNDS_EXCEEDED",
-            0xC000_008D => "FLT_DENORMAL_OPERAND",
-            0xC000_008E => "FLT_DIVIDE_BY_ZERO",
-            0xC000_0094 => "INT_DIVIDE_BY_ZERO",
-            0xC000_00FD => "STACK_OVERFLOW",
-            0xE06D_7363 => "MSVC_CPP_EXCEPTION",
-            _ => "UNKNOWN_EXCEPTION",
-        }
+    static SEH_PATH: OnceLock<Vec<u16>> = OnceLock::new();
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateFileW(
+            path: *const u16,
+            access: u32,
+            sharing: u32,
+            security: *const std::ffi::c_void,
+            creation: u32,
+            attributes: u32,
+            template: *mut std::ffi::c_void,
+        ) -> *mut std::ffi::c_void;
+        fn WriteFile(
+            handle: *mut std::ffi::c_void,
+            data: *const u8,
+            size: u32,
+            written: *mut u32,
+            overlapped: *mut std::ffi::c_void,
+        ) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
     }
 
     unsafe extern "system" fn seh_filter(info: *mut ExceptionPointers) -> i32 {
-        if IN_HANDLER.swap(true, Ordering::SeqCst) {
-            return 0; // EXCEPTION_CONTINUE_SEARCH
-        }
-        let detail = if !info.is_null() {
-            let rec = unsafe { (*info).exception_record };
-            if !rec.is_null() {
-                let code = unsafe { (*rec).exception_code };
-                let flags = unsafe { (*rec).exception_flags };
-                let addr = unsafe { (*rec).exception_address } as usize;
-                format!(
-                    "code=0x{code:08X} ({}) flags=0x{flags:08X} address=0x{addr:016X}",
-                    exception_name(code)
-                )
-            } else {
-                "null exception record".into()
-            }
-        } else {
-            "null exception pointers".into()
+        let (Some(path), Some(record)) = (SEH_PATH.get(), unsafe {
+            info.as_ref()
+                .and_then(|info| info.exception_record.as_ref())
+        }) else {
+            return 0;
         };
-        let dir = current_crash_dir();
-        let bt = Backtrace::force_capture().to_string();
-        let _ = write_crash_report(&dir, "windows-seh", &detail, &bt);
-        IN_HANDLER.store(false, Ordering::SeqCst);
+        let mut buf = [0u8; 256];
+        let mut remaining = &mut buf[..];
+        let _ = writeln!(
+            remaining,
+            "=== Rusty Plumber Crash Report ===\nkind: windows-seh\ncode: 0x{:08X}\naddress: 0x{:X}\nversion: {}",
+            record.exception_code,
+            record.exception_address as usize,
+            crate::app_version()
+        );
+        let len = 256 - remaining.len();
+        // GENERIC_WRITE, no sharing, CREATE_NEW, FILE_ATTRIBUTE_NORMAL.
+        let handle = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                0x4000_0000,
+                0,
+                std::ptr::null(),
+                1,
+                0x80,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle as isize != -1 {
+            let mut written = 0;
+            unsafe {
+                WriteFile(
+                    handle,
+                    buf.as_ptr(),
+                    len as u32,
+                    &mut written,
+                    std::ptr::null_mut(),
+                );
+                CloseHandle(handle);
+            }
+        }
         0 // EXCEPTION_CONTINUE_SEARCH
     }
 
-    pub fn install() {
-        unsafe {
-            SetUnhandledExceptionFilter(Some(seh_filter));
+    pub fn install(dir: &Path) {
+        use std::os::windows::ffi::OsStrExt;
+        if crate::paths::ensure_directory(dir).is_err() {
+            return;
+        }
+        let name = format!("crash-seh-{}-{}.log", std::process::id(), crash_epoch());
+        let path = dir.join(name);
+        let wide = path.as_os_str().encode_wide().chain([0]).collect();
+        if SEH_PATH.set(wide).is_ok() {
+            unsafe {
+                SetUnhandledExceptionFilter(Some(seh_filter));
+            }
         }
     }
 }
@@ -301,75 +347,76 @@ mod platform {
 #[cfg(unix)]
 mod platform {
     use super::*;
+    use std::{
+        ffi::{CString, c_char},
+        os::{
+            fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
+            unix::ffi::OsStrExt,
+        },
+    };
 
     unsafe extern "C" {
-        fn open(path: *const std::ffi::c_char, oflag: i32, ...) -> i32;
-        fn write(fd: i32, buf: *const std::ffi::c_void, count: usize) -> isize;
-        fn close(fd: i32) -> i32;
-        fn raise(sig: i32) -> i32;
-        fn signal(sig: i32, handler: usize) -> usize;
+        fn rp_crash_dir(parent: i32, name: *const c_char, log_dir: i32) -> i32;
+        fn rp_crash_file(dir: i32, name: *const c_char) -> i32;
+        fn rp_crash_signals(dir: i32, name: *const c_char);
     }
 
-    const SIGILL: i32 = 4;
-    const SIGABRT: i32 = 6;
-    const SIGBUS: i32 = 7;
-    const SIGFPE: i32 = 8;
-    const SIGSEGV: i32 = 11;
-    const SIG_DFL: usize = 0;
-    const O_WRONLY: i32 = 1;
-    const O_CREAT: i32 = 0o100;
-    const O_APPEND: i32 = 0o2000;
-    const O_NOFOLLOW: i32 = 0o400000;
-
-    fn signal_label(sig: i32) -> &'static [u8] {
-        match sig {
-            SIGSEGV => b"SIGSEGV (11)\n",
-            SIGABRT => b"SIGABRT (6)\n",
-            SIGILL => b"SIGILL (4)\n",
-            SIGFPE => b"SIGFPE (8)\n",
-            SIGBUS => b"SIGBUS (7)\n",
-            _ => b"UNKNOWN_SIGNAL\n",
-        }
-    }
-
-    extern "C" fn unix_signal_handler(sig: i32) {
-        // Strictly async-signal-safe: no heap allocation, no mutexes, no formatting.
-        unsafe {
-            signal(sig, SIG_DFL);
-            if SIGNAL_PATH_LEN.load(Ordering::Acquire) > 0 {
-                let fd = open(
-                    SIGNAL_PATH_RAW.0.get().cast(),
-                    O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW,
-                    0o600,
-                );
-                if fd >= 0 {
-                    let header = concat!(
-                        "=== Rusty Plumber Crash Report ===\nversion: ",
-                        env!("CARGO_PKG_VERSION"),
-                        "\nkind: unix-signal\nsignal: "
-                    )
-                    .as_bytes();
-                    let _ = write(fd, header.as_ptr().cast(), header.len());
-                    let label = signal_label(sig);
-                    let _ = write(fd, label.as_ptr().cast(), label.len());
-                    let _ = close(fd);
-                }
+    fn open_dir(path: &Path) -> io::Result<OwnedFd> {
+        use std::path::Component;
+        let path = std::path::absolute(path)?;
+        let mut parts = path.components().peekable();
+        let mut dir: Option<OwnedFd> = None;
+        while let Some(component) = parts.next() {
+            if !matches!(component, Component::RootDir | Component::Normal(_)) {
+                return Err(io::ErrorKind::InvalidInput.into());
             }
-            raise(sig);
+            let name = CString::new(component.as_os_str().as_bytes())?;
+            let parent = dir.as_ref().map_or(-1, AsRawFd::as_raw_fd);
+            let fd = unsafe {
+                rp_crash_dir(
+                    parent,
+                    name.as_ptr(),
+                    i32::from(parts.peek().is_none() && parent >= 0),
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            dir = Some(unsafe { OwnedFd::from_raw_fd(fd) });
         }
+        dir.ok_or_else(|| io::ErrorKind::InvalidInput.into())
     }
 
-    pub fn install() {
-        let dir = current_crash_dir();
-        let _ = crate::paths::ensure_directory(&dir);
-        refresh_signal_path(&dir);
-        let handler = unix_signal_handler as *const () as usize;
-        unsafe {
-            for sig in [SIGSEGV, SIGABRT, SIGILL, SIGFPE, SIGBUS] {
-                signal(sig, handler);
+    pub fn create_report(dir: &Path, name: &str) -> io::Result<fs::File> {
+        let dir = open_dir(dir)?;
+        let name = CString::new(name)?;
+        let fd = unsafe { rp_crash_file(dir.as_raw_fd(), name.as_ptr()) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { fs::File::from_raw_fd(fd) })
+    }
+
+    pub fn install(dir: &Path) {
+        if let Ok(dir) = open_dir(dir) {
+            let name = CString::new(format!(
+                "crash-signal-{}-{}.log",
+                std::process::id(),
+                crash_epoch()
+            ))
+            .unwrap();
+            // Only installed once. The descriptor and immutable name outlive every handler.
+            unsafe {
+                rp_crash_signals(dir.into_raw_fd(), name.into_raw());
             }
         }
     }
+}
+
+fn crash_epoch() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 pub fn install() {
@@ -402,7 +449,6 @@ pub fn install() {
         }
         prev(info);
     }));
-    platform::install();
 }
 
 #[cfg(test)]
@@ -455,6 +501,67 @@ mod tests {
         let path = write_crash_report(dir.path(), "rust-panic", &huge, &huge).unwrap();
         let meta = fs::metadata(&path).unwrap();
         assert!(meta.len() <= (MAX_REPORT_BYTES + 64) as u64);
+    }
+
+    #[test]
+    fn secret_markers_redact_the_entire_detail() {
+        for detail in [
+            "connection to https://user:test-value@example.org",
+            "PASSWORD is test-value",
+            "access_\x1b[31mtoken=test-value",
+            "-----BEGIN OPENSSH PRIVATE KEY-----\ntest-value\n-----END OPENSSH PRIVATE KEY-----",
+            "Authorization: Bearer test-value",
+            "ghp_test-value",
+        ] {
+            assert_eq!(sanitize_text(detail, 128), "[redacted]");
+        }
+    }
+
+    #[test]
+    fn retention_uses_mtime_including_signal_reports() {
+        let temp = tempfile::tempdir().unwrap();
+        let recent = temp.path().join("crash-000-newest.log");
+        let old = temp.path().join("crash-signal-z.log");
+        let set_time = |path: &Path, secs| {
+            fs::File::create(path)
+                .unwrap()
+                .set_times(
+                    fs::FileTimes::new()
+                        .set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs)),
+                )
+                .unwrap();
+        };
+        set_time(recent.as_path(), 50);
+        set_time(old.as_path(), 1);
+        for i in 0..19 {
+            set_time(
+                temp.path().join(format!("crash-{i:02}.log")).as_path(),
+                10 + i,
+            );
+        }
+        prune_old_crash_logs(temp.path());
+        assert!(recent.is_file());
+        assert!(!old.exists());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), MAX_CRASH_LOGS);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn crash_reports_and_directory_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("logs");
+        fs::create_dir(&dir).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        let file = write_crash_report(&dir, "qt-fatal", "detail", "").unwrap();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[cfg(unix)]
