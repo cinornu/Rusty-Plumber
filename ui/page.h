@@ -417,27 +417,106 @@ class Page final : public QWidget {
     void authenticate(const State &s, Accounts &access) {
         accounts = &access;
         if (s.phase == Phase::HostKey) {
-            QDialog d(this);
-            d.setWindowTitle(UiText::tr("Verify host key"));
-            QFormLayout form(&d);
-            form.addRow(UiText::tr("Destination"), new QLabel(address()));
-            auto fingerprint = new QLabel(qs(s.detail));
-            fingerprint->setTextFormat(Qt::PlainText);
-            fingerprint->setTextInteractionFlags(Qt::TextSelectableByMouse);
-            form.addRow(fingerprint);
-            form.addRow(new QLabel(
-                UiText::tr("Verify the fingerprint through a separate channel before accepting.")));
-            form.addRow(new QLabel(
-                UiText::tr("The host and port are stored with this key, separately from history.")));
-            auto box = buttons(d, form);
-            box->button(QDialogButtonBox::Ok)->setText(UiText::tr("Save key and connect"));
-            box->button(QDialogButtonBox::Cancel)->setDefault(true);
-            prompt = &d;
-            if (d.exec() == QDialog::Accepted)
-                core->approve(s.id);
-            else
-                core->stop(s.id);
-            prompt = nullptr;
+            const QString detail = qs(s.detail);
+            if (detail.startsWith(QStringLiteral("HOST KEY CHANGED\nStored: "))) {
+                const auto parts = detail.split('\n');
+                const QString storedFp = parts.size() >= 2 ? parts[1].mid(8) : QString();
+                const QString serverFp = parts.size() >= 3 ? parts[2].mid(10) : QString();
+                QDialog d(this);
+                d.setObjectName("hostKeyMismatchDialog");
+                d.setWindowTitle(UiText::tr("Warning!"));
+                d.setMinimumWidth(460);
+                auto *layout = new QVBoxLayout(&d);
+                layout->setContentsMargins(20, 16, 20, 18);
+                layout->setSpacing(10);
+
+                auto *title = new QLabel(UiText::tr("Warning!"), &d);
+                title->setStyleSheet(
+                    QStringLiteral("color: #ff8182; font-weight: 700; font-size: 15px;"));
+                layout->addWidget(title);
+
+                auto *addr = new QLabel(address(), &d);
+                addr->setTextFormat(Qt::PlainText);
+                addr->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                addr->setStyleSheet(QStringLiteral("font-weight: 600;"));
+                layout->addWidget(addr);
+
+                auto *storedLbl = new QLabel(UiText::tr("Stored fingerprint: %1").arg(storedFp), &d);
+                storedLbl->setTextFormat(Qt::PlainText);
+                storedLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                storedLbl->setWordWrap(true);
+                layout->addWidget(storedLbl);
+
+                auto *serverLbl = new QLabel(UiText::tr("Server fingerprint: %1").arg(serverFp), &d);
+                serverLbl->setTextFormat(Qt::PlainText);
+                serverLbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                serverLbl->setWordWrap(true);
+                layout->addWidget(serverLbl);
+
+                layout->addSpacing(8);
+
+                auto *line1 = new QLabel(UiText::tr("The server's host key does not match."), &d);
+                line1->setWordWrap(true);
+                layout->addWidget(line1);
+
+                auto *line2 = new QLabel(
+                    UiText::tr("This server is very likely not the one you previously connected to."),
+                    &d);
+                line2->setObjectName("hostKeyMismatchBoldWarning");
+                line2->setWordWrap(true);
+                line2->setStyleSheet(QStringLiteral("font-weight: 700;"));
+                layout->addWidget(line2);
+
+                auto *line3 =
+                    new QLabel(UiText::tr("Do you still want to try connecting?"), &d);
+                line3->setWordWrap(true);
+                layout->addWidget(line3);
+
+                layout->addSpacing(8);
+
+                auto *box = new QDialogButtonBox(&d);
+                auto *connectBtn =
+                    box->addButton(UiText::tr("Connect anyway"), QDialogButtonBox::AcceptRole);
+                auto *disconnectBtn =
+                    box->addButton(UiText::tr("Disconnect now"), QDialogButtonBox::RejectRole);
+                connectBtn->setObjectName("hostKeyConnectBtn");
+                disconnectBtn->setObjectName("hostKeyDisconnectBtn");
+                connectBtn->setAutoDefault(false);
+                disconnectBtn->setDefault(true);
+                disconnectBtn->setFocus();
+                connect(box, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+                connect(box, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+                layout->addWidget(box);
+
+                prompt = &d;
+                if (d.exec() == QDialog::Accepted)
+                    core->approve(s.id);
+                else
+                    core->reject(s.id);
+                prompt = nullptr;
+            } else {
+                QDialog d(this);
+                d.setWindowTitle(UiText::tr("Verify host key"));
+                QFormLayout form(&d);
+                form.addRow(UiText::tr("Destination"), new QLabel(address()));
+                auto fingerprint = new QLabel(detail);
+                fingerprint->setTextFormat(Qt::PlainText);
+                fingerprint->setTextInteractionFlags(Qt::TextSelectableByMouse);
+                form.addRow(fingerprint);
+                form.addRow(new QLabel(
+                    UiText::tr("Verify the fingerprint through a separate channel before accepting.")));
+                form.addRow(new QLabel(
+                    UiText::tr("The host and port are stored with this key, separately from history.")));
+                auto box = buttons(d, form);
+                box->button(QDialogButtonBox::Ok)->setText(UiText::tr("Save key and connect"));
+                box->button(QDialogButtonBox::Cancel)->setDefault(true);
+                prompt = &d;
+                if (d.exec() == QDialog::Accepted)
+                    core->approve(s.id);
+                else
+                    core->reject(s.id);
+                prompt = nullptr;
+            }
         } else if (directKey.active) {
             const bool remember = directKey.remember;
             const bool automatic = directKey.automatic;
@@ -621,16 +700,6 @@ class Page final : public QWidget {
             if (s.phase == Phase::Closed) {
                 notice = translatedMessage(qs(s.detail));
                 footer->setToolTip(notice);
-                if (qs(s.detail).startsWith("HOST KEY CHANGED")) {
-                    auto box = new QMessageBox(QMessageBox::Critical, UiText::tr("Host key mismatch"),
-                                               address() + "\n" + notice, QMessageBox::Ok, this);
-                    box->setInformativeText(UiText::tr(
-                        "Verify the change with the server administrator. For a confirmed replacement, "
-                        "delete the old fingerprint under Security → Host keys and reconnect."));
-                    box->setAttribute(Qt::WA_DeleteOnClose);
-                    box->setTextFormat(Qt::PlainText);
-                    box->open();
-                }
             }
         }
         if (!changed && inspection && s.phase == Phase::Connecting)

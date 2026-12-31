@@ -320,7 +320,10 @@ fn local_ssh() {
             .text()
             .contains("[SSH] Public key rejected")
     );
-    begin(&mut core, true);
+    let mismatch_id = begin(&mut core, true);
+    reach(&core, Phase::HostKey);
+    assert!(core.state().detail.contains("HOST KEY CHANGED"));
+    assert!(core.reject(mismatch_id));
     reach(&core, Phase::Closed);
     assert!(core.state().detail.contains("HOST KEY CHANGED"));
     assert!(!vault.use_account(&core, core.state().id, 0));
@@ -332,16 +335,12 @@ fn local_ssh() {
     assert!(mismatch.contains(&old));
     let received = mismatch.split_once("Received: ").unwrap().1;
     assert_ne!(received, old);
-    assert!(crate::forget_host_key(
-        path.clone(),
-        host.clone(),
-        port,
-        old.clone()
-    ));
-    let new_id = begin(&mut core, true);
+    // Explicitly approving a mismatch replaces the stored key and proceeds to Login,
+    // while keeping old-fingerprint saved accounts blocked.
+    let replace_id = begin(&mut core, true);
     reach(&core, Phase::HostKey);
-    assert!(core.state().detail.ends_with(received));
-    assert!(core.approve(new_id));
+    assert!(core.state().detail.starts_with("HOST KEY CHANGED"));
+    assert!(core.approve(replace_id));
     reach(&core, Phase::Login);
     assert_eq!(
         crate::host_fingerprint(path.clone(), host.clone(), port).unwrap(),
@@ -353,12 +352,12 @@ fn local_ssh() {
         port,
         old
     ));
-    assert!(vault.choices(&core, new_id).is_empty());
-    assert!(!vault.use_account(&core, new_id, 0));
+    assert!(vault.choices(&core, replace_id).is_empty());
+    assert!(!vault.use_account(&core, replace_id, 0));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
-    assert!(core.login(new_id, "demo".into(), "synthetic".into()));
+    assert!(core.login(replace_id, "demo".into(), "synthetic".into()));
     reach(&core, Phase::Online);
-    core.stop(new_id);
+    core.stop(replace_id);
     let pending = begin(&mut core, true);
     reach(&core, Phase::Login);
     assert!(crate::forget_host_key(

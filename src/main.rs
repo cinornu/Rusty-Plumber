@@ -386,6 +386,7 @@ mod ffi {
         fn peer_ip(self: &Core) -> String;
         fn account(self: &Core) -> String;
         fn approve(self: &Core, id: Token) -> bool;
+        fn reject(self: &Core, id: Token) -> bool;
         fn login(self: &Core, id: Token, user: String, password: String) -> bool;
         fn login_key(
             self: &Core,

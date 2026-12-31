@@ -39,9 +39,16 @@ impl client::Handler for Verifier {
                     Phase::HostKey,
                     format!("{}\n{fp}", key.algorithm()),
                     Some(Reply::Key(tx)),
-                ) || rx.await.is_err()
-                {
+                ) {
                     return Ok(false);
+                }
+                match rx.await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.link.close("Cancelled / disconnected locally".into());
+                        return Ok(false);
+                    }
+                    Err(_) => return Ok(false),
                 }
                 if self.trust.approve(&fp).is_ok() {
                     self.link.verified_key(fp);
@@ -50,9 +57,29 @@ impl client::Handler for Verifier {
                 self.link
                     .close("Could not save host trust. Connection stopped.".into());
             }
-            Ok(Decision::Mismatch(old)) => self
-                .link
-                .close(format!("HOST KEY CHANGED\nStored: {old}\nReceived: {fp}")),
+            Ok(Decision::Mismatch(old)) => {
+                let detail = format!("HOST KEY CHANGED\nStored: {old}\nReceived: {fp}");
+                let (tx, rx) = oneshot::channel();
+                if !self
+                    .link
+                    .publish(Phase::HostKey, detail.clone(), Some(Reply::Key(tx)))
+                {
+                    return Ok(false);
+                }
+                match rx.await {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => {
+                        self.link.close(detail);
+                        return Ok(false);
+                    }
+                }
+                if self.trust.replace(&old, &fp).is_ok() {
+                    self.link.verified_key(fp);
+                    return Ok(true);
+                }
+                self.link
+                    .close("Could not save host trust. Connection stopped.".into());
+            }
             Err(_) => self.link.close("Could not read trusted key".into()),
         }
         Ok(false)

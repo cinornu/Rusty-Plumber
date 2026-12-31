@@ -131,6 +131,25 @@ impl Trust {
         }
         Ok(())
     }
+    pub fn replace(&self, expected_old: &str, fingerprint: &str) -> io::Result<()> {
+        if !matches!(
+            fingerprint.parse::<Fingerprint>(),
+            Ok(Fingerprint::Sha256(_))
+        ) {
+            return Err(io::Error::other("Invalid host fingerprint"));
+        }
+        let _guard = self.writer()?;
+        if !matches!(self.inspect(expected_old)?, Decision::Match) {
+            return Err(io::Error::other("Host key changed"));
+        }
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.dir)?;
+        tmp.write_all(fingerprint.as_bytes())?;
+        let metadata = self.path.with_extension("json");
+        let mut address = tempfile::NamedTempFile::new_in(&self.dir)?;
+        serde_json::to_writer(&mut address, &self.address)?;
+        crate::storage::publish(address, &metadata, false)?;
+        crate::storage::publish(tmp, &self.path, false)
+    }
     fn forget(&self, expected: &str) -> io::Result<()> {
         let _guard = self.writer()?;
         if !matches!(self.inspect(expected)?, Decision::Match) {
@@ -256,6 +275,17 @@ mod tests {
             Decision::Mismatch(s) => assert_eq!(s, fp(1)),
             _ => panic!("expected mismatch"),
         }
+    }
+
+    #[test]
+    fn replace_updates_only_matching_old_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = Trust::new(dir.path().to_path_buf(), "example.com", 443);
+        t.approve(&fp(1)).unwrap();
+        assert!(t.replace(&fp(9), &fp(2)).is_err());
+        assert!(matches!(t.inspect(&fp(1)).unwrap(), Decision::Match));
+        t.replace(&fp(1), &fp(2)).unwrap();
+        assert!(matches!(t.inspect(&fp(2)).unwrap(), Decision::Match));
     }
 
     #[test]

@@ -1832,9 +1832,9 @@ Passwords can be up to 4,096 characters long.</source>
         <source>HOST KEY CHANGED
 Stored: %1
 Received: %2</source>
-        <translation>호스트 키 변경됨
+        <translation>호스트 키 불일치
 저장된 지문 %1
-수신한 지문 %2</translation>
+서버의 지문 %2</translation>
     </message>
     <message>
         <source>Host certificates are unsupported</source>
@@ -1850,7 +1850,7 @@ Received: %2</source>
     </message>
     <message>
         <source>Host trust changed before sign-in. Reconnect and verify the host key.</source>
-        <translation>로그인 전에 서버 키 신뢰 정보가 변경되었습니다. 다시 연결해 지문을 확인하세요.</translation>
+        <translation>로그인 시도 중 호스트 키가 변경되었습니다. 서버 상태를 확인 후 다시 연결을 시도해주세요.</translation>
     </message>
     <message>
         <source>Connection or host confirmation timed out</source>
@@ -2890,6 +2890,38 @@ Please review the content carefully before approving.</source>
     <message>
         <source>Sign-in failed. (%1)</source>
         <translation>로그인에 실패하였습니다. (%1)</translation>
+    </message>
+    <message>
+        <source>Warning!</source>
+        <translation>경고!</translation>
+    </message>
+    <message>
+        <source>Stored fingerprint: %1</source>
+        <translation>저장된 지문 %1</translation>
+    </message>
+    <message>
+        <source>Server fingerprint: %1</source>
+        <translation>서버의 지문 %1</translation>
+    </message>
+    <message>
+        <source>The server's host key does not match.</source>
+        <translation>서버의 호스트 키가 일치하지 않습니다.</translation>
+    </message>
+    <message>
+        <source>This server is very likely not the one you previously connected to.</source>
+        <translation>기존에 접속을 시도했던 서버가 아닐 가능성이 높습니다.</translation>
+    </message>
+    <message>
+        <source>Do you still want to try connecting?</source>
+        <translation>그래도 접속을 시도하시겠습니까?</translation>
+    </message>
+    <message>
+        <source>Connect anyway</source>
+        <translation>접속</translation>
+    </message>
+    <message>
+        <source>Disconnect now</source>
+        <translation>연결 해제</translation>
     </message>
 </context>
 </TS>

@@ -40,7 +40,7 @@ pub struct Connection {
     pub sftp: bool,
 }
 pub enum Reply {
-    Key(oneshot::Sender<()>),
+    Key(oneshot::Sender<bool>),
     Login(oneshot::Sender<Credentials>),
 }
 struct Progress {
@@ -434,7 +434,13 @@ impl Core {
     }
     pub fn approve(&self, id: Token) -> bool {
         match self.link.reply(id, Phase::HostKey) {
-            Some(Reply::Key(tx)) => tx.send(()).is_ok(),
+            Some(Reply::Key(tx)) => tx.send(true).is_ok(),
+            _ => false,
+        }
+    }
+    pub fn reject(&self, id: Token) -> bool {
+        match self.link.reply(id, Phase::HostKey) {
+            Some(Reply::Key(tx)) => tx.send(false).is_ok(),
             _ => false,
         }
     }
