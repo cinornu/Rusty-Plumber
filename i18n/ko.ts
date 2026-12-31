@@ -1977,7 +1977,7 @@ Received: %2</source>
     </message>
     <message>
         <source>Save username and password</source>
-        <translation>계정과 비밀번호 저장</translation>
+        <translation>사용자명 및 비밀번호 저장</translation>
     </message>
     <message>
         <source>Hide private key</source>
@@ -2853,6 +2853,42 @@ Please review the content carefully before approving.</source>
     <message>
         <source>Beta</source>
         <translation>베타</translation>
+    </message>
+    <message>
+        <source>User</source>
+        <translation>사용자명</translation>
+    </message>
+    <message>
+        <source>Close saved accounts panel</source>
+        <translation>저장된 계정 패널 닫기</translation>
+    </message>
+    <message>
+        <source>Open saved accounts panel</source>
+        <translation>저장된 계정 패널 열기</translation>
+    </message>
+    <message>
+        <source>%1 account(s)</source>
+        <translation>%1개</translation>
+    </message>
+    <message>
+        <source>Select an account to sign in.</source>
+        <translation>로그인할 계정을 선택하세요.</translation>
+    </message>
+    <message>
+        <source>Add account</source>
+        <translation>계정 추가</translation>
+    </message>
+    <message>
+        <source>Add account · %1</source>
+        <translation>계정 추가 · %1</translation>
+    </message>
+    <message>
+        <source>Could not add the account. Check if the username already exists.</source>
+        <translation>계정을 추가할 수 없습니다. 이미 등록된 사용자명인지 확인하세요.</translation>
+    </message>
+    <message>
+        <source>Sign-in failed. (%1)</source>
+        <translation>로그인에 실패하였습니다. (%1)</translation>
     </message>
 </context>
 </TS>

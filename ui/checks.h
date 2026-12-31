@@ -2136,21 +2136,54 @@ inline bool Window::check() {
     }
     {
         SignIn signIn(this, "[server.example:22]");
+        auto dest = signIn.findChild<QLabel *>("signInDestination");
         auto user = signIn.findChild<QLineEdit *>("username");
         auto secret = signIn.findChild<QLineEdit *>("secret");
         auto remember = signIn.findChild<QCheckBox *>("rememberLogin");
         auto automatic = signIn.findChild<QCheckBox *>("autoLogin");
         auto submit = signIn.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok);
-        auto unlock = signIn.findChild<QPushButton *>("unlockAccounts");
+        auto unlock = signIn.findChild<QToolButton *>("unlockAccounts");
+        auto accToggle = signIn.findChild<QToolButton *>("savedAccountsToggle");
+        auto accPanel = signIn.findChild<QFrame *>("savedAccountsPanel");
+        auto addBtn = signIn.findChild<QPushButton *>("addSavedAccount");
+        auto savedLoginBtn = signIn.findChild<QPushButton *>("savedAccountSignIn");
         // Duplicate SSH key controls must not exist in the ID/PW sign-in dialog.
         if (signIn.findChild<QPushButton *>("keyMode") ||
             signIn.findChild<QPlainTextEdit *>("keyBody") ||
             signIn.findChild<QPushButton *>("pasteKey"))
             return uiCheckFailed(__LINE__);
-        if (!remember || !automatic || remember->isChecked() || automatic->isEnabled() || !unlock ||
-            !user || !secret || submit->isEnabled() || secret->echoMode() != QLineEdit::NoEcho ||
-            secret->accessibleName() != "비밀번호")
+        if (!dest || dest->text() != "server.example:22" || !remember || !automatic ||
+            remember->isChecked() || automatic->isEnabled() || !unlock || !accToggle || !accPanel ||
+            !addBtn || !savedLoginBtn || !user || !secret || submit->isEnabled() ||
+            secret->echoMode() != QLineEdit::NoEcho || secret->accessibleName() != "비밀번호")
             return uiCheckFailed(__LINE__);
+        // Locked state: padlock icon visible, > toggle hidden
+        signIn.show();
+        QApplication::processEvents();
+        signIn.setSavedAccountsForTest({}, true);
+        QApplication::processEvents();
+        if (!unlock->isVisible() || unlock->icon().isNull() || accToggle->isVisible() ||
+            accPanel->isVisible())
+            return uiCheckFailed(__LINE__);
+        // Unlocked with 2+ saved accounts: padlock hidden, > toggle visible and expandable
+        signIn.setSavedAccountsForTest({{"root", true}, {"ubuntu", false}}, false);
+        QApplication::processEvents();
+        if (unlock->isVisible() || !accToggle->isVisible() || accToggle->text() != ">" ||
+            accPanel->isVisible())
+            return uiCheckFailed(__LINE__);
+        const int signInCollapsedW = signIn.width();
+        accToggle->click();
+        QApplication::processEvents();
+        if (accToggle->text() != "<" || !accPanel->isVisible() ||
+            signIn.width() <= signInCollapsedW + 200 || !addBtn->isVisible() ||
+            !savedLoginBtn->isEnabled())
+            return uiCheckFailed(__LINE__);
+        accToggle->click();
+        QApplication::processEvents();
+        if (accToggle->text() != ">" || accPanel->isVisible())
+            return uiCheckFailed(__LINE__);
+        signIn.hide();
+
         remember->click();
         automatic->click();
         if (!automatic->isChecked())

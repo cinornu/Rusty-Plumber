@@ -217,8 +217,9 @@ inline QIcon toolIcon(Tool tool) {
                              : teal                   ? Theme::accent
                              : tool == Tool::Star     ? Theme::star
                                                       : QColor("#d0dcea");
-        for (int scale : {1, 2}) {
-            QPixmap pm(16 * scale, 16 * scale);
+        for (qreal scale : {1.0, 1.25, 1.5, 1.75, 2.0, 3.0}) {
+            const int px = qRound(16.0 * scale);
+            QPixmap pm(px, px);
             pm.setDevicePixelRatio(scale);
             pm.fill(Qt::transparent);
             QPainter p(&pm);

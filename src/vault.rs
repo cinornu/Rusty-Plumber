@@ -695,6 +695,54 @@ impl Vault {
             }),
         )
     }
+    pub fn add_password_account(
+        &mut self,
+        core: &Core,
+        id: Token,
+        user: String,
+        password: String,
+    ) -> u64 {
+        let password = Zeroizing::new(password);
+        let Some((host, port, fingerprint)) = core.verified_target(id) else {
+            return 0;
+        };
+        let Some(opened) = &self.opened else {
+            return 0;
+        };
+        let trimmed = user.trim();
+        if trimmed.is_empty() || password.is_empty() {
+            return 0;
+        }
+        if opened
+            .accounts
+            .iter()
+            .any(|a| a.matches(host, port) && a.user == trimmed)
+        {
+            return 0;
+        }
+        let Some(account_id) = random().map(u64::from_le_bytes) else {
+            return 0;
+        };
+        if account_id == 0 || opened.accounts.iter().any(|a| a.id == account_id) {
+            return 0;
+        }
+        let account = Account {
+            id: account_id,
+            host: host.to_owned(),
+            port,
+            fingerprint,
+            user: trimmed.to_owned(),
+            password: password.to_string(),
+            private_key: String::new(),
+            passphrase: String::new(),
+            automatic: false,
+        };
+        if self.replace(0, Some(account)) {
+            account_id
+        } else {
+            0
+        }
+    }
     pub fn cancel_remember(&mut self, id: Token) {
         self.pending.retain(|p| p.token != id);
     }

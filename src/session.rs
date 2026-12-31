@@ -479,6 +479,23 @@ impl Core {
             });
         }
     }
+    pub fn append_notice(&self, id: Token, text: String) {
+        if self.state().id == id && !text.is_empty() && text.len() <= 4096 {
+            let bytes = text.as_bytes();
+            {
+                let mut screen = self.link.screen.lock().unwrap();
+                let mut logger = self.link.logger.lock().unwrap();
+                screen.feed(bytes);
+                if !logger.is_closed() {
+                    logger.push(bytes);
+                }
+            }
+            self.link
+                .dirty
+                .store(true, std::sync::atomic::Ordering::Release);
+            ffi::wake();
+        }
+    }
     pub fn input(&self, id: Token, data: Vec<u8>) -> bool {
         let p = self.link.status.lock().unwrap();
         p.state.id == id

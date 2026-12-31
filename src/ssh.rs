@@ -140,11 +140,13 @@ fn read_key(
     decode_secret_key(text.trim(), password).map_err(|_| INVALID)
 }
 
+const MAX_LOGIN_ATTEMPTS: u8 = 3;
+
 async fn authenticate(
     session: &mut client::Handle<Verifier>,
     user: &str,
     method: LoginMethod,
-) -> Outcome {
+) -> Result<(), (String, bool)> {
     let (result, rejected) = match method {
         LoginMethod::Password(password) => (
             session.authenticate_password(user, password.as_str()).await,
@@ -157,12 +159,13 @@ async fn authenticate(
         } => {
             let private = tokio::task::spawn_blocking(move || read_key(key, from_file, passphrase))
                 .await
-                .map_err(|_| "Authentication error")??;
+                .map_err(|_| ("Authentication error".into(), false))?
+                .map_err(|msg| (msg.into(), false))?;
             let hash = if private.algorithm().is_rsa() {
                 session
                     .best_supported_rsa_hash()
                     .await
-                    .map_err(|_| "Authentication error")?
+                    .map_err(|_| ("Authentication error".into(), true))?
                     .flatten()
             } else {
                 None
@@ -174,11 +177,57 @@ async fn authenticate(
             )
         }
     };
-    if result.map_err(|_| "Authentication error")?.success() {
-        Ok(())
-    } else {
-        Err(rejected.into())
+    match result {
+        Ok(res) if res.success() => Ok(()),
+        Ok(_) => Err((rejected.into(), false)),
+        Err(russh::Error::Disconnect | russh::Error::HUP) => {
+            Err(("Connection closed by peer".into(), true))
+        }
+        Err(russh::Error::IO(e)) => Err((socket_failure(&e).into(), true)),
+        Err(_) => Err(("Authentication error".into(), true)),
     }
+}
+
+async fn connect_ssh(
+    host: &str,
+    port: u16,
+    trust: &Trust,
+    link: &Arc<Link>,
+) -> Result<client::Handle<Verifier>, String> {
+    let config = client::Config {
+        keepalive_interval: Some(Duration::from_secs(15)),
+        keepalive_max: 3,
+        window_size: 4 * 1024 * 1024,
+        nodelay: true,
+        ..Default::default()
+    };
+    let handler = Verifier {
+        trust: trust.clone(),
+        link: link.clone(),
+    };
+    timeout(Duration::from_secs(90), async {
+        let mut peers = tokio::net::lookup_host((host, port))
+            .await
+            .map_err(|_| "Host name lookup failed")?;
+        let mut peer = peers.next().ok_or("Host name lookup failed")?;
+        let socket = loop {
+            link.set_peer(peer.ip());
+            match tokio::net::TcpStream::connect(peer).await {
+                Ok(socket) => break socket,
+                Err(error) => peer = peers.next().ok_or_else(|| socket_failure(&error))?,
+            }
+        };
+        link.set_peer(socket.peer_addr().map_err(|e| socket_failure(&e))?.ip());
+        if config.nodelay {
+            let _ = socket.set_nodelay(true);
+        }
+        client::connect_stream(Arc::new(config), socket, handler)
+            .await
+            .map_err(handshake_failure)
+    })
+    .await
+    .map_err(|_| "Connection or host confirmation timed out".to_owned())?
+    .map_err(str::to_owned)
 }
 
 impl Engine for Russh {
@@ -192,60 +241,80 @@ impl Engine for Russh {
             mut size,
             sftp,
         } = c;
-        let config = client::Config {
-            keepalive_interval: Some(Duration::from_secs(15)),
-            keepalive_max: 3,
-            window_size: 4 * 1024 * 1024,
-            nodelay: true,
-            ..Default::default()
-        };
         let trust = Trust::new(keys, &host, port);
-        let handler = Verifier {
-            trust: trust.clone(),
-            link: link.clone(),
-        };
-        let mut session = timeout(Duration::from_secs(90), async {
-            let mut peers = tokio::net::lookup_host((host.as_str(), port))
-                .await
-                .map_err(|_| "Host name lookup failed")?;
-            let mut peer = peers.next().ok_or("Host name lookup failed")?;
-            let socket = loop {
-                link.set_peer(peer.ip());
-                match tokio::net::TcpStream::connect(peer).await {
-                    Ok(socket) => break socket,
-                    Err(error) => peer = peers.next().ok_or_else(|| socket_failure(&error))?,
+        let mut session = connect_ssh(&host, port, &trust, &link).await?;
+        let mut prev_user: Option<Zeroizing<String>> = None;
+        let mut prev_error = String::new();
+        let mut transport_broken = false;
+        let authed_user = {
+            let mut attempt = 1u8;
+            loop {
+                let (tx, rx) = oneshot::channel();
+                if !link.publish(Phase::Login, prev_error.clone(), Some(Reply::Login(tx))) {
+                    return Ok(());
                 }
-            };
-            link.set_peer(socket.peer_addr().map_err(|e| socket_failure(&e))?.ip());
-            if config.nodelay {
-                let _ = socket.set_nodelay(true);
-            }
-            client::connect_stream(Arc::new(config), socket, handler)
+                let (user, method) = if transport_broken {
+                    rx.await.map_err(|_| "Login cancelled")?
+                } else {
+                    tokio::select! {
+                        creds = rx => creds.map_err(|_| "Login cancelled")?,
+                        _ = &mut session => {
+                            if attempt == 1 {
+                                return Err("Disconnected before authentication".into());
+                            }
+                            transport_broken = true;
+                            continue;
+                        }
+                    }
+                };
+                if !matches!(trust.inspect(&link.fingerprint()), Ok(Decision::Match)) {
+                    return Err(
+                        "Host trust changed before sign-in. Reconnect and verify the host key."
+                            .into(),
+                    );
+                }
+                let user_changed = prev_user
+                    .as_deref()
+                    .is_some_and(|prev| prev.as_str() != user.as_str());
+                if transport_broken || user_changed {
+                    session = connect_ssh(&host, port, &trust, &link).await?;
+                    if !matches!(trust.inspect(&link.fingerprint()), Ok(Decision::Match)) {
+                        return Err(
+                            "Host trust changed before sign-in. Reconnect and verify the host key."
+                                .into(),
+                        );
+                    }
+                }
+                match timeout(
+                    Duration::from_secs(30),
+                    authenticate(&mut session, &user, method),
+                )
                 .await
-                .map_err(handshake_failure)
-        })
-        .await
-        .map_err(|_| "Connection or host confirmation timed out")??;
-        let (tx, rx) = oneshot::channel();
-        if !link.publish(Phase::Login, String::new(), Some(Reply::Login(tx))) {
-            return Ok(());
-        }
-        let (user, method) = tokio::select! {
-            creds=rx=>creds.map_err(|_|"Login cancelled")?,
-            _=&mut session=>return Err("Disconnected before authentication".into())
+                {
+                    Ok(Ok(())) => break user,
+                    Ok(Err((reason, broken))) => {
+                        if attempt >= MAX_LOGIN_ATTEMPTS {
+                            return Err(reason);
+                        }
+                        attempt += 1;
+                        prev_user = Some(user);
+                        prev_error = reason;
+                        transport_broken = broken;
+                    }
+                    Err(_) => {
+                        let reason = "Authentication timed out".to_owned();
+                        if attempt >= MAX_LOGIN_ATTEMPTS {
+                            return Err(reason);
+                        }
+                        attempt += 1;
+                        prev_user = Some(user);
+                        prev_error = reason;
+                        transport_broken = true;
+                    }
+                }
+            }
         };
-        if !matches!(trust.inspect(&link.fingerprint()), Ok(Decision::Match)) {
-            return Err(
-                "Host trust changed before sign-in. Reconnect and verify the host key.".into(),
-            );
-        }
-        timeout(
-            Duration::from_secs(30),
-            authenticate(&mut session, &user, method),
-        )
-        .await
-        .map_err(|_| "Authentication timed out")??;
-        link.authenticated(user);
+        link.authenticated(authed_user);
         let channel = timeout(Duration::from_secs(30), async {
             let mut channel = session
                 .channel_open_session()

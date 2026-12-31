@@ -320,6 +320,13 @@ mod ffi {
             passphrase: String,
             automatic: bool,
         ) -> bool;
+        fn add_password_account(
+            self: &mut Vault,
+            core: &Core,
+            id: Token,
+            user: String,
+            password: String,
+        ) -> u64;
         fn finish_login(self: &mut Vault, core: &Core) -> bool;
         fn cancel_remember(self: &mut Vault, id: Token);
         fn edit_account(
@@ -389,6 +396,7 @@ mod ffi {
             passphrase: String,
         ) -> bool;
         fn stop(self: &mut Core, id: Token);
+        fn append_notice(self: &Core, id: Token, text: String);
         fn input(self: &Core, id: Token, data: Vec<u8>) -> bool;
         fn resize(self: &mut Core, cols: u32, rows: u32);
         fn set_limits(self: &mut Core, lines: u32, mib: u32);

@@ -44,6 +44,7 @@ class Page final : public QWidget {
     QString host, label = UiText::tr("Idle"), notice;
     int port;
     bool sftpEnabled = true;
+    bool authAttempted = false;
     DirectKeyAuth directKey;
     struct DeferredKeySave {
         bool active = false;
@@ -304,6 +305,7 @@ class Page final : public QWidget {
         inspection->show();
     }
     bool start(bool again) {
+        authAttempted = false;
         if (again) {
             directKey.clear();
             deferredKeySave.clear();
@@ -465,12 +467,17 @@ class Page final : public QWidget {
             user.fill(QChar(0));
             key.fill(0);
             pass.fill(0);
-            if (!sent)
+            if (sent)
+                authAttempted = true;
+            else
                 core->stop(s.id);
         } else {
             SignIn d(this, address());
             prompt = &d;
-            if (!d.authenticate(access, *core, s.id))
+            const bool allowAutoLogin = s.detail.empty();
+            if (d.authenticate(access, *core, s.id, allowAutoLogin))
+                authAttempted = true;
+            else
                 core->stop(s.id);
             prompt = nullptr;
         }
@@ -583,8 +590,25 @@ class Page final : public QWidget {
             }
         }
         if (changed) {
-            if (s.phase == Phase::Closed)
+            if (s.phase == Phase::Login && !s.detail.empty()) {
+                if (accounts)
+                    accounts->vault->cancel_remember(s.id);
+                deferredKeySave.clear();
+                const QString failMsg =
+                    UiText::tr("Sign-in failed. (%1)").arg(translatedMessage(qs(s.detail)));
+                core->append_notice(s.id, rs(failMsg + QStringLiteral("\r\n")));
+            }
+            if (s.phase == Phase::Online)
+                authAttempted = false;
+            if (s.phase == Phase::Closed) {
                 directKey.clear();
+                if (s.failed && authAttempted && !s.detail.empty()) {
+                    const QString failMsg =
+                        UiText::tr("Sign-in failed. (%1)").arg(translatedMessage(qs(s.detail)));
+                    core->append_notice(s.id, rs(failMsg + QStringLiteral("\r\n")));
+                }
+                authAttempted = false;
+            }
             if (prompt)
                 prompt->reject();
             term->transition(s);

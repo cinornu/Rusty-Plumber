@@ -305,6 +305,12 @@ fn local_ssh() {
     }
     let id = begin(&mut core, true);
     reach(&core, Phase::Login);
+    // Attempts 1 and 2 fail and return to Phase::Login with rejection reason; attempt 3 closes.
+    for _ in 0..2 {
+        assert!(core.login_key(id, "other".into(), body.to_string(), false, String::new()));
+        reach(&core, Phase::Login);
+        assert_eq!(core.state().detail, "Public key rejected");
+    }
     assert!(core.login_key(id, "other".into(), body.to_string(), false, String::new()));
     reach(&core, Phase::Closed);
     assert_eq!(core.state().detail, "Public key rejected");
@@ -624,6 +630,22 @@ fn ssh_key_vault_login_and_deferred_save() {
         true,
     ));
     assert_eq!(v.profiles().len(), 2);
+
+    // Direct password account addition bound to verified host key during Phase::Login
+    let (core4, _rx4) = make("added.example", 22, "SHA256:add-fp");
+    let added_id = v.add_password_account(&core4, core4.state().id, "ops".into(), "pw123".into());
+    assert_ne!(added_id, 0);
+    // Duplicate username on same host:port is rejected
+    assert_eq!(
+        v.add_password_account(&core4, core4.state().id, "ops".into(), "pw456".into()),
+        0
+    );
+    let added_choices = v.choices(&core4, core4.state().id);
+    assert_eq!(added_choices.len(), 1);
+    assert_eq!(added_choices[0].id, added_id);
+    assert_eq!(added_choices[0].user, "ops");
+    assert!(!added_choices[0].is_key);
+    assert!(!added_choices[0].automatic);
 }
 
 #[test]
