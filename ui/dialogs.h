@@ -1,5 +1,6 @@
 #pragma once
 #include "rp/src/main.cxx.h"
+#include <QDesktopServices>
 #include <QtWidgets>
 #include "gpu.h"
 #include "theme.h"
@@ -415,7 +416,8 @@ struct MasterPasswordActions {
 
 inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, const QString &actual,
                       const QString &device = {}, std::function<bool(QWidget *)> prepareOutput = {},
-                      UpdateHub *updater = nullptr, MasterPasswordActions masterActions = {}) {
+                      UpdateHub *updater = nullptr, MasterPasswordActions masterActions = {},
+                      std::function<void()> openUpdate = {}) {
     QDialog d(parent);
     bool first = !cfg["complete"].toBool();
     d.setWindowTitle(first ? UiText::tr("Rusty Plumber · First run") : UiText::tr("Settings"));
@@ -464,11 +466,17 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
     general->addRow(UiText::tr("Language"), &language);
     QComboBox updateMode;
     updateMode.setObjectName("updateMode");
-    updateMode.addItem(UiText::tr("Manual check only"), 0);
-    updateMode.addItem(UiText::tr("Notify only (Default)"), 1);
-    updateMode.addItem(UiText::tr("Auto download and apply on exit"), 2);
-    updateMode.setCurrentIndex(qBound(0, cfg["update_mode"].toInt(1), 2));
-    versionTab->addRow(UiText::tr("Updates"), &updateMode);
+    updateMode.addItem(UiText::tr("Never check"), 0);
+    updateMode.addItem(UiText::tr("Daily"), 1);
+    updateMode.addItem(UiText::tr("Weekly"), 2);
+    const int savedInterval =
+        qBound(0,
+               cfg.contains("update_check_interval")
+                   ? cfg["update_check_interval"].toInt(1)
+                   : (cfg["update_mode"].toInt(1) == 0 ? 0 : 1),
+               2);
+    updateMode.setCurrentIndex(savedInterval);
+    versionTab->addRow(UiText::tr("Update check interval"), &updateMode);
     QComboBox updateChannel;
     updateChannel.setObjectName("updateChannel");
     updateChannel.addItem(UiText::tr("Stable"), QStringLiteral("stable"));
@@ -493,7 +501,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         auto checkNow = new QPushButton(UiText::tr("Check now"), versionTab->parentWidget());
         checkNow->setObjectName("checkUpdateNow");
         auto downloadBtn =
-            new QPushButton(UiText::tr("Download and stage"), versionTab->parentWidget());
+            new QPushButton(UiText::tr("Update now"), versionTab->parentWidget());
         downloadBtn->setObjectName("downloadUpdate");
         auto cancelBtn =
             new QPushButton(UiText::tr("Postpone / cancel"), versionTab->parentWidget());
@@ -571,8 +579,13 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
             updateInfo->setText(lines.join('\n'));
             checkNow->setEnabled(!st.busy && st.state != 5 && !st.recovery_blocked);
             const bool canDownload =
-                checkedChannel == savedChannel && updateChannel.currentData().toString() == savedChannel &&
-                st.state == 3 && st.can_self_install && !st.recovery_blocked;
+                checkedChannel == savedChannel &&
+                updateChannel.currentData().toString() == savedChannel &&
+                !st.recovery_blocked &&
+                ((st.state == 3 && (st.can_self_install || !st.release_url.empty())) ||
+                 (st.state == 5 && st.can_self_install));
+            downloadBtn->setText(st.can_self_install ? UiText::tr("Update now")
+                                                     : UiText::tr("Download"));
             downloadBtn->setVisible(canDownload);
             downloadBtn->setEnabled(canDownload && !st.busy);
             const bool canCancel =
@@ -583,7 +596,7 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
         QObject::connect(&updateChannel, &QComboBox::currentIndexChanged, &d, refreshUpdate);
         QObject::connect(checkNow, &QPushButton::clicked, &d,
                          [updater, &cfg, &updateChannel, &checkedChannel, savedChannel,
-                          refreshUpdate, setUpdateMode] {
+                          savedInterval, refreshUpdate, setUpdateMode] {
                              const auto st = updater->status();
                              if (st.busy || st.state == 5 || st.recovery_blocked)
                                  return;
@@ -593,22 +606,39 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                              if (channel != savedChannel)
                                  setUpdateMode(1);
                              else if (checkedChannel != savedChannel)
-                                 setUpdateMode(cfg["update_mode"].toInt(1));
+                                 setUpdateMode(savedInterval);
                              checkedChannel = channel;
                              updater->check_updates(true, cfg["complete"].toBool());
                              refreshUpdate();
                          });
         QObject::connect(&d, &QDialog::rejected, &d,
-                         [updater, savedChannel, &checkedChannel, setUpdateMode, &cfg] {
+                         [updater, savedChannel, &checkedChannel, savedInterval, setUpdateMode] {
                              updater->cancel_update_check();
                              updater->set_channel(rs(savedChannel));
                              if (checkedChannel != savedChannel)
-                                 setUpdateMode(cfg["update_mode"].toInt(1));
+                                 setUpdateMode(savedInterval);
                          });
-        QObject::connect(downloadBtn, &QPushButton::clicked, &d, [updater, refreshUpdate] {
-            updater->download_update();
-            refreshUpdate();
-        });
+        QObject::connect(downloadBtn, &QPushButton::clicked, &d,
+                         [updater, refreshUpdate, openUpdate] {
+                             const auto st = updater->status();
+                             if (!st.can_self_install) {
+                                 const QString url = qs(st.release_url);
+                                 const QUrl parsed(url, QUrl::StrictMode);
+                                 if (url.startsWith(QStringLiteral(
+                                         "https://github.com/cinornu/Rusty-Plumber/releases/tag/v")) &&
+                                     !url.contains(QRegularExpression(QStringLiteral("[\\s\\p{Cc}]"))) &&
+                                     parsed.isValid() && parsed.scheme() == QLatin1String("https") &&
+                                     parsed.host() == QLatin1String("github.com"))
+                                     QDesktopServices::openUrl(parsed);
+                                 return;
+                             }
+                             if (openUpdate) {
+                                 openUpdate();
+                             } else {
+                                 updater->download_update();
+                             }
+                             refreshUpdate();
+                         });
         QObject::connect(cancelBtn, &QPushButton::clicked, &d, [updater, refreshUpdate] {
             updater->cancel_staged_update();
             refreshUpdate();
@@ -1040,7 +1070,8 @@ inline bool configure(QWidget *parent, const QString &root, QJsonObject &cfg, co
                     UiText::tr("Log folder path must be up to 1,024 UTF-8 bytes without line breaks."));
                 continue;
             }
-            next["update_mode"] = updateMode.currentIndex();
+            next["update_check_interval"] = updateMode.currentIndex();
+            next["update_mode"] = updateMode.currentIndex() == 0 ? 0 : 1;
             next["update_channel"] = updateChannel.currentData().toString();
             next["log_enabled"] = logEnabled.isChecked();
             next["log_dir"] = logDirText;

@@ -203,7 +203,8 @@ enum class Tool {
     Up,
     Refresh,
     Upload,
-    Download
+    Download,
+    Update
 };
 
 inline QHash<Tool, QIcon> &toolIcons() {
@@ -219,7 +220,7 @@ inline QIcon toolIcon(Tool tool) {
     QIcon icon;
     for (auto mode : {QIcon::Normal, QIcon::Disabled}) {
         const bool green = tool == Tool::Refresh || tool == Tool::Upload;
-        const bool teal = tool == Tool::Connect || tool == Tool::Unlock;
+        const bool teal = tool == Tool::Connect || tool == Tool::Unlock || tool == Tool::Update;
         const QColor color = mode == QIcon::Disabled  ? QColor("#8496a9")
                              : tool == Tool::Up       ? QColor("#f6dd7a")
                              : green                  ? QColor("#59dc92")
@@ -352,6 +353,13 @@ inline QIcon toolIcon(Tool tool) {
                     p.drawPolyline(QPolygonF{{3.5, 6.5}, {8, 2}, {12.5, 6.5}});
                 else
                     p.drawPolyline(QPolygonF{{3.5, 9.5}, {8, 14}, {12.5, 9.5}});
+                break;
+            case Tool::Update:
+                p.setPen(QPen(color, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+                p.drawEllipse(QRectF(1.8, 1.8, 12.4, 12.4));
+                p.drawLine(QPointF(8.0, 11.4), QPointF(8.0, 4.8));
+                p.drawLine(QPointF(5.2, 7.6), QPointF(8.0, 4.8));
+                p.drawLine(QPointF(10.8, 7.6), QPointF(8.0, 4.8));
                 break;
             }
             p.end();

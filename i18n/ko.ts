@@ -2935,5 +2935,89 @@ Please review the content carefully before approving.</source>
         <source>Choosing Connect anyway will replace the saved host key with the new key.</source>
         <translation>접속을 선택하면 저장된 호스트 키가 새 키로 교체됩니다.</translation>
     </message>
+    <message>
+        <source>Update now</source>
+        <translation>지금 업데이트</translation>
+    </message>
+    <message>
+        <source>Never check</source>
+        <translation>확인 안함</translation>
+    </message>
+    <message>
+        <source>Daily</source>
+        <translation>매일</translation>
+    </message>
+    <message>
+        <source>Weekly</source>
+        <translation>일주일</translation>
+    </message>
+    <message>
+        <source>Update check interval</source>
+        <translation>업데이트 확인 주기</translation>
+    </message>
+    <message>
+        <source>Update available</source>
+        <translation>업데이트 안내</translation>
+    </message>
+    <message>
+        <source>New version: v%1</source>
+        <translation>새 버전: v%1</translation>
+    </message>
+    <message>
+        <source>Current version: v%1</source>
+        <translation>현재 버전: v%1</translation>
+    </message>
+    <message>
+        <source>Package size: %1</source>
+        <translation>패키지 크기: %1</translation>
+    </message>
+    <message>
+        <source>Release notes</source>
+        <translation>변경 내역</translation>
+    </message>
+    <message>
+        <source>No release notes available.</source>
+        <translation>변경 내역이 없습니다.</translation>
+    </message>
+    <message>
+        <source>Skip this version</source>
+        <translation>이 버전 건너뛰기</translation>
+    </message>
+    <message>
+        <source>Update</source>
+        <translation>업데이트</translation>
+    </message>
+    <message>
+        <source>Close and update</source>
+        <translation>종료 후 업데이트</translation>
+    </message>
+    <message>
+        <source>Update on exit</source>
+        <translation>종료 시 업데이트</translation>
+    </message>
+    <message>
+        <source>Active sessions: %1</source>
+        <translation>현재 활성 세션 : %1개</translation>
+    </message>
+    <message>
+        <source>Active file transfers: %1</source>
+        <translation>현재 전송 중인 파일 : %1건</translation>
+    </message>
+    <message>
+        <source>Updating now will close active sessions and restart Rusty Plumber.</source>
+        <translation>지금 업데이트하면 활성 세션이 종료되고 새 버전으로 재시작됩니다.</translation>
+    </message>
+    <message>
+        <source>Updating now will download the update and restart Rusty Plumber.</source>
+        <translation>지금 업데이트를 선택하면 다운로드 후 프로그램을 재시작하여 적용합니다.</translation>
+    </message>
+    <message>
+        <source>Open the GitHub Release page to download this version.</source>
+        <translation>GitHub Release 페이지에서 새 버전을 다운로드할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Update ready. Restarting to apply...</source>
+        <translation>업데이트 준비가 완료되었습니다. 재시작하여 적용합니다...</translation>
+    </message>
 </context>
 </TS>

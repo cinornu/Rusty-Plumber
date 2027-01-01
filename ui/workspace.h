@@ -24,6 +24,8 @@ struct Workspace {
     QByteArray written{};
     qint64 lastSaved = 0;
     bool paused = false, quitting = false, finishing = false, accessPending = false, aiPromptOpen = false;
+    bool updatePromptOpen = false, relaunchAfterUpdate = false, updateRestarting = false;
+    QString promptedUpdateVersion{};
     ~Workspace() {
         if (pending)
             pending->waitForFinished();

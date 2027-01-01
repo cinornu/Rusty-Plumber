@@ -4371,16 +4371,22 @@ inline bool Window::check() {
             !channelRestored)
             return uiCheckFailed(__LINE__);
 
-        // Verify Settings -> Version update channel combobox (Stable / Beta) saves cleanly.
+        // Verify Settings -> Version update channel combobox (Stable / Beta) and 3-step interval
+        // (Never check / Daily / Weekly) save cleanly.
         bool channelChecked = false;
         QJsonObject cfgCopy = desk.config;
         dialogs.inspect = [&](QDialog *d) {
             auto chan = d->findChild<QComboBox *>("updateChannel");
+            auto interval = d->findChild<QComboBox *>("updateMode");
             if (chan && chan->count() == 2 && chan->itemData(0).toString() == "stable" &&
                 chan->itemData(1).toString() == "beta" &&
                 chan->itemText(0) == UiText::tr("Stable") &&
-                chan->itemText(1) == UiText::tr("Beta")) {
+                chan->itemText(1) == UiText::tr("Beta") && interval && interval->count() == 3 &&
+                interval->itemText(0) == UiText::tr("Never check") &&
+                interval->itemText(1) == UiText::tr("Daily") &&
+                interval->itemText(2) == UiText::tr("Weekly")) {
                 chan->setCurrentIndex(1);
+                interval->setCurrentIndex(2);
                 channelChecked = true;
                 d->accept();
                 return;
@@ -4388,8 +4394,97 @@ inline bool Window::check() {
             d->reject();
         };
         if (!configure(this, desk.root, cfgCopy, {}, {}, {}, &*desk.updater) ||
-            !channelChecked || cfgCopy["update_channel"].toString() != "beta")
+            !channelChecked || cfgCopy["update_channel"].toString() != "beta" ||
+            cfgCopy["update_check_interval"].toInt(-1) != 2 ||
+            cfgCopy["update_mode"].toInt(-1) != 1)
             return uiCheckFailed(__LINE__);
+
+        // Verify top-right "Update now" toolbar action is hidden when idle, Tool::Update icon
+        // renders cleanly, and update notification + restart dialogs match F8/F10 spec.
+        if (!updateAction || updateAction->isVisible() ||
+            updateAction->text() != UiText::tr("Update now") || toolIcon(Tool::Update).isNull())
+            return uiCheckFailed(__LINE__);
+        if (!isTrustedReleaseTagUrl(
+                QStringLiteral("https://github.com/cinornu/Rusty-Plumber/releases/tag/v0.1.6")) ||
+            isTrustedReleaseTagUrl(
+                QStringLiteral("http://github.com/cinornu/Rusty-Plumber/releases/tag/v0.1.6")) ||
+            isTrustedReleaseTagUrl(
+                QStringLiteral("https://evil.example/cinornu/Rusty-Plumber/releases/tag/v0.1.6")) ||
+            isTrustedReleaseTagUrl(QStringLiteral(
+                "https://github.com/cinornu/Rusty-Plumber/releases/tag/v0.1.6\nfoo")))
+            return uiCheckFailed(__LINE__);
+        {
+            UpdateStatus winSt;
+            winSt.state = 3;
+            winSt.current_version = rs("0.1.5");
+            winSt.available_version = rs("0.1.6");
+            winSt.release_url =
+                rs("https://github.com/cinornu/Rusty-Plumber/releases/tag/v0.1.6");
+            winSt.notes = rs("- Improved updater\n- Fixed bug");
+            winSt.package_size = 12ULL * 1024ULL * 1024ULL;
+            winSt.can_self_install = true;
+            bool winUiOk = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto *notes = d->findChild<QPlainTextEdit *>("updateReleaseNotes");
+                auto *nowBtn = d->findChild<QPushButton *>("updateDialogNow");
+                auto *laterBtn = d->findChild<QPushButton *>("updateDialogLater");
+                auto *skipBtn = d->findChild<QPushButton *>("updateDialogSkip");
+                winUiOk = d->windowTitle() == UiText::tr("Update available") && notes &&
+                          notes->isReadOnly() && notes->toPlainText().contains("Improved updater") &&
+                          nowBtn && nowBtn->text() == UiText::tr("Update now") && laterBtn &&
+                          laterBtn->isDefault() && skipBtn &&
+                          skipBtn->text() == UiText::tr("Skip this version");
+                if (skipBtn)
+                    skipBtn->click();
+                else
+                    d->reject();
+            };
+            if (showUpdateDialog(this, *desk.updater, winSt, [] { return std::pair{0, 0}; },
+                                 false) != UpdateDialogOutcome::SkipVersion ||
+                !winUiOk)
+                return uiCheckFailed(__LINE__);
+
+            UpdateStatus linuxSt = winSt;
+            linuxSt.can_self_install = false;
+            bool linuxUiOk = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto *dlBtn = d->findChild<QPushButton *>("updateDialogDownload");
+                linuxUiOk = dlBtn && dlBtn->text() == UiText::tr("Download");
+                if (dlBtn)
+                    dlBtn->click();
+                else
+                    d->reject();
+            };
+            if (showUpdateDialog(this, *desk.updater, linuxSt, [] { return std::pair{0, 0}; },
+                                 false) != UpdateDialogOutcome::OpenedDownload ||
+                !linuxUiOk)
+                return uiCheckFailed(__LINE__);
+
+            if (confirmUpdateRestart(this, 0, 0) != UpdateRestartChoice::CloseAndUpdate)
+                return uiCheckFailed(__LINE__);
+            bool restartLabelsOk = false;
+            dialogs.inspect = [&](QDialog *d) {
+                auto *sess = d->findChild<QLabel *>("updateActiveSessions");
+                auto *xfer = d->findChild<QLabel *>("updateActiveTransfers");
+                auto *closeNow = d->findChild<QPushButton *>("updateCloseAndRestart");
+                auto *onExit = d->findChild<QPushButton *>("updateOnExit");
+                auto *cancelBtn = d->findChild<QPushButton *>("updateRestartCancel");
+                restartLabelsOk = d->windowTitle() == UiText::tr("Update") && sess &&
+                                  sess->text() == UiText::tr("Active sessions: %1").arg(2) &&
+                                  xfer &&
+                                  xfer->text() == UiText::tr("Active file transfers: %1").arg(1) &&
+                                  closeNow && closeNow->text() == UiText::tr("Close and update") &&
+                                  onExit && onExit->text() == UiText::tr("Update on exit") &&
+                                  cancelBtn && cancelBtn->isDefault();
+                if (onExit)
+                    onExit->click();
+                else
+                    d->reject();
+            };
+            if (confirmUpdateRestart(this, 2, 1) != UpdateRestartChoice::UpdateOnExit ||
+                !restartLabelsOk)
+                return uiCheckFailed(__LINE__);
+        }
         // Restore original config in settings.toml
         store_settings(rs(desk.root),
                        rs(QString::fromUtf8(QJsonDocument(desk.config).toJson(QJsonDocument::Compact))));

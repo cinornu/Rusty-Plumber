@@ -49,9 +49,14 @@ const LEGACY_DYNAMIC_QT_FILES: &[&str] = &[
     "translations/qtbase_ko.qm",
 ];
 const NOTES_LIMIT: usize = 16 * 1024;
-const CHECK_INTERVAL: i64 = 86_400;
+const RELEASE_BODY_LIMIT: u64 = 64 * 1024;
+const CHECK_INTERVAL_DAILY: i64 = 86_400;
+const CHECK_INTERVAL_WEEKLY: i64 = 7 * 86_400;
 const FUTURE_CLOCK_SKEW_SECS: i64 = 300;
 const MAX_REDIRECTS: usize = 5;
+const GITHUB_REPO: &str = "https://github.com/cinornu/Rusty-Plumber/";
+const GITHUB_RELEASE_API: &str =
+    "https://api.github.com/repos/cinornu/Rusty-Plumber/releases/tags/";
 const GITHUB_ASSETS: &str = "https://github.com/cinornu/Rusty-Plumber/releases/download/";
 const UNCONFIGURED: &str = "Release update channel is not configured in this development build.";
 const UNSUPPORTED_INSTALL: &str =
@@ -955,6 +960,58 @@ fn download_manifest(
     })
 }
 
+fn fetch_release_notes(
+    transport: &dyn UpdateTransport,
+    channel: &Channel,
+    version: &str,
+    cancel: &AtomicBool,
+) -> Option<String> {
+    if !channel.manifest_url.starts_with(GITHUB_REPO) {
+        return None;
+    }
+    // Keep the API host scoped to this display-only request, not package validation or transport.
+    let mut notes_channel = channel.clone();
+    notes_channel.manifest_url = format!("{GITHUB_RELEASE_API}v{version}");
+    let json = transport
+        .fetch_bytes(
+            &notes_channel,
+            &notes_channel.manifest_url,
+            RELEASE_BODY_LIMIT,
+            cancel,
+        )
+        .ok()?;
+    if json.len() as u64 > RELEASE_BODY_LIMIT {
+        return None;
+    }
+    #[derive(Deserialize)]
+    struct ReleaseBody {
+        body: String,
+    }
+    let ReleaseBody { body } = serde_json::from_slice(&json).ok()?;
+    let mut offset = 0;
+    let mut summary = body.as_str();
+    for line in body.split_inclusive('\n') {
+        if line.trim() == "### GPLv3 Corresponding Source" {
+            summary = body[..offset].trim_end();
+            if summary == "---" {
+                summary = "";
+            } else if let Some((before, line)) = summary.rsplit_once('\n')
+                && line.trim() == "---"
+            {
+                summary = before.trim_end();
+            }
+            break;
+        }
+        offset += line.len();
+    }
+    let mut notes: String = summary
+        .chars()
+        .filter(|&c| !c.is_control() || c == '\n')
+        .collect();
+    notes.truncate(notes.floor_char_boundary(NOTES_LIMIT));
+    (!notes.trim().is_empty()).then_some(notes)
+}
+
 fn update_dir(root: &Path) -> io::Result<PathBuf> {
     let dir = paths::data_dir(&paths::normalize_root(root)?).join("update");
     paths::check_directory(&dir)?;
@@ -1011,7 +1068,7 @@ fn stage_release_committed(
     let mut guard = state.lock().unwrap();
     if guard.job_id != my_job_id
         || cancel.load(Ordering::Relaxed)
-        || (origin == StageOrigin::Auto && (guard.mode != 2 || guard.settings_readonly))
+        || (origin == StageOrigin::Auto && guard.settings_readonly)
     {
         return Ok(None);
     }
@@ -2907,7 +2964,6 @@ impl UpdateHub {
         let clamped_check = clamp(last_check);
         let clamped_attempt = clamp(last_attempt);
         let mut state = self.state.lock().unwrap();
-        let prev_mode = state.mode;
         state.mode = mode;
         state.last_check = if clamp(state.last_check) == 0 {
             clamped_check
@@ -2919,37 +2975,33 @@ impl UpdateHub {
         } else {
             state.last_attempt.max(clamped_attempt)
         };
-        if mode < 2 {
-            if state.phase == State::Downloading && state.active_origin == Some(StageOrigin::Auto) {
-                state.job_id = state.job_id.wrapping_add(1);
-                state.cancel_flag.store(true, Ordering::Relaxed);
-                state.active_origin = None;
-                state.phase = if state.release.is_some() {
-                    State::Available
-                } else {
-                    State::Idle
-                };
-                state.detail.clear();
-            } else if state.phase == State::Staged && state.staged_origin == Some(StageOrigin::Auto)
-            {
-                state.job_id = state.job_id.wrapping_add(1);
-                if let Ok(dir) = update_dir(&self.root) {
-                    let staged = dir.join("staged");
-                    if paths::check_directory(&staged).is_ok() {
-                        let _ = fs::remove_dir_all(&staged);
-                    }
-                }
-                state.staged_origin = None;
-                state.staged_files.clear();
-                state.phase = if state.release.is_some() {
-                    State::Available
-                } else {
-                    State::Idle
-                };
-                if prev_mode == 2 {
-                    state.detail.clear();
+        // A check interval no longer authorizes legacy automatic stages.
+        if state.phase == State::Downloading && state.active_origin == Some(StageOrigin::Auto) {
+            state.job_id = state.job_id.wrapping_add(1);
+            state.cancel_flag.store(true, Ordering::Relaxed);
+            state.active_origin = None;
+            state.phase = if state.release.is_some() {
+                State::Available
+            } else {
+                State::Idle
+            };
+            state.detail.clear();
+        } else if state.phase == State::Staged && state.staged_origin == Some(StageOrigin::Auto) {
+            state.job_id = state.job_id.wrapping_add(1);
+            if let Ok(dir) = update_dir(&self.root) {
+                let staged = dir.join("staged");
+                if paths::check_directory(&staged).is_ok() {
+                    let _ = fs::remove_dir_all(&staged);
                 }
             }
+            state.staged_origin = None;
+            state.staged_files.clear();
+            state.phase = if state.release.is_some() {
+                State::Available
+            } else {
+                State::Idle
+            };
+            state.detail.clear();
         }
     }
 
@@ -2998,6 +3050,11 @@ impl UpdateHub {
             state.recovery_blocked = false;
         }
         let latest_mark = state.last_check.max(state.last_attempt);
+        let interval = if state.mode == 2 {
+            CHECK_INTERVAL_WEEKLY
+        } else {
+            CHECK_INTERVAL_DAILY
+        };
         if state.phase.busy()
             || state.phase == State::Staged
             || (!manual
@@ -3005,7 +3062,7 @@ impl UpdateHub {
                     || !complete
                     || state.mode == 0
                     || state.settings_readonly
-                    || (latest_mark > 0 && now.saturating_sub(latest_mark) < CHECK_INTERVAL)))
+                    || (latest_mark > 0 && now.saturating_sub(latest_mark) < interval)))
         {
             return false;
         }
@@ -3030,8 +3087,16 @@ impl UpdateHub {
         let can_install = self.can_self_install;
         if !self.start_worker(
             move |root, state, transport| {
-                let result = download_manifest(&*transport, &channel, &cancel)
-                    .and_then(|signed| validate_release(&channel, signed, CURRENT, TARGET, now));
+                let result = download_manifest(&*transport, &channel, &cancel).and_then(|signed| {
+                    let mut release = validate_release(&channel, signed, CURRENT, TARGET, now)?;
+                    if let Some(release) = &mut release
+                        && let Some(notes) =
+                            fetch_release_notes(&*transport, &channel, &release.version, &cancel)
+                    {
+                        release.notes = notes;
+                    }
+                    Ok(release)
+                });
                 let mut current = state.lock().unwrap();
                 if current.job_id != my_job_id || cancel.load(Ordering::Relaxed) {
                     return;
@@ -3074,23 +3139,6 @@ impl UpdateHub {
                             current.detail =
                                 "Pending update journal requires recovery before downloading updates."
                                     .into();
-                            return;
-                        }
-                        if current.mode == 2 && current.complete && !current.settings_readonly {
-                            current.phase = State::Downloading;
-                            current.active_origin = Some(StageOrigin::Auto);
-                            let dl_cancel = current.cancel_flag.clone();
-                            drop(current);
-                            finish_download(
-                                root,
-                                channel,
-                                state,
-                                transport,
-                                &release,
-                                StageOrigin::Auto,
-                                my_job_id,
-                                dl_cancel,
-                            );
                             return;
                         }
                         current.phase = State::Available;
@@ -3260,6 +3308,13 @@ impl UpdateHub {
                 .release
                 .as_ref()
                 .map_or_else(String::new, |r| r.version.clone()),
+            release_url: state
+                .release
+                .as_ref()
+                .filter(|r| parse_semver(&r.version).is_some())
+                .map_or_else(String::new, |r| {
+                    format!("{GITHUB_REPO}releases/tag/v{}", r.version)
+                }),
             notes: state
                 .release
                 .as_ref()
@@ -3283,7 +3338,15 @@ impl UpdateHub {
         self.launch_staged_update_on_exit()
     }
 
+    pub fn apply_staged_and_relaunch(&self) -> bool {
+        self.apply_staged_internal(true)
+    }
+
     pub fn launch_staged_update_on_exit(&self) -> bool {
+        self.apply_staged_internal(false)
+    }
+
+    fn apply_staged_internal(&self, relaunch: bool) -> bool {
         if self.exit_apply_attempted.swap(true, Ordering::SeqCst) {
             return false;
         }
@@ -3302,7 +3365,6 @@ impl UpdateHub {
             return false;
         }
         let log_dir = state.log_dir.clone();
-        let current_mode = state.mode;
         let settings_readonly = state.settings_readonly;
         let active = self.active_channel(&state.selected_channel);
         let result = (|| {
@@ -3311,31 +3373,21 @@ impl UpdateHub {
             let (release, origin, files) = read_staged(&self.root, channel, now_unix()?, false)?
                 .ok_or_else(|| invalid("Staged update no longer exists"))?;
             let dir = update_dir(&self.root)?;
-            // H2 / O3-M2: Auto mode revoked or settings read-only before exit -> delete staged and refuse apply.
-            if origin == StageOrigin::Auto && (current_mode != 2 || settings_readonly) {
-                let staged = dir.join("staged");
-                if paths::check_directory(&staged).is_ok() {
-                    let _ = fs::remove_dir_all(&staged);
-                }
-                return Err(invalid(if settings_readonly {
+            if origin == StageOrigin::Auto {
+                let reason = if settings_readonly {
                     "Settings are read-only; automatic update apply is disabled"
+                } else if check_failed_version(&self.root, &release.version)?.is_some() {
+                    "Automatic re-install of previously failed version is blocked"
                 } else {
                     "Automatic update mode was disabled before exit"
-                }));
-            }
-            // ④: Failed version auto-reinstall guard on exit too.
-            if origin == StageOrigin::Auto
-                && check_failed_version(&self.root, &release.version)?.is_some()
-            {
+                };
                 let staged = dir.join("staged");
                 if paths::check_directory(&staged).is_ok() {
                     let _ = fs::remove_dir_all(&staged);
                 }
-                return Err(invalid(
-                    "Automatic re-install of previously failed version is blocked",
-                ));
+                return Err(invalid(reason));
             }
-            launch_helper(&self.root, &dir, &release, &files, &log_dir)
+            launch_helper(&self.root, &dir, &release, &files, &log_dir, relaunch)
         })();
         match result {
             Ok(()) => {
@@ -3394,7 +3446,14 @@ fn finish_download(
 }
 
 #[cfg(not(windows))]
-fn launch_helper(_: &Path, _: &Path, _: &Release, _: &[String], _: &str) -> io::Result<()> {
+fn launch_helper(
+    _: &Path,
+    _: &Path,
+    _: &Release,
+    _: &[String],
+    _: &str,
+    _: bool,
+) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         UNSUPPORTED_INSTALL,
@@ -3650,6 +3709,7 @@ fn launch_helper(
     release: &Release,
     files: &[String],
     log_dir: &str,
+    relaunch: bool,
 ) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
 
@@ -3702,6 +3762,7 @@ fn launch_helper(
         .env("RP_UPDATE_PREV_VERSION", CURRENT)
         .env("RP_UPDATE_SHA256", &package.sha256)
         .env("RP_UPDATE_SIZE", package.size.to_string())
+        .env("RP_UPDATE_RELAUNCH", if relaunch { "1" } else { "0" })
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -5072,6 +5133,14 @@ try {
 } finally {
     $lock.Dispose()
 }
+if ($env:RP_UPDATE_RELAUNCH -eq '1') {
+    $psi = New-Object Diagnostics.ProcessStartInfo
+    $psi.FileName = [IO.Path]::Combine($app, 'rusty-plumber.exe')
+    Check-Entry $psi.FileName
+    $psi.WorkingDirectory = $app
+    $psi.UseShellExecute = $false
+    [void][Diagnostics.Process]::Start($psi)
+}
 "#;
 
 #[cfg(test)]
@@ -5387,6 +5456,151 @@ mod tests {
     }
 
     #[test]
+    fn update_interval_boundaries_and_manual_override() {
+        let (pair, channel) = keypair();
+        let version = next_version(1);
+        let zip = sample_zip_for_target();
+        let manifest = make_manifest_for(&version, TARGET.os, &zip);
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+        let transport = MockTransport::new();
+        transport.set(&channel.manifest_url, raw);
+        transport.set(format!("{}.sig", channel.manifest_url), sig);
+        transport.set(&manifest.packages[0].url, zip);
+        let now = now_unix().unwrap();
+        let last_attempt = now - 60;
+
+        for (mode, interval) in [(0, 604_800), (1, 86_400), (2, 604_800)] {
+            let dir = tempfile::tempdir().unwrap();
+            let hub = UpdateHub::new_with_install(
+                dir.path().to_path_buf(),
+                Some(channel.clone()),
+                true,
+                transport.clone(),
+            );
+            hub.set_config(mode, last_attempt - 60, last_attempt);
+            let prior_calls = transport.calls();
+            assert!(!hub.check_at(false, true, last_attempt + interval - 1));
+            if mode == 0 {
+                assert!(!hub.check_at(false, true, last_attempt + interval));
+                assert_eq!(transport.calls(), prior_calls);
+                assert!(hub.check_at(true, true, now));
+            } else {
+                assert!(hub.check_at(false, true, last_attempt + interval));
+            }
+            assert_eq!(wait_idle(&hub).state, State::Available as u8);
+            assert_eq!(transport.calls() - prior_calls, 3);
+            assert!(!update_dir(dir.path()).unwrap().join("staged").exists());
+
+            if mode == 0 {
+                assert!(hub.download_update());
+                assert_eq!(wait_idle(&hub).state, State::Staged as u8);
+                assert_eq!(
+                    hub.state.lock().unwrap().staged_origin,
+                    Some(StageOrigin::Manual)
+                );
+                #[cfg(not(windows))]
+                {
+                    assert!(!hub.apply_staged_and_relaunch());
+                    assert_eq!(hub.status().detail, UNSUPPORTED_INSTALL); // reached the platform helper
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn github_release_body_is_display_only_and_falls_back_to_signed_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pair, channel) = keypair();
+        let version = format!("{}-beta.1+build.2", next_version(1));
+        let zip = sample_zip_for_target();
+        let manifest = make_manifest_for(&version, TARGET.os, &zip);
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+        let transport = MockTransport::new();
+        let hub = UpdateHub::new_with_install(
+            dir.path().to_path_buf(),
+            Some(channel.clone()),
+            true,
+            transport.clone(),
+        );
+        assert!(hub.status().release_url.is_empty());
+
+        let api =
+            format!("https://api.github.com/repos/cinornu/Rusty-Plumber/releases/tags/v{version}");
+        let json = |body: &str| {
+            serde_json::to_vec(&serde_json::json!({
+                "body": body,
+                "tag_name": "v9999.0.0",
+                "assets": [{"browser_download_url": "https://untrusted.invalid/fake.zip"}],
+            }))
+            .unwrap()
+        };
+        transport.set(&channel.manifest_url, raw);
+        transport.set(format!("{}.sig", channel.manifest_url), vec![0; 64]);
+        transport.set(&api, json("Unverified"));
+        let now = now_unix().unwrap();
+        assert!(hub.check_at(true, true, now));
+        assert_eq!(wait_idle(&hub).state, State::Error as u8);
+        assert_eq!(transport.calls(), 2); // no API request before signature validation
+        transport.set(format!("{}.sig", channel.manifest_url), sig);
+
+        transport.set(&api, json("## Changes\r\n• Fix\t\u{7}\r\n\r\n---\r\n\r\n### GPLv3 Corresponding Source\r\nHidden notice"));
+        assert!(hub.check_at(true, true, now));
+        let status = wait_idle(&hub);
+        assert_eq!(status.state, State::Available as u8);
+        assert_eq!(status.notes, "## Changes\n• Fix");
+        assert_eq!(status.available_version, version);
+        assert_eq!(status.package_size, zip.len() as u64);
+        assert_eq!(
+            status.release_url,
+            format!("https://github.com/cinornu/Rusty-Plumber/releases/tag/v{version}")
+        );
+
+        transport.set_err(&api, "HTTP 403");
+        assert!(hub.check_at(true, true, now));
+        let status = wait_idle(&hub);
+        assert_eq!(status.state, State::Available as u8);
+        assert_eq!(status.notes, manifest.notes);
+        assert!(status.detail.is_empty());
+        for response in [
+            b"not JSON".to_vec(),
+            json(""),
+            json("---\n\n### GPLv3 Corresponding Source\nOnly GPL"),
+            vec![b'x'; 65_537],
+        ] {
+            transport.set(&api, response);
+            assert!(hub.check_at(true, true, now));
+            assert_eq!(wait_idle(&hub).notes, manifest.notes);
+        }
+
+        let long = "한".repeat(NOTES_LIMIT / 3);
+        transport.set(&api, json(&(long.clone() + "한")));
+        assert!(hub.check_at(true, true, now));
+        assert_eq!(wait_idle(&hub).notes, long);
+        hub.state.lock().unwrap().release.as_mut().unwrap().version = "../../bad".into();
+        assert!(hub.status().release_url.is_empty());
+    }
+
+    #[test]
+    fn windows_helper_relaunches_only_after_success_and_unlock() {
+        let (before, relaunch) = WINDOWS_HELPER
+            .split_once("if ($env:RP_UPDATE_RELAUNCH -eq '1') {")
+            .unwrap();
+        assert_eq!(WINDOWS_HELPER.matches("RP_UPDATE_RELAUNCH").count(), 1);
+        let (_, rollback_and_cleanup) = before.rsplit_once("Write-Journal 'pending_boot'").unwrap();
+        let (_, cleanup) = rollback_and_cleanup.rsplit_once("    exit 1\n}\n").unwrap();
+        assert!(
+            cleanup
+                .trim_end()
+                .ends_with("} finally {\n    $lock.Dispose()\n}")
+        );
+        assert!(relaunch.contains(
+            "[IO.Path]::Combine($app, 'rusty-plumber.exe')\n    Check-Entry $psi.FileName"
+        ));
+        assert!(relaunch.contains("$psi.WorkingDirectory = $app"));
+        assert!(relaunch.contains("[Diagnostics.Process]::Start($psi)"));
+    }
+
+    #[test]
     fn t19_unconfigured_and_first_run_and_three_modes_and_offline() {
         let v_next = next_version(1);
         let dir = tempfile::tempdir().unwrap();
@@ -5445,12 +5659,36 @@ mod tests {
         assert!(hub.cancel_staged_update());
         assert_eq!(hub.status().state, State::Idle as u8);
 
-        // Mode 2 auto-download -> switching 2 -> 1 revokes auto-staged update (H2).
+        // Weekly checks only offer the update; no package request is made.
         hub.set_config(2, 0, 0);
+        let prior_calls = transport.calls();
         assert!(hub.check_at(true, true, base_now - 5_000));
         let st = wait_idle(&hub);
-        assert_eq!(st.state, State::Staged as u8);
-        hub.set_config(1, st.last_check, st.last_attempt);
+        assert_eq!(st.state, State::Available as u8);
+        assert_eq!(transport.calls() - prior_calls, 3); // manifest, signature, release notes
+        assert!(!update_dir(dir.path()).unwrap().join("staged").exists());
+
+        // A weekly interval cannot authorize a staged automatic update from an older build (H2).
+        let (release, job_id) = {
+            let state = hub.state.lock().unwrap();
+            (state.release.clone().unwrap(), state.job_id)
+        };
+        assert!(
+            stage_release_committed(
+                dir.path(),
+                &channel,
+                &release,
+                StageOrigin::Auto,
+                transport.as_ref(),
+                &hub.state,
+                job_id,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .is_some()
+        );
+        assert_eq!(hub.status().state, State::Staged as u8);
+        hub.set_config(2, st.last_check, st.last_attempt);
         assert_eq!(hub.status().state, State::Available as u8);
         assert!(!update_dir(dir.path()).unwrap().join("staged").exists());
 
@@ -7068,7 +7306,7 @@ mod tests {
         let state = wait_idle(&hub);
         assert_eq!(state.state, State::Available as u8);
         assert!(state.detail.contains("automatic installation is disabled"));
-        assert_eq!(transport.calls(), 2);
+        assert_eq!(transport.calls(), 3); // manifest, signature, release notes; no package
         assert!(!dir.join("staged").exists());
         assert_eq!(
             fs::read(dir.join("failed-version.json")).unwrap(),
@@ -7553,7 +7791,7 @@ mod tests {
         transport.set(format!("{}.sig", channel.manifest_url), sig.clone());
         transport.set(&manifest.packages[0].url, zip.clone());
 
-        // 1. check_at (manual trigger while mode=2 & settings_readonly=true) must stop at Available, not auto-download.
+        // 1. Read-only settings block scheduled checks, but not explicitly requested checks.
         let hub = UpdateHub::new_with_app_dir(
             root.clone(),
             None,
@@ -7563,6 +7801,7 @@ mod tests {
         );
         hub.set_config(2, 0, 0);
         hub.mark_settings_readonly();
+        assert!(!hub.check_at(false, true, 1_900_000_000));
         assert!(hub.check_at(true, true, 1_900_000_000));
         wait_idle(&hub);
         assert_eq!(hub.status().state, State::Available as u8);

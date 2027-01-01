@@ -13,6 +13,7 @@
 #include "hostkeys.h"
 #include "workspace.h"
 #include "ai.h"
+#include "update.h"
 #include <QScopeGuard>
 #include <atomic>
 #include <mutex>
@@ -124,7 +125,7 @@ class Window final : public QMainWindow {
     QPointer<Window> origin;
     QByteArray mainGeometry;
     QAction *reconnect, *stop, *save, *previous, *favorite, *search, *splitAction,
-        *securityMenuAction, *settingsMenuAction;
+        *securityMenuAction, *settingsMenuAction, *updateAction = nullptr;
     QPointer<QSplitter> emptySplitGroup;
     QPointer<SplitPicker> splitPicker;
     QPointer<TutorialOverlay> tutorial;
@@ -1127,16 +1128,22 @@ class Window final : public QMainWindow {
         }
         setStatusWidget(aiStatus, aiText, aiTip.trimmed(), showAi);
         const auto upd = desk.updater->status();
-        if (upd.state == 3)
-            setStatusWidget(updateStatus,
-                            UiText::tr("Update available: v%1").arg(qs(upd.available_version)),
-                            qs(upd.notes).trimmed().left(320));
-        else if (upd.state == 5 && upd.can_self_install)
-            setStatusWidget(updateStatus,
-                            UiText::tr("Update v%1 ready on exit").arg(qs(upd.available_version)),
-                            translatedMessage(qs(upd.detail)));
-        else
-            setStatusWidget(updateStatus, {}, {}, false);
+        setStatusWidget(updateStatus, {}, {}, false);
+        if (updateAction) {
+            const bool showUpdate =
+                !floating && (upd.state == 3 || upd.state == 4 ||
+                              (upd.state == 5 && upd.can_self_install));
+            updateAction->setVisible(showUpdate);
+            if (showUpdate) {
+                const QString ver = qs(upd.available_version);
+                const QString tip =
+                    upd.state == 4 ? UiText::tr("Downloading...")
+                    : upd.state == 5
+                        ? UiText::tr("Ready to apply on exit: v%1").arg(ver)
+                        : UiText::tr("Update available: v%1").arg(ver);
+                updateAction->setToolTip(tip);
+            }
+        }
         updateAiSharingUi();
     }
     void updateAiSharingUi() {
@@ -1345,7 +1352,11 @@ class Window final : public QMainWindow {
                     p->recovered->setFont(p->term->font());
             }
             updateLogTimer();
-            desk.updater->set_config(quint8(desk.config["update_mode"].toInt(1)),
+            const int checkInterval =
+                desk.config.contains("update_check_interval")
+                    ? desk.config["update_check_interval"].toInt(1)
+                    : (desk.config["update_mode"].toInt(1) == 0 ? 0 : 1);
+            desk.updater->set_config(quint8(qBound(0, checkInterval, 2)),
                                      desk.config["last_update_check"].toInteger(0),
                                      desk.config["last_update_attempt"].toInteger(0));
             desk.updater->set_channel(
@@ -1455,8 +1466,59 @@ class Window final : public QMainWindow {
             }
             if (!desk.aiPromptOpen && (isActiveWindow() || desk.opened.value(0) == this))
                 desk.scheduleAiPrompt(this);
+            if (!selfTest && !floating && !tutorial && !desk.updatePromptOpen && upd.state == 3 &&
+                !upd.available_version.empty() &&
+                (isActiveWindow() || desk.opened.value(0) == this)) {
+                const QString ver = qs(upd.available_version);
+                const QString skipped = desk.config["update_skipped_version"].toString();
+                if (ver != desk.promptedUpdateVersion && ver != skipped) {
+                    desk.promptedUpdateVersion = ver;
+                    QTimer::singleShot(0, this, [this] {
+                        if (!modalDialogOpen() && !tutorial && !desk.updatePromptOpen)
+                            openUpdateDialog(false);
+                    });
+                }
+            }
         }
         lastFullSync.start();
+    }
+    std::pair<int, int> activeUpdateCounts() const {
+        ExitSummary summary;
+        for (auto *w : desk.opened) {
+            if (!w)
+                continue;
+            for (auto *p : w->pages)
+                summary.count(p->term->phase, p->files->transferring);
+        }
+        return {summary.active, summary.transfers};
+    }
+    void openUpdateDialog(bool) {
+        if (desk.updatePromptOpen)
+            return;
+        const auto st = desk.updater->status();
+        if (st.state != 3 && st.state != 4 && st.state != 5)
+            return;
+        desk.updatePromptOpen = true;
+        auto guard = qScopeGuard([this] { desk.updatePromptOpen = false; });
+        const auto outcome =
+            showUpdateDialog(this, *desk.updater, st, [this] { return activeUpdateCounts(); });
+        if (outcome == UpdateDialogOutcome::SkipVersion && !st.available_version.empty()) {
+            const QString ver = qs(st.available_version);
+            desk.config["update_skipped_version"] = ver;
+            desk.promptedUpdateVersion = ver;
+            try {
+                store_settings(rs(desk.root),
+                               rs(QString::fromUtf8(QJsonDocument(desk.config).toJson())));
+            } catch (const std::exception &) {
+            }
+        } else if (outcome == UpdateDialogOutcome::ApplyAndRelaunch) {
+            desk.relaunchAfterUpdate = true;
+            desk.updateRestarting = true;
+            qApp->quit();
+        } else if (outcome == UpdateDialogOutcome::ApplyOnExit) {
+            desk.relaunchAfterUpdate = false;
+        }
+        renderStatus();
     }
 
   public:
@@ -1551,7 +1613,8 @@ class Window final : public QMainWindow {
                           &*desk.updater,
                           {[this] { return desk.accounts.vault->initialized(); },
                            [this](QWidget *p) { desk.accounts.changeMasterPassword(p); },
-                           [this](QWidget *p) { desk.accounts.deleteMasterPassword(p); }})) {
+                           [this](QWidget *p) { desk.accounts.deleteMasterPassword(p); }},
+                          [this] { openUpdateDialog(true); })) {
                 desk.languages.select(desk.config["language"].toString());
                 desk.accounts.setMinutes(desk.config["lock_minutes"].toInt());
                 ++desk.settings;
@@ -1560,8 +1623,19 @@ class Window final : public QMainWindow {
             }
         });
         prefs->setObjectName("preferences");
+        updateAction =
+            action(QT_TRANSLATE_NOOP("UiText", "Update now"), Tool::Update,
+                   [this] { openUpdateDialog(true); });
+        updateAction->setObjectName("updateNowAction");
+        updateAction->setVisible(false);
         ui = buildLayout(*this, captions,
                          {add, reconnect, stop, save, search, previous, favorite, splitAction, prefs});
+        auto *toolbarSpacer = new QWidget(ui.tools);
+        toolbarSpacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        ui.tools->addWidget(toolbarSpacer);
+        ui.tools->addAction(updateAction);
+        if (auto *updBtn = ui.tools->widgetForAction(updateAction))
+            updBtn->setObjectName("updateNowButton");
         auto security = captions.bind(menuBar()->addMenu(QString()),
                                       QT_TRANSLATE_NOOP("UiText", "Security"), "title");
         security->setObjectName("securityMenu");
@@ -2096,7 +2170,7 @@ class Window final : public QMainWindow {
         return dialog.exec() == QMessageBox::Yes;
     }
     void closeEvent(QCloseEvent *e) override {
-        if (desk.quitting) {
+        if (desk.quitting || desk.updateRestarting) {
             e->accept();
             return;
         }
@@ -2456,7 +2530,11 @@ int32_t run_ui(bool test, bool safe) {
         return window.check() ? 0 : 1;
     }
 #endif
-    desk.updater->set_config(quint8(cfg["update_mode"].toInt(1)),
+    const int initialCheckInterval =
+        cfg.contains("update_check_interval")
+            ? cfg["update_check_interval"].toInt(1)
+            : (cfg["update_mode"].toInt(1) == 0 ? 0 : 1);
+    desk.updater->set_config(quint8(qBound(0, initialCheckInterval, 2)),
                              cfg["last_update_check"].toInteger(0),
                              cfg["last_update_attempt"].toInteger(0));
     desk.updater->set_log_dir(rs(cfg["log_dir"].toString()));
@@ -2499,6 +2577,14 @@ int32_t run_ui(bool test, bool safe) {
     desk.updater->confirm_healthy_startup();
     if (cfg["complete"].toBool())
         desk.updater->check_updates(false, true);
+    QTimer updateCheckTimer;
+    updateCheckTimer.setInterval(3600 * 1000);
+    QObject::connect(&updateCheckTimer, &QTimer::timeout, &app, [&desk] {
+        if (desk.config["complete"].toBool())
+            desk.updater->check_updates(false, true);
+    });
+    if (cfg["complete"].toBool())
+        updateCheckTimer.start();
     QObject::connect(&app, &QCoreApplication::aboutToQuit, &app, [&] {
         if (!desk.quitting) {
             desk.quitting = true;
@@ -2516,7 +2602,10 @@ int32_t run_ui(bool test, bool safe) {
             desk.checkpoint(true);
         }
         desk.finishWrite();
-        desk.updater->apply_staged_on_exit();
+        if (desk.relaunchAfterUpdate)
+            desk.updater->apply_staged_and_relaunch();
+        else
+            desk.updater->apply_staged_on_exit();
     });
     auto code = app.exec();
     QList<Window *> remaining;

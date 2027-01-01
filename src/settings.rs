@@ -6,6 +6,7 @@ use std::{
 
 const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
 const MAX_APP_VERSION_BYTES: usize = 32;
+const MAX_SKIPPED_VERSION_BYTES: usize = 32;
 const MAX_LANGUAGE_BYTES: usize = 16;
 const MAX_FONT_BYTES: usize = 256;
 const MAX_SHORTCUT_BYTES: usize = 64;
@@ -61,6 +62,8 @@ struct Settings {
     ai_mcp_local_destination: bool,
     ai_mcp_client_name: String,
     update_mode: u8,
+    update_check_interval: u8,
+    update_skipped_version: String,
     update_channel: String,
     last_update_check: i64,
     last_update_attempt: i64,
@@ -111,6 +114,8 @@ impl Default for Settings {
             ai_mcp_local_destination: false,
             ai_mcp_client_name: String::new(),
             update_mode: 1,
+            update_check_interval: 1,
+            update_skipped_version: String::new(),
             update_channel: crate::update::default_channel().into(),
             last_update_check: 0,
             last_update_attempt: 0,
@@ -218,6 +223,9 @@ impl Settings {
             || !(64..=65536).contains(&self.memory_warning_mib)
             || self.workspace_mode > 3
             || self.update_mode > 2
+            || self.update_check_interval > 2
+            || self.update_skipped_version.len() > MAX_SKIPPED_VERSION_BYTES
+            || self.update_skipped_version.chars().any(char::is_control)
             || !matches!(self.update_channel.as_str(), "stable" | "beta")
             || self.last_update_check < 0
             || self.last_update_attempt < 0
@@ -279,7 +287,16 @@ pub fn load_settings(root: String) -> io::Result<String> {
             }
             let text = String::from_utf8(bytes)
                 .map_err(|_| io::Error::other("Invalid UTF-8 in settings"))?;
-            toml::from_str(&text).map_err(|_| io::Error::other("Invalid TOML"))?
+            let table: toml::Table =
+                toml::from_str(&text).map_err(|_| io::Error::other("Invalid TOML"))?;
+            let has_interval = table.contains_key("update_check_interval");
+            let mut settings: Settings = table
+                .try_into()
+                .map_err(|_| io::Error::other("Invalid TOML"))?;
+            if !has_interval {
+                settings.update_check_interval = u8::from(settings.update_mode != 0);
+            }
+            settings
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Settings::default(),
         Err(e) => return Err(e),
@@ -291,6 +308,7 @@ pub fn store_settings(root: String, data: String) -> io::Result<()> {
     let mut s: Settings = serde_json::from_str(&data)?;
     s.app_version = env!("CARGO_PKG_VERSION").into();
     s.validate()?;
+    s.update_mode = u8::from(s.update_check_interval != 0);
     let path = crate::paths::settings_write_path(Path::new(&root));
     write_settings_file(&path, &s)
 }
@@ -553,6 +571,7 @@ fn update_settings_default_validate_and_roundtrip() {
     );
     for mode in 0..=2 {
         s.update_mode = mode;
+        s.update_check_interval = mode;
         s.last_update_check = 1_800_000_000 + i64::from(mode);
         s.last_update_attempt = 1_800_000_100 + i64::from(mode);
         store_settings(root.clone(), serde_json::to_string(&s).unwrap()).unwrap();
@@ -560,10 +579,16 @@ fn update_settings_default_validate_and_roundtrip() {
         assert_eq!(
             (
                 loaded.update_mode,
+                loaded.update_check_interval,
                 loaded.last_update_check,
                 loaded.last_update_attempt
             ),
-            (mode, s.last_update_check, s.last_update_attempt)
+            (
+                u8::from(mode != 0),
+                mode,
+                s.last_update_check,
+                s.last_update_attempt
+            )
         );
     }
     s.update_mode = 3;
@@ -574,6 +599,59 @@ fn update_settings_default_validate_and_roundtrip() {
     s.last_update_check = 0;
     s.last_update_attempt = -1;
     assert!(store_settings(root, serde_json::to_string(&s).unwrap()).is_err());
+}
+
+#[test]
+fn legacy_update_settings_migrate_without_overriding_explicit_intervals() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let path = crate::paths::settings_write_path(dir.path());
+    let load = || serde_json::from_str::<Settings>(&load_settings(root.clone()).unwrap()).unwrap();
+    assert_eq!(load().update_check_interval, 1);
+    assert!(load().update_skipped_version.is_empty());
+    for version in ["0.1.4", "0.1.5"] {
+        for (legacy, expected) in [(0, 0), (1, 1), (2, 1)] {
+            std::fs::write(
+                &path,
+                format!("app_version = \"{version}\"\nupdate_mode = {legacy}\n"),
+            )
+            .unwrap();
+            assert_eq!(load().update_check_interval, expected);
+        }
+    }
+    std::fs::write(&path, "update_mode = 0\nupdate_check_interval = 2\n").unwrap();
+    assert_eq!(load().update_check_interval, 2);
+    std::fs::write(&path, "update_mode = 2\nupdate_check_interval = 0\n").unwrap();
+    assert_eq!(load().update_check_interval, 0);
+    for invalid in ["3", "-1", "\"1\""] {
+        std::fs::write(&path, format!("update_check_interval = {invalid}\n")).unwrap();
+        assert!(load_settings(root.clone()).is_err());
+    }
+    let bad = Settings {
+        update_check_interval: 3,
+        ..Settings::default()
+    };
+    assert!(store_settings(root, serde_json::to_string(&bad).unwrap()).is_err());
+}
+
+#[test]
+fn skipped_update_version_bounds_and_roundtrip() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let mut s = Settings {
+        update_skipped_version: "é".repeat(16),
+        ..Settings::default()
+    };
+    store_settings(root.clone(), serde_json::to_string(&s).unwrap()).unwrap();
+    let loaded: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
+    assert_eq!(loaded.update_skipped_version, s.update_skipped_version);
+    for invalid in ["é".repeat(16) + "a", "0.1.6\n".into(), "\u{85}".into()] {
+        s.update_skipped_version = invalid;
+        assert!(store_settings(root.clone(), serde_json::to_string(&s).unwrap()).is_err());
+        let path = crate::paths::settings_write_path(dir.path());
+        std::fs::write(path, toml::to_string(&s).unwrap()).unwrap();
+        assert!(load_settings(root.clone()).is_err());
+    }
 }
 
 #[test]

@@ -224,6 +224,7 @@ mod ffi {
         state: u8,
         current_version: String,
         available_version: String,
+        release_url: String,
         notes: String,
         package_size: u64,
         last_check: i64,
@@ -268,6 +269,7 @@ mod ffi {
         fn download_update(self: &UpdateHub) -> bool;
         fn cancel_staged_update(self: &UpdateHub) -> bool;
         fn apply_staged_on_exit(self: &UpdateHub) -> bool;
+        fn apply_staged_and_relaunch(self: &UpdateHub) -> bool;
         fn status(self: &UpdateHub) -> UpdateStatus;
 
         fn host_keys(root: String, known: Sites) -> Result<HostKeys>;
