@@ -26,29 +26,28 @@ inline bool isTrustedReleaseTagUrl(const QString &url) {
 
 enum class UpdateRestartChoice { Cancel, CloseAndUpdate, UpdateOnExit };
 
-inline UpdateRestartChoice confirmUpdateRestart(QWidget *parent, int activeSessions,
-                                                int activeTransfers) {
-    if (activeSessions <= 0 && activeTransfers <= 0)
+inline UpdateRestartChoice confirmUpdateRestart(QWidget *parent, const QString &availableVer,
+                                                int openSessions, int activeTransfers) {
+    if (openSessions <= 0 && activeTransfers <= 0)
         return UpdateRestartChoice::CloseAndUpdate;
     QDialog d(parent);
     d.setObjectName("updateRestartDialog");
-    d.setWindowTitle(UiText::tr("Update"));
+    d.setWindowTitle(UiText::tr("Update", "update"));
     d.setMinimumWidth(420);
     auto *layout = new QVBoxLayout(&d);
     layout->setContentsMargins(18, 16, 18, 16);
     layout->setSpacing(10);
 
     auto *msg = new QLabel(
-        UiText::tr("Updating now will close active sessions and restart Rusty Plumber."), &d);
+        UiText::tr("To apply update v%1, the app must restart.\n%2 open session(s) will be closed "
+                   "and unsaved logs will be discarded.")
+            .arg(availableVer)
+            .arg(openSessions),
+        &d);
+    msg->setObjectName("updateRestartMessage");
+    msg->setTextFormat(Qt::PlainText);
     msg->setWordWrap(true);
     layout->addWidget(msg);
-
-    if (activeSessions > 0) {
-        auto *sessLbl = new QLabel(UiText::tr("Active sessions: %1").arg(activeSessions), &d);
-        sessLbl->setObjectName("updateActiveSessions");
-        sessLbl->setTextFormat(Qt::PlainText);
-        layout->addWidget(sessLbl);
-    }
     if (activeTransfers > 0) {
         auto *xferLbl =
             new QLabel(UiText::tr("Active file transfers: %1").arg(activeTransfers), &d);
@@ -98,7 +97,7 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
                                             bool allowExternalOpen = true) {
     QDialog d(parent);
     d.setObjectName("updateAvailableDialog");
-    d.setWindowTitle(UiText::tr("Update available"));
+    d.setWindowTitle(UiText::tr("Update available", "update"));
     d.setMinimumWidth(480);
 
     auto *layout = new QVBoxLayout(&d);
@@ -111,25 +110,28 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
     const QString releaseUrl = qs(initial.release_url);
     const bool canSelfInstall = initial.can_self_install;
 
-    auto *heading = new QLabel(UiText::tr("New version: v%1").arg(availableVer), &d);
+    auto *heading =
+        new QLabel(UiText::tr("Rusty Plumber v%1 is available.").arg(availableVer), &d);
     heading->setObjectName("updateDialogHeading");
     heading->setTextFormat(Qt::PlainText);
     heading->setStyleSheet(QStringLiteral("font-weight: 700; font-size: 14px;"));
     layout->addWidget(heading);
 
-    QString metaText = UiText::tr("Current version: v%1").arg(curVer);
-    if (initial.package_size > 0) {
-        metaText += QStringLiteral(" · ") +
-                    UiText::tr("Package size: %1").arg(formatUpdatePackageSize(initial.package_size));
-    }
+    QString metaText = initial.package_size > 0
+                           ? UiText::tr("Current: v%1 · New: v%2 (%3)")
+                                 .arg(curVer, availableVer,
+                                      formatUpdatePackageSize(initial.package_size))
+                           : UiText::tr("Current: v%1 · New: v%2").arg(curVer, availableVer);
     auto *metaLabel = new QLabel(metaText, &d);
     metaLabel->setObjectName("updateDialogMeta");
     metaLabel->setTextFormat(Qt::PlainText);
     layout->addWidget(metaLabel);
 
     auto *hintLabel = new QLabel(
-        canSelfInstall ? UiText::tr("Updating now will download the update and restart Rusty Plumber.")
-                       : UiText::tr("Open the GitHub Release page to download this version."),
+        canSelfInstall ? UiText::tr("When updating, the app downloads the package, closes, applies "
+                                    "the new version, and restarts.")
+                       : UiText::tr("Automatic updates are not supported in this environment. "
+                                    "Please download and apply the file manually."),
         &d);
     hintLabel->setWordWrap(true);
     layout->addWidget(hintLabel);
@@ -165,10 +167,10 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
 
     auto *box = new QDialogButtonBox(&d);
     auto *primaryBtn = box->addButton(
-        canSelfInstall ? UiText::tr("Update now") : UiText::tr("Download"),
+        canSelfInstall ? UiText::tr("Update now") : UiText::tr("Download", "update"),
         QDialogButtonBox::AcceptRole);
     primaryBtn->setObjectName(canSelfInstall ? "updateDialogNow" : "updateDialogDownload");
-    auto *laterBtn = box->addButton(UiText::tr("Later"), QDialogButtonBox::RejectRole);
+    auto *laterBtn = box->addButton(UiText::tr("Later", "update"), QDialogButtonBox::RejectRole);
     laterBtn->setObjectName("updateDialogLater");
     auto *skipBtn = box->addButton(UiText::tr("Skip this version"), QDialogButtonBox::ActionRole);
     skipBtn->setObjectName("updateDialogSkip");
@@ -182,6 +184,23 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
     auto *poll = new QTimer(&d);
     poll->setInterval(150);
     bool handlingStaged = false;
+    bool cancelledDownload = false;
+
+    auto setDownloadingUi = [&](bool downloading) {
+        if (downloading) {
+            statusLabel->setText(UiText::tr("Downloading and verifying package..."));
+            statusLabel->show();
+            bar->show();
+            primaryBtn->setEnabled(false);
+            skipBtn->setEnabled(false);
+            laterBtn->setText(UiText::tr("Cancel"));
+        } else {
+            bar->hide();
+            primaryBtn->setEnabled(true);
+            skipBtn->setEnabled(true);
+            laterBtn->setText(UiText::tr("Later", "update"));
+        }
+    };
 
     auto handleStaged = [&] {
         if (handlingStaged)
@@ -189,10 +208,12 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
         handlingStaged = true;
         poll->stop();
         bar->hide();
-        statusLabel->setText(UiText::tr("Update ready. Restarting to apply..."));
+        laterBtn->setText(UiText::tr("Later", "update"));
+        statusLabel->setText(
+            UiText::tr("Package verification complete. Closing the app to apply the update."));
         statusLabel->show();
         const auto counts = activeCounts ? activeCounts() : std::pair<int, int>{0, 0};
-        const auto choice = confirmUpdateRestart(&d, counts.first, counts.second);
+        const auto choice = confirmUpdateRestart(&d, availableVer, counts.first, counts.second);
         if (choice == UpdateRestartChoice::CloseAndUpdate) {
             outcome = UpdateDialogOutcome::ApplyAndRelaunch;
             d.accept();
@@ -213,35 +234,24 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
     auto syncProgress = [&] {
         const auto st = updater.status();
         if (st.state == 4) {
-            statusLabel->setText(UiText::tr("Downloading..."));
-            statusLabel->show();
-            bar->show();
-            primaryBtn->setEnabled(false);
-            skipBtn->setEnabled(false);
+            setDownloadingUi(true);
         } else if (st.state == 5) {
             handleStaged();
         } else if (st.state == 6) {
             poll->stop();
-            bar->hide();
-            statusLabel->setText(translatedMessage(qs(st.detail)));
+            setDownloadingUi(false);
+            statusLabel->setText(
+                UiText::tr("Update failed: %1").arg(translatedMessage(qs(st.detail))));
             statusLabel->show();
-            primaryBtn->setEnabled(true);
-            skipBtn->setEnabled(true);
         } else if (!st.busy) {
             poll->stop();
-            bar->hide();
-            primaryBtn->setEnabled(true);
-            skipBtn->setEnabled(true);
+            setDownloadingUi(false);
         }
     };
     QObject::connect(poll, &QTimer::timeout, &d, syncProgress);
 
     if (initial.state == 4) {
-        statusLabel->setText(UiText::tr("Downloading..."));
-        statusLabel->show();
-        bar->show();
-        primaryBtn->setEnabled(false);
-        skipBtn->setEnabled(false);
+        setDownloadingUi(true);
         poll->start();
     } else if (initial.state == 5 && canSelfInstall) {
         statusLabel->setText(UiText::tr("Ready to apply on exit: v%1").arg(availableVer));
@@ -250,39 +260,60 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
 
     QObject::connect(primaryBtn, &QPushButton::clicked, &d, [&] {
         if (!canSelfInstall) {
-            if (isTrustedReleaseTagUrl(releaseUrl) && allowExternalOpen)
-                QDesktopServices::openUrl(QUrl(releaseUrl));
+            if (!isTrustedReleaseTagUrl(releaseUrl)) {
+                statusLabel->setText(UiText::tr("Update failed: %1").arg(releaseUrl));
+                statusLabel->show();
+                return;
+            }
+            if (allowExternalOpen && !QDesktopServices::openUrl(QUrl(releaseUrl))) {
+                statusLabel->setText(UiText::tr("Update failed: %1").arg(releaseUrl));
+                statusLabel->show();
+                return;
+            }
             outcome = UpdateDialogOutcome::OpenedDownload;
             d.accept();
             return;
         }
         const auto cur = updater.status();
-        if (cur.state == 5 || initial.state == 5) {
+        if (cur.available_version != initial.available_version) {
+            poll->stop();
+            setDownloadingUi(false);
+            statusLabel->setText(UiText::tr("Update failed: %1").arg(qs(cur.available_version)));
+            statusLabel->show();
+            return;
+        }
+        if (cur.state == 5) {
             handleStaged();
             return;
         }
         if (updater.download_update()) {
-            statusLabel->setText(UiText::tr("Downloading..."));
-            statusLabel->show();
-            bar->show();
-            primaryBtn->setEnabled(false);
-            skipBtn->setEnabled(false);
+            setDownloadingUi(true);
             poll->start();
         } else {
             const auto errSt = updater.status();
-            if (!errSt.detail.empty()) {
-                statusLabel->setText(translatedMessage(qs(errSt.detail)));
-                statusLabel->show();
-            }
+            statusLabel->setText(
+                UiText::tr("Update failed: %1").arg(translatedMessage(qs(errSt.detail))));
+            statusLabel->show();
         }
     });
     QObject::connect(laterBtn, &QPushButton::clicked, &d, [&] {
+        if (updater.status().state == 4) {
+            cancelledDownload = true;
+            updater.cancel_staged_update();
+        }
         outcome = UpdateDialogOutcome::Later;
         d.reject();
     });
     QObject::connect(skipBtn, &QPushButton::clicked, &d, [&] {
         outcome = UpdateDialogOutcome::SkipVersion;
         d.reject();
+    });
+    QObject::connect(&d, &QDialog::rejected, &d, [&] {
+        if (!cancelledDownload && outcome == UpdateDialogOutcome::Later &&
+            updater.status().state == 4) {
+            cancelledDownload = true;
+            updater.cancel_staged_update();
+        }
     });
 
     d.exec();

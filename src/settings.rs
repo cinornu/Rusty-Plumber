@@ -275,7 +275,7 @@ pub fn load_settings(root: String) -> io::Result<String> {
     let path = crate::paths::settings_read_path(Path::new(&root));
     crate::paths::check_directory(path.parent().unwrap())?;
     crate::paths::check_entry(&path)?;
-    let s: Settings = match std::fs::File::open(&path) {
+    let mut s: Settings = match std::fs::File::open(&path) {
         Ok(file) => {
             if !file.metadata()?.is_file() {
                 return Err(io::Error::other("Invalid settings file"));
@@ -302,6 +302,7 @@ pub fn load_settings(root: String) -> io::Result<String> {
         Err(e) => return Err(e),
     };
     s.validate()?;
+    s.update_mode = u8::from(s.update_check_interval != 0);
     Ok(serde_json::to_string(&s)?)
 }
 pub fn store_settings(root: String, data: String) -> io::Result<()> {
@@ -616,13 +617,21 @@ fn legacy_update_settings_migrate_without_overriding_explicit_intervals() {
                 format!("app_version = \"{version}\"\nupdate_mode = {legacy}\n"),
             )
             .unwrap();
-            assert_eq!(load().update_check_interval, expected);
+            let s = load();
+            assert_eq!(
+                (s.update_check_interval, s.update_mode),
+                (expected, expected)
+            );
         }
     }
     std::fs::write(&path, "update_mode = 0\nupdate_check_interval = 2\n").unwrap();
-    assert_eq!(load().update_check_interval, 2);
+    let s = load();
+    assert_eq!((s.update_check_interval, s.update_mode), (2, 1));
     std::fs::write(&path, "update_mode = 2\nupdate_check_interval = 0\n").unwrap();
-    assert_eq!(load().update_check_interval, 0);
+    let s = load();
+    assert_eq!((s.update_check_interval, s.update_mode), (0, 0));
+    std::fs::write(&path, "update_mode = 3\n").unwrap();
+    assert!(load_settings(root.clone()).is_err());
     for invalid in ["3", "-1", "\"1\""] {
         std::fs::write(&path, format!("update_check_interval = {invalid}\n")).unwrap();
         assert!(load_settings(root.clone()).is_err());

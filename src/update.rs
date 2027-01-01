@@ -658,6 +658,7 @@ impl CurlTransport {
         dest: &Path,
         max_bytes: u64,
         cancel: &AtomicBool,
+        max_time: &str,
     ) -> io::Result<(u16, Option<String>, u64)> {
         if cancel.load(Ordering::Relaxed) {
             return Err(io::Error::new(
@@ -691,7 +692,7 @@ impl CurlTransport {
                 "--silent",
                 "--show-error",
                 "--max-time",
-                "60",
+                max_time,
                 "--max-filesize",
             ])
             .arg(max_bytes.to_string())
@@ -768,6 +769,12 @@ impl UpdateTransport for CurlTransport {
         cancel: &AtomicBool,
     ) -> io::Result<u64> {
         let mut current_url = url.to_owned();
+        // Display-only release notes must not delay update checks like a package transfer.
+        let max_time = if url.starts_with(GITHUB_RELEASE_API) {
+            "5"
+        } else {
+            "60"
+        };
         for _ in 0..=MAX_REDIRECTS {
             if !channel.trusts_redirect(&current_url) {
                 return Err(io::Error::new(
@@ -775,7 +782,8 @@ impl UpdateTransport for CurlTransport {
                     "Blocked untrusted HTTPS redirect destination",
                 ));
             }
-            let (code, location, count) = Self::single_hop(&current_url, dest, max_bytes, cancel)?;
+            let (code, location, count) =
+                Self::single_hop(&current_url, dest, max_bytes, cancel, max_time)?;
             match code {
                 200 => return Ok(count),
                 301 | 302 | 303 | 307 | 308 => {
@@ -988,26 +996,30 @@ fn fetch_release_notes(
         body: String,
     }
     let ReleaseBody { body } = serde_json::from_slice(&json).ok()?;
+    let mut notes: String = body
+        .replace("\r\n", "\n")
+        .chars()
+        .filter(|&c| {
+            (!c.is_control() || c == '\n')
+                && !matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
+        })
+        .collect();
     let mut offset = 0;
-    let mut summary = body.as_str();
-    for line in body.split_inclusive('\n') {
-        if line.trim() == "### GPLv3 Corresponding Source" {
-            summary = body[..offset].trim_end();
-            if summary == "---" {
-                summary = "";
-            } else if let Some((before, line)) = summary.rsplit_once('\n')
-                && line.trim() == "---"
-            {
-                summary = before.trim_end();
+    for line in notes.split_inclusive('\n') {
+        if line
+            .trim()
+            .eq_ignore_ascii_case("### GPLv3 Corresponding Source")
+        {
+            let mut summary = notes[..offset].trim_end();
+            let last_line = summary.rfind('\n').map_or(0, |i| i + 1);
+            if matches!(summary[last_line..].trim(), "---" | "***" | "___") {
+                summary = summary[..last_line].trim_end();
             }
+            notes.truncate(summary.len());
             break;
         }
         offset += line.len();
     }
-    let mut notes: String = summary
-        .chars()
-        .filter(|&c| !c.is_control() || c == '\n')
-        .collect();
     notes.truncate(notes.floor_char_boundary(NOTES_LIMIT));
     (!notes.trim().is_empty()).then_some(notes)
 }
@@ -3192,7 +3204,7 @@ impl UpdateHub {
         if state.recovery_blocked || journal_exists(&self.root) {
             return false;
         }
-        if !state.complete || state.phase != State::Available {
+        if !state.complete || !matches!(state.phase, State::Available | State::Error) {
             return false;
         }
         let Some(release) = state.release.clone() else {
@@ -3347,20 +3359,17 @@ impl UpdateHub {
     }
 
     fn apply_staged_internal(&self, relaunch: bool) -> bool {
-        if self.exit_apply_attempted.swap(true, Ordering::SeqCst) {
-            return false;
-        }
         let mut state = self.state.lock().unwrap();
-        if state.phase == State::Downloading {
+        if !relaunch && state.phase == State::Downloading {
             state.job_id = state.job_id.wrapping_add(1);
             state.cancel_flag.store(true, Ordering::Relaxed);
             return false;
         }
-        if state.recovery_blocked
+        if state.phase != State::Staged
+            || state.recovery_blocked
             || journal_exists(&self.root)
             || !self.can_self_install
             || !state.complete
-            || state.phase != State::Staged
         {
             return false;
         }
@@ -3387,13 +3396,23 @@ impl UpdateHub {
                 }
                 return Err(invalid(reason));
             }
+            if self
+                .exit_apply_attempted
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Ok(false);
+            }
             launch_helper(&self.root, &dir, &release, &files, &log_dir, relaunch)
+                .inspect_err(|_| self.exit_apply_attempted.store(false, Ordering::SeqCst))?;
+            Ok(true)
         })();
         match result {
-            Ok(()) => {
+            Ok(true) => {
                 state.phase = State::Idle;
                 true
             }
+            Ok(false) => false,
             Err(error) => {
                 let msg = error.to_string();
                 state.detail = msg.clone();
@@ -5130,7 +5149,7 @@ try {
         Check-Entry $extract
         [IO.Directory]::Delete($extract, $true)
     }
-} finally {
+} catch {} finally {
     $lock.Dispose()
 }
 if ($env:RP_UPDATE_RELAUNCH -eq '1') {
@@ -5139,6 +5158,9 @@ if ($env:RP_UPDATE_RELAUNCH -eq '1') {
     Check-Entry $psi.FileName
     $psi.WorkingDirectory = $app
     $psi.UseShellExecute = $false
+    foreach ($name in @($psi.EnvironmentVariables.Keys)) {
+        if ($name -like 'RP_UPDATE_*') { $psi.EnvironmentVariables.Remove($name) }
+    }
     [void][Diagnostics.Process]::Start($psi)
 }
 "#;
@@ -5498,13 +5520,85 @@ mod tests {
                     hub.state.lock().unwrap().staged_origin,
                     Some(StageOrigin::Manual)
                 );
+                // The helper is unsupported on Linux and rejects the test executable on Windows.
+                assert!(!hub.apply_staged_and_relaunch());
+                let failure = hub.status();
+                assert_eq!(failure.state, State::Staged as u8);
+                assert!(!failure.detail.is_empty());
                 #[cfg(not(windows))]
-                {
-                    assert!(!hub.apply_staged_and_relaunch());
-                    assert_eq!(hub.status().detail, UNSUPPORTED_INSTALL); // reached the platform helper
-                }
+                assert_eq!(failure.detail, UNSUPPORTED_INSTALL);
+                assert!(!hub.exit_apply_attempted.load(Ordering::SeqCst));
+
+                hub.state.lock().unwrap().detail.clear();
+                assert!(!hub.apply_staged_on_exit());
+                let retry = hub.status();
+                assert_eq!(retry.state, State::Staged as u8);
+                assert_eq!(retry.detail, failure.detail);
+                assert!(!hub.exit_apply_attempted.load(Ordering::SeqCst));
             }
         }
+    }
+
+    #[test]
+    fn relaunch_before_staging_does_not_claim_guard_or_cancel_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, channel) = keypair();
+        let hub = UpdateHub::new_with_install(
+            dir.path().to_path_buf(),
+            Some(channel),
+            true,
+            MockTransport::new(),
+        );
+        assert_eq!(hub.status().state, State::Idle as u8);
+        assert!(!hub.apply_staged_and_relaunch());
+        assert!(!hub.exit_apply_attempted.load(Ordering::SeqCst));
+
+        {
+            let mut state = hub.state.lock().unwrap();
+            state.phase = State::Downloading;
+            state.job_id = 7;
+        }
+        assert!(!hub.apply_staged_and_relaunch());
+        assert!(!hub.exit_apply_attempted.load(Ordering::SeqCst));
+        let state = hub.state.lock().unwrap();
+        assert_eq!(state.phase, State::Downloading);
+        assert_eq!(state.job_id, 7);
+        assert!(!state.cancel_flag.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn failed_download_can_retry_and_stage_without_checking_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (pair, channel) = keypair();
+        let version = next_version(1);
+        let zip = sample_zip_for_target();
+        let manifest = make_manifest_for(&version, TARGET.os, &zip);
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+        let transport = MockTransport::new();
+        transport.set(&channel.manifest_url, raw);
+        transport.set(format!("{}.sig", channel.manifest_url), sig);
+        let package_url = &manifest.packages[0].url;
+        transport.set_err(package_url, "package transfer failed");
+        let hub = UpdateHub::new_with_install(
+            dir.path().to_path_buf(),
+            Some(channel),
+            true,
+            transport.clone(),
+        );
+
+        assert!(hub.check_at(true, true, now_unix().unwrap()));
+        assert_eq!(wait_idle(&hub).state, State::Available as u8);
+        assert!(hub.download_update());
+        let failed = wait_idle(&hub);
+        assert_eq!(failed.state, State::Error as u8);
+        assert_eq!(failed.detail, "package transfer failed");
+        assert_eq!(failed.available_version, version);
+
+        transport.set(package_url, zip);
+        assert!(hub.download_update());
+        let staged = wait_idle(&hub);
+        assert_eq!(staged.state, State::Staged as u8);
+        assert!(staged.detail.is_empty());
     }
 
     #[test]
@@ -5543,7 +5637,13 @@ mod tests {
         assert_eq!(transport.calls(), 2); // no API request before signature validation
         transport.set(format!("{}.sig", channel.manifest_url), sig);
 
-        transport.set(&api, json("## Changes\r\n• Fix\t\u{7}\r\n\r\n---\r\n\r\n### GPLv3 Corresponding Source\r\nHidden notice"));
+        let bidi = "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2066}\u{2067}\u{2068}\u{2069}\u{200E}\u{200F}\u{061C}";
+        transport.set(
+            &api,
+            json(&format!(
+                "## Changes\r\n• {bidi}Fix\t\u{7}\r\n\r\n  ***  \r\n\r\n### gpLv3 cORRESPONDING sOURCE\r\nHidden notice"
+            )),
+        );
         assert!(hub.check_at(true, true, now));
         let status = wait_idle(&hub);
         assert_eq!(status.state, State::Available as u8);
@@ -5555,6 +5655,13 @@ mod tests {
             format!("https://github.com/cinornu/Rusty-Plumber/releases/tag/v{version}")
         );
 
+        transport.set(
+            &api,
+            json("Keep this\r\n \r\n ___\r\n \r\n### gplv3 corresponding source\r\nHidden"),
+        );
+        assert!(hub.check_at(true, true, now));
+        assert_eq!(wait_idle(&hub).notes, "Keep this");
+
         transport.set_err(&api, "HTTP 403");
         assert!(hub.check_at(true, true, now));
         let status = wait_idle(&hub);
@@ -5564,7 +5671,10 @@ mod tests {
         for response in [
             b"not JSON".to_vec(),
             json(""),
+            json(bidi),
             json("---\n\n### GPLv3 Corresponding Source\nOnly GPL"),
+            json("***\r\n\r\n### gplv3 corresponding source\r\nOnly GPL"),
+            json("___\r\n \r\n### GPLV3 CORRESPONDING SOURCE\r\nOnly GPL"),
             vec![b'x'; 65_537],
         ] {
             transport.set(&api, response);
@@ -5591,13 +5701,19 @@ mod tests {
         assert!(
             cleanup
                 .trim_end()
-                .ends_with("} finally {\n    $lock.Dispose()\n}")
+                .ends_with("} catch {} finally {\n    $lock.Dispose()\n}")
         );
         assert!(relaunch.contains(
             "[IO.Path]::Combine($app, 'rusty-plumber.exe')\n    Check-Entry $psi.FileName"
         ));
         assert!(relaunch.contains("$psi.WorkingDirectory = $app"));
-        assert!(relaunch.contains("[Diagnostics.Process]::Start($psi)"));
+        let (before_start, _) = relaunch
+            .split_once("[Diagnostics.Process]::Start($psi)")
+            .unwrap();
+        assert!(before_start.contains("foreach ($name in @($psi.EnvironmentVariables.Keys))"));
+        assert!(before_start.contains(
+            "if ($name -like 'RP_UPDATE_*') { $psi.EnvironmentVariables.Remove($name) }"
+        ));
     }
 
     #[test]

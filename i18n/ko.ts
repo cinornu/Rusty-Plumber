@@ -3019,5 +3019,78 @@ Please review the content carefully before approving.</source>
         <source>Update ready. Restarting to apply...</source>
         <translation>업데이트 준비가 완료되었습니다. 재시작하여 적용합니다...</translation>
     </message>
+    <message>
+        <source>Do not check</source>
+        <comment>update</comment>
+        <translation>확인 안함</translation>
+    </message>
+    <message>
+        <source>Update available</source>
+        <comment>update</comment>
+        <translation>새 업데이트 있음</translation>
+    </message>
+    <message>
+        <source>Rusty Plumber v%1 is available.</source>
+        <translation>Rusty Plumber v%1 버전을 사용할 수 있습니다.</translation>
+    </message>
+    <message>
+        <source>Current: v%1 · New: v%2 (%3)</source>
+        <translation>현재 버전: v%1 · 새 버전: v%2 (%3)</translation>
+    </message>
+    <message>
+        <source>Current: v%1 · New: v%2</source>
+        <translation>현재 버전: v%1 · 새 버전: v%2</translation>
+    </message>
+    <message>
+        <source>When updating, the app downloads the package, closes, applies the new version, and restarts.</source>
+        <translation>업데이트 시 다운로드 후 프로그램을 종료하고, 새로운 버전을 적용하여 재시작합니다.</translation>
+    </message>
+    <message>
+        <source>Automatic updates are not supported in this environment. Please download and apply the file manually.</source>
+        <translation>현재 환경에서는 자동 업데이트가 지원되지 않습니다. 파일을 직접 내려받아 적용해주세요.</translation>
+    </message>
+    <message>
+        <source>Download</source>
+        <comment>update</comment>
+        <translation>다운로드</translation>
+    </message>
+    <message>
+        <source>Later</source>
+        <comment>update</comment>
+        <translation>나중에</translation>
+    </message>
+    <message>
+        <source>Downloading and verifying package...</source>
+        <translation>패키지 다운로드 및 검증 중...</translation>
+    </message>
+    <message>
+        <source>Package verification complete. Closing the app to apply the update.</source>
+        <translation>패키지 검증이 완료되었습니다. 프로그램을 종료 후 업데이트를 진행합니다.</translation>
+    </message>
+    <message>
+        <source>Update failed: %1</source>
+        <translation>업데이트를 실패했습니다. : %1</translation>
+    </message>
+    <message>
+        <source>Update</source>
+        <comment>update</comment>
+        <translation>업데이트</translation>
+    </message>
+    <message>
+        <source>To apply update v%1, the app must restart.
+%2 open session(s) will be closed and unsaved logs will be discarded.</source>
+        <translation>v%1 업데이트를 적용하기 위해 프로그램을 재시작해야합니다.
+열려 있는 세션 %2개가 종료되며 저장되지 않은 로그는 사라집니다.</translation>
+    </message>
+    <message>
+        <source>Failed to start the updater. Rolling back to the previous version.
+%1</source>
+        <translation>업데이터 실행에 실패했습니다. 기존 버전으로 롤백됩니다.
+%1</translation>
+    </message>
+    <message>
+        <source>Wait for the log to finish saving before updating.</source>
+        <translation>로그 저장이 완료된 후 업데이트를 진행해주세요.</translation>
+    </message>
 </context>
 </TS>
