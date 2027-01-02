@@ -2259,6 +2259,11 @@ inline bool Window::check() {
             !addBtn || !savedLoginBtn || !user || !secret || submit->isEnabled() ||
             secret->echoMode() != QLineEdit::NoEcho || secret->accessibleName() != "비밀번호")
             return uiCheckFailed(__LINE__);
+        auto signInForm = signIn.findChild<QFormLayout *>("signInForm");
+        auto signInChecks = signIn.findChild<QVBoxLayout *>("signInChecks");
+        if (!signInForm || signInForm->horizontalSpacing() != 5 ||
+            signInForm->verticalSpacing() != 5 || !signInChecks || signInChecks->spacing() != 5)
+            return uiCheckFailed(__LINE__);
         // Locked state: padlock icon visible, > toggle hidden
         signIn.show();
         QApplication::processEvents();

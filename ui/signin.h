@@ -92,9 +92,9 @@ class SignIn final : public QDialog {
         toggleBtn->style()->polish(toggleBtn);
         if (layout())
             layout()->activate();
-        const QSize targetSize = on ? QSize(760, qMax(316, sizeHint().height()))
-                                    : QSize(hasToggle ? 446 : 420, qMax(296, sizeHint().height()));
-        setMinimumSize(on ? QSize(720, 300) : QSize(hasToggle ? 430 : 405, 280));
+        const QSize targetSize = on ? QSize(760, qMax(276, sizeHint().height()))
+                                    : QSize(hasToggle ? 446 : 420, qMax(256, sizeHint().height()));
+        setMinimumSize(on ? QSize(720, 260) : QSize(hasToggle ? 430 : 405, 240));
         resize(targetSize);
     }
 
@@ -202,14 +202,16 @@ class SignIn final : public QDialog {
         leftPane->setMinimumWidth(405);
         auto *leftLayout = new QVBoxLayout(leftPane);
         leftLayout->setContentsMargins(20, 16, 20, 18);
-        leftLayout->setSpacing(12);
+        leftLayout->setSpacing(8);
 
         auto *leftTitle = new QLabel(UiText::tr("SSH sign-in"), leftPane);
         leftTitle->setStyleSheet(QStringLiteral("font-weight: 700; font-size: 14px;"));
         leftLayout->addWidget(leftTitle);
 
         auto *form = new QFormLayout;
-        form->setSpacing(10);
+        form->setObjectName("signInForm");
+        form->setHorizontalSpacing(5);
+        form->setVerticalSpacing(5);
         form->setFieldGrowthPolicy(QFormLayout::ExpandingFieldsGrow);
 
         auto *destination = new QLabel(displayAddress, leftPane);
@@ -231,15 +233,20 @@ class SignIn final : public QDialog {
         auto *label = new QLabel(UiText::tr("Password"), leftPane);
         secret->setAccessibleName(label->text());
         form->addRow(label, secret);
+        leftLayout->addLayout(form);
 
         limitWarning = new QLabel(
             UiText::tr("Password or passphrase exceeds the 4,096-character limit."), leftPane);
         limitWarning->setWordWrap(true);
         limitWarning->hide();
-        form->addRow(QString(), limitWarning);
-        leftLayout->addLayout(form);
+        leftLayout->addWidget(limitWarning);
 
-        // Row below Password: Save checkbox on left + status-bar Lock icon button on right when locked
+        // Checkboxes below Password: match User/Password vertical gap (5px) between the two checkboxes
+        auto *checksLayout = new QVBoxLayout;
+        checksLayout->setObjectName("signInChecks");
+        checksLayout->setContentsMargins(0, 0, 0, 0);
+        checksLayout->setSpacing(5);
+
         auto *saveRow = new QHBoxLayout;
         saveRow->setSpacing(8);
         remember = new QCheckBox(UiText::tr("Save username and password"), leftPane);
@@ -265,13 +272,14 @@ class SignIn final : public QDialog {
                      winCol.lighter(115).name()));
         unlock->hide();
         saveRow->addWidget(unlock, 0, Qt::AlignVCenter);
-        leftLayout->addLayout(saveRow);
+        checksLayout->addLayout(saveRow);
 
         automatic =
             new QCheckBox(UiText::tr("Sign in automatically when this is the only account"), leftPane);
         automatic->setObjectName("autoLogin");
         automatic->setEnabled(false);
-        leftLayout->addWidget(automatic);
+        checksLayout->addWidget(automatic);
+        leftLayout->addLayout(checksLayout);
 
         accountWarning = new QLabel(
             UiText::tr("The saved account is no longer available. Select another account or enter your credentials."),

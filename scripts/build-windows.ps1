@@ -481,7 +481,15 @@ Push-Location -LiteralPath $root
 try {
     Assert-BuildOptions $Mode $StaticQt.IsPresent $AllowMissingQtTranslations.IsPresent $StaticCrt.IsPresent
     if (!$IsWindows) { throw 'Use the x64 Native Tools Command Prompt on Windows.' }
-    $appVersion = Get-PackageVersion (Join-Path $root 'Cargo.toml')
+    $appVersion = if ($env:RP_APP_VERSION) {
+        $ver = $env:RP_APP_VERSION.Trim() -replace '^v', ''
+        if (!$ver -or $ver -notmatch '^[A-Za-z0-9._+-]+$') {
+            throw "Invalid RP_APP_VERSION: '$($env:RP_APP_VERSION)'."
+        }
+        $ver
+    } else {
+        Get-PackageVersion (Join-Path $root 'Cargo.toml')
+    }
     Test-UpdateChannelEnv
     $reqTools = @('cl.exe', 'rc.exe', 'cargo.exe', 'rustc.exe')
     if ($StaticQt) { $reqTools += 'dumpbin.exe' }
