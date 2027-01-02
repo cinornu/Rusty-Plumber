@@ -1131,8 +1131,7 @@ class Window final : public QMainWindow {
         setStatusWidget(updateStatus, {}, {}, false);
         if (updateAction) {
             const bool showUpdate =
-                !floating && (upd.state == 3 || upd.state == 4 ||
-                              (upd.state == 5 && upd.can_self_install));
+                shouldShowUpdateAction(floating, upd.state, upd.can_self_install);
             updateAction->setVisible(showUpdate);
             if (showUpdate) {
                 const QString ver = qs(upd.available_version);
@@ -1471,7 +1470,9 @@ class Window final : public QMainWindow {
                 (isActiveWindow() || desk.opened.value(0) == this)) {
                 const QString ver = qs(upd.available_version);
                 const QString skipped = desk.config["update_skipped_version"].toString();
-                if (ver != desk.promptedUpdateVersion && ver != skipped &&
+                if (shouldAutoPromptUpdate(ver, qint64(upd.last_check), skipped,
+                                           desk.promptedUpdateVersion,
+                                           desk.promptedUpdateCheck) &&
                     !desk.updatePromptScheduled) {
                     desk.updatePromptScheduled = true;
                     QTimer::singleShot(0, this, [this] {
@@ -1508,17 +1509,23 @@ class Window final : public QMainWindow {
         const QString ver = qs(st.available_version);
         if (!manual) {
             const QString skipped = desk.config["update_skipped_version"].toString();
-            if (ver.isEmpty() || ver == desk.promptedUpdateVersion || ver == skipped)
+            if (!shouldAutoPromptUpdate(ver, qint64(st.last_check), skipped,
+                                        desk.promptedUpdateVersion, desk.promptedUpdateCheck))
                 return false;
         }
         desk.updatePromptOpen = true;
         auto guard = qScopeGuard([this] { desk.updatePromptOpen = false; });
-        if (!manual)
+        if (!manual) {
             desk.promptedUpdateVersion = ver;
+            desk.promptedUpdateCheck = qint64(st.last_check);
+        }
         QWidget *owner = dialogParent ? dialogParent : this;
         const auto outcome =
             showUpdateDialog(owner, *desk.updater, st, [this] { return activeUpdateCounts(); });
-        if (outcome == UpdateDialogOutcome::SkipVersion && !st.available_version.empty()) {
+        if (outcome == UpdateDialogOutcome::Later && !ver.isEmpty()) {
+            desk.promptedUpdateVersion = ver;
+            desk.promptedUpdateCheck = qint64(st.last_check);
+        } else if (outcome == UpdateDialogOutcome::SkipVersion && !st.available_version.empty()) {
             const QString ver = qs(st.available_version);
             if (desk.updater->status().state == 5 && !desk.updater->cancel_staged_update()) {
                 statusBar()->showMessage(
@@ -1528,12 +1535,12 @@ class Window final : public QMainWindow {
                 renderStatus();
                 return false;
             }
-            desk.config["update_skipped_version"] = ver;
-            desk.promptedUpdateVersion = ver;
-            try {
-                store_settings(rs(desk.root),
-                               rs(QString::fromUtf8(QJsonDocument(desk.config).toJson())));
-            } catch (const std::exception &) {
+            if (!tryCommitSkippedVersion(
+                    desk.config, ver, qint64(st.last_check), desk.promptedUpdateVersion,
+                    desk.promptedUpdateCheck, [this](const QJsonObject &cfg) {
+                        store_settings(rs(desk.root),
+                                       rs(QString::fromUtf8(QJsonDocument(cfg).toJson())));
+                    })) {
                 statusBar()->showMessage(
                     UiText::tr("Could not save settings. Check folder permissions."), 12000);
             }
@@ -1552,11 +1559,32 @@ class Window final : public QMainWindow {
                     }
                 }
             }
+            QList<Page *> closingPages;
+            for (auto *w : desk.opened) {
+                if (!w)
+                    continue;
+                for (auto *p : w->pages)
+                    closingPages.append(p);
+            }
+            warnLogFlushFailure(closingPages);
+            desk.checkpoint(true);
+            desk.finishWrite();
             if (!desk.updater->apply_staged_and_relaunch()) {
                 desk.quitting = false;
                 desk.updateRestarting = false;
                 desk.relaunchAfterUpdate = false;
                 desk.updateHelperLaunched = false;
+                if (desk.config["log_enabled"].toBool(false)) {
+                    for (auto *w : desk.opened) {
+                        if (!w)
+                            continue;
+                        for (auto *p : w->pages) {
+                            if (p && !p->locked)
+                                p->applyLogConfig(desk.config);
+                        }
+                    }
+                }
+                desk.checkpoint(false);
                 QMessageBox::warning(
                     owner, UiText::tr("Update", "update"),
                     UiText::tr("Failed to start the updater. Rolling back to the previous "
@@ -1565,28 +1593,22 @@ class Window final : public QMainWindow {
                 renderStatus();
                 return false;
             }
+            for (auto *w : desk.opened) {
+                if (!w)
+                    continue;
+                for (auto *p : w->pages) {
+                    if (!p || p->locked)
+                        continue;
+                    const auto pst = p->core->state();
+                    if (pst.id.session != 0)
+                        desk.ai->invalidate_session(pst.id);
+                }
+            }
+            desk.ai->set_enabled(false);
             desk.updateHelperLaunched = true;
             desk.relaunchAfterUpdate = true;
             desk.updateRestarting = true;
             desk.quitting = true;
-            QList<Page *> closingPages;
-            for (auto *w : desk.opened) {
-                if (!w)
-                    continue;
-                for (auto *p : w->pages)
-                    closingPages.append(p);
-            }
-            for (auto *p : closingPages) {
-                if (!p || p->locked)
-                    continue;
-                const auto pst = p->core->state();
-                if (pst.id.session != 0)
-                    desk.ai->invalidate_session(pst.id);
-            }
-            warnLogFlushFailure(closingPages);
-            desk.ai->set_enabled(false);
-            desk.checkpoint(true);
-            desk.finishWrite();
             for (auto *w : QList<Window *>(desk.opened)) {
                 if (w)
                     w->close();

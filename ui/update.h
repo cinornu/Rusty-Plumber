@@ -24,6 +24,34 @@ inline bool isTrustedReleaseTagUrl(const QString &url) {
            parsed.host() == QLatin1String("github.com");
 }
 
+inline bool shouldShowUpdateAction(bool floating, int state, bool canSelfInstall) {
+    return !floating && (state == 3 || state == 4 || (state == 5 && canSelfInstall));
+}
+
+inline bool shouldAutoPromptUpdate(const QString &ver, qint64 lastCheck,
+                                   const QString &skippedVer, const QString &promptedVer,
+                                   qint64 promptedCheck) {
+    if (ver.isEmpty() || ver == skippedVer)
+        return false;
+    return !(ver == promptedVer && lastCheck == promptedCheck);
+}
+
+inline bool tryCommitSkippedVersion(QJsonObject &config, const QString &ver, qint64 lastCheck,
+                                    QString &promptedVer, qint64 &promptedCheck,
+                                    const std::function<void(const QJsonObject &)> &persist) {
+    QJsonObject nextCfg = config;
+    nextCfg["update_skipped_version"] = ver;
+    try {
+        persist(nextCfg);
+    } catch (const std::exception &) {
+        return false;
+    }
+    config = nextCfg;
+    promptedVer = ver;
+    promptedCheck = lastCheck;
+    return true;
+}
+
 enum class UpdateRestartChoice { Cancel, CloseAndUpdate, UpdateOnExit };
 
 inline UpdateRestartChoice confirmUpdateRestart(QWidget *parent, const QString &availableVer,
@@ -185,8 +213,10 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
     poll->setInterval(150);
     bool handlingStaged = false;
     bool cancelledDownload = false;
+    bool downloadingUi = false;
 
     auto setDownloadingUi = [&](bool downloading) {
+        downloadingUi = downloading;
         if (downloading) {
             statusLabel->setText(UiText::tr("Downloading and verifying package..."));
             statusLabel->show();
@@ -208,6 +238,7 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
         handlingStaged = true;
         poll->stop();
         bar->hide();
+        downloadingUi = false;
         laterBtn->setText(UiText::tr("Later", "update"));
         statusLabel->setText(
             UiText::tr("Package verification complete. Closing the app to apply the update."));
@@ -297,11 +328,24 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
         }
     });
     QObject::connect(laterBtn, &QPushButton::clicked, &d, [&] {
-        if (updater.status().state == 4) {
-            cancelledDownload = true;
-            updater.cancel_staged_update();
-        }
         outcome = UpdateDialogOutcome::Later;
+        if (downloadingUi) {
+            const auto st = updater.status();
+            if (st.state == 4 ||
+                (st.state == 5 && st.available_version == initial.available_version)) {
+                cancelledDownload = true;
+                if (!updater.cancel_staged_update()) {
+                    cancelledDownload = false;
+                    poll->stop();
+                    setDownloadingUi(false);
+                    statusLabel->setText(
+                        UiText::tr("Update failed: %1")
+                            .arg(translatedMessage(qs(updater.status().detail))));
+                    statusLabel->show();
+                    return;
+                }
+            }
+        }
         d.reject();
     });
     QObject::connect(skipBtn, &QPushButton::clicked, &d, [&] {
@@ -309,10 +353,18 @@ inline UpdateDialogOutcome showUpdateDialog(QWidget *parent, UpdateHub &updater,
         d.reject();
     });
     QObject::connect(&d, &QDialog::rejected, &d, [&] {
-        if (!cancelledDownload && outcome == UpdateDialogOutcome::Later &&
-            updater.status().state == 4) {
-            cancelledDownload = true;
-            updater.cancel_staged_update();
+        if (!cancelledDownload && downloadingUi && outcome == UpdateDialogOutcome::Later) {
+            const auto st = updater.status();
+            if (st.state == 4 ||
+                (st.state == 5 && st.available_version == initial.available_version)) {
+                cancelledDownload = true;
+                if (!updater.cancel_staged_update()) {
+                    QMessageBox::warning(
+                        parent, UiText::tr("Update", "update"),
+                        UiText::tr("Update failed: %1")
+                            .arg(translatedMessage(qs(updater.status().detail))));
+                }
+            }
         }
     });
 

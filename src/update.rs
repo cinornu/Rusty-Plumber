@@ -17,6 +17,7 @@ use std::{
 };
 
 const CURRENT: &str = crate::app_version();
+pub(crate) const MAX_SEMVER_BYTES: usize = 128;
 const DEFAULT_CHANNEL: &str = "stable";
 const DEFAULT_STABLE_MANIFEST_URL: &str =
     "https://github.com/cinornu/Rusty-Plumber/releases/latest/download/release-manifest.json";
@@ -172,6 +173,9 @@ impl PartialOrd for SemVer<'_> {
 }
 
 fn parse_semver(value: &str) -> Option<SemVer<'_>> {
+    if value.len() > MAX_SEMVER_BYTES {
+        return None;
+    }
     let valid_identifier =
         |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let numeric = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
@@ -3070,7 +3074,7 @@ impl UpdateHub {
         if state.phase.busy()
             || state.phase == State::Staged
             || (!manual
-                && (state.phase == State::Error
+                && ((state.phase == State::Error && state.release.is_some())
                     || !complete
                     || state.mode == 0
                     || state.settings_readonly
@@ -5247,6 +5251,14 @@ mod tests {
         assert!(parse_semver("0.1.4-beta..1").is_none());
     }
 
+    #[test]
+    fn semver_version_length_bounds() {
+        let longest = format!("1.2.3-{}+{}", "a".repeat(60), "b".repeat(61));
+        assert_eq!(longest.len(), 128);
+        assert!(parse_semver(&longest).is_some());
+        assert!(parse_semver(&(longest + "b")).is_none());
+    }
+
     fn next_version(bump: u64) -> String {
         let [maj, min, pat] = parse_semver(CURRENT).unwrap().core;
         format!("{maj}.{min}.{}", pat + bump)
@@ -5474,6 +5486,43 @@ mod tests {
                 sha256: hex(&Sha256::digest(zip)),
                 size: zip.len() as u64,
             }],
+        }
+    }
+
+    #[test]
+    fn failed_automatic_check_retries_when_interval_elapses() {
+        let (pair, channel) = keypair();
+        let manifest = make_manifest_for(&next_version(1), TARGET.os, &sample_zip_for_target());
+        let (raw, sig) = sign_manifest(&pair, &manifest);
+        let now = now_unix().unwrap();
+
+        for (mode, interval) in [(1, CHECK_INTERVAL_DAILY), (2, CHECK_INTERVAL_WEEKLY)] {
+            let dir = tempfile::tempdir().unwrap();
+            let transport = MockTransport::new();
+            transport.set_err(&channel.manifest_url, "network unreachable");
+            let hub = UpdateHub::new_with_install(
+                dir.path().to_path_buf(),
+                Some(channel.clone()),
+                true,
+                transport.clone(),
+            );
+            hub.set_config(mode, 0, 0);
+
+            assert!(hub.check_at(false, true, now));
+            let failed = wait_idle(&hub);
+            assert_eq!(failed.state, State::Error as u8);
+            assert_eq!(failed.last_check, 0);
+            assert_eq!(failed.last_attempt, now);
+
+            transport.set(&channel.manifest_url, raw.clone());
+            transport.set(format!("{}.sig", channel.manifest_url), sig.clone());
+            let calls = transport.calls();
+            assert!(!hub.check_at(false, true, now + interval - 1));
+            assert_eq!(transport.calls(), calls);
+            assert!(hub.check_at(false, true, now + interval));
+            let recovered = wait_idle(&hub);
+            assert_eq!(recovered.state, State::Available as u8);
+            assert_eq!(recovered.last_check, now + interval);
         }
     }
 

@@ -4477,6 +4477,76 @@ inline bool Window::check() {
             if (!staleHandled || restartOpened)
                 return uiCheckFailed(__LINE__);
 
+            // Verify downloading UI state (initial.state == 4) enters cancel-labelled mode and
+            // handles Later/Cancel click safely.
+            UpdateStatus dlSt = winSt;
+            dlSt.state = 4;
+            bool dlUiOk = false;
+            dialogs.inspect = [&](QDialog *d) {
+                if (d->objectName() != "updateAvailableDialog") {
+                    d->reject();
+                    return;
+                }
+                auto *laterBtn = d->findChild<QPushButton *>("updateDialogLater");
+                auto *primaryBtn = d->findChild<QPushButton *>("updateDialogNow");
+                auto *skipBtn = d->findChild<QPushButton *>("updateDialogSkip");
+                auto *statusLbl = d->findChild<QLabel *>("updateDialogStatus");
+                dlUiOk = laterBtn && laterBtn->text() == UiText::tr("Cancel") && primaryBtn &&
+                         !primaryBtn->isEnabled() && skipBtn && !skipBtn->isEnabled() &&
+                         statusLbl && !statusLbl->text().isEmpty();
+                if (laterBtn)
+                    laterBtn->click();
+                else
+                    d->reject();
+            };
+            if (showUpdateDialog(this, *desk.updater, dlSt, [] { return std::pair{0, 0}; },
+                                 false) != UpdateDialogOutcome::Later ||
+                !dlUiOk)
+                return uiCheckFailed(__LINE__);
+
+            // Verify updateAction visibility predicate for idle, available, downloading, and
+            // staged states.
+            if (shouldShowUpdateAction(false, 0, true) ||
+                !shouldShowUpdateAction(false, 3, true) ||
+                !shouldShowUpdateAction(false, 4, true) ||
+                !shouldShowUpdateAction(false, 5, true) ||
+                shouldShowUpdateAction(false, 5, false) ||
+                shouldShowUpdateAction(true, 3, true))
+                return uiCheckFailed(__LINE__);
+
+            // Verify promptedUpdateCheck generation suppresses re-prompt only for the same
+            // last_check timestamp and allows re-prompting once last_check advances.
+            if (shouldAutoPromptUpdate(QStringLiteral("0.1.6"), 100, {},
+                                       QStringLiteral("0.1.6"), 100) ||
+                !shouldAutoPromptUpdate(QStringLiteral("0.1.6"), 200, {},
+                                        QStringLiteral("0.1.6"), 100) ||
+                shouldAutoPromptUpdate(QStringLiteral("0.1.6"), 200, QStringLiteral("0.1.6"),
+                                       QStringLiteral("0.1.6"), 100))
+                return uiCheckFailed(__LINE__);
+
+            // Verify SkipVersion persistence failure leaves config and prompted state untouched,
+            // and commits them only after persist succeeds.
+            {
+                QJsonObject testCfg;
+                QString testPromptedVer = QStringLiteral("0.1.5");
+                qint64 testPromptedCheck = 42;
+                if (tryCommitSkippedVersion(
+                        testCfg, QStringLiteral("0.1.6"), 100, testPromptedVer,
+                        testPromptedCheck,
+                        [](const QJsonObject &) { throw std::runtime_error("disk full"); }))
+                    return uiCheckFailed(__LINE__);
+                if (testCfg.contains("update_skipped_version") ||
+                    testPromptedVer != QStringLiteral("0.1.5") || testPromptedCheck != 42)
+                    return uiCheckFailed(__LINE__);
+                if (!tryCommitSkippedVersion(testCfg, QStringLiteral("0.1.6"), 100,
+                                             testPromptedVer, testPromptedCheck,
+                                             [](const QJsonObject &) {}))
+                    return uiCheckFailed(__LINE__);
+                if (testCfg["update_skipped_version"].toString() != QStringLiteral("0.1.6") ||
+                    testPromptedVer != QStringLiteral("0.1.6") || testPromptedCheck != 100)
+                    return uiCheckFailed(__LINE__);
+            }
+
             UpdateStatus linuxSt = winSt;
             linuxSt.can_self_install = false;
             bool linuxUiOk = false;

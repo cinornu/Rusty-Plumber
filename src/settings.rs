@@ -6,7 +6,7 @@ use std::{
 
 const MAX_SETTINGS_BYTES: u64 = 512 * 1024;
 const MAX_APP_VERSION_BYTES: usize = 32;
-const MAX_SKIPPED_VERSION_BYTES: usize = 32;
+const MAX_SKIPPED_VERSION_BYTES: usize = crate::update::MAX_SEMVER_BYTES;
 const MAX_LANGUAGE_BYTES: usize = 16;
 const MAX_FONT_BYTES: usize = 256;
 const MAX_SHORTCUT_BYTES: usize = 64;
@@ -647,14 +647,17 @@ fn legacy_update_settings_migrate_without_overriding_explicit_intervals() {
 fn skipped_update_version_bounds_and_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().to_str().unwrap().to_owned();
-    let mut s = Settings {
-        update_skipped_version: "é".repeat(16),
-        ..Settings::default()
-    };
-    store_settings(root.clone(), serde_json::to_string(&s).unwrap()).unwrap();
-    let loaded: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
-    assert_eq!(loaded.update_skipped_version, s.update_skipped_version);
-    for invalid in ["é".repeat(16) + "a", "0.1.6\n".into(), "\u{85}".into()] {
+    let mut s = Settings::default();
+    for valid in [
+        "é".repeat(64),
+        format!("1.2.3-{}+{}", "a".repeat(60), "b".repeat(61)),
+    ] {
+        s.update_skipped_version = valid;
+        store_settings(root.clone(), serde_json::to_string(&s).unwrap()).unwrap();
+        let loaded: Settings = serde_json::from_str(&load_settings(root.clone()).unwrap()).unwrap();
+        assert_eq!(loaded.update_skipped_version, s.update_skipped_version);
+    }
+    for invalid in ["é".repeat(64) + "a", "0.1.6\n".into(), "\u{85}".into()] {
         s.update_skipped_version = invalid;
         assert!(store_settings(root.clone(), serde_json::to_string(&s).unwrap()).is_err());
         let path = crate::paths::settings_write_path(dir.path());

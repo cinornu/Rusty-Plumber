@@ -27,6 +27,7 @@ struct Workspace {
     bool updatePromptOpen = false, updatePromptScheduled = false, relaunchAfterUpdate = false,
          updateRestarting = false, updateHelperLaunched = false;
     QString promptedUpdateVersion{};
+    qint64 promptedUpdateCheck = -1;
     ~Workspace() {
         if (pending)
             pending->waitForFinished();
