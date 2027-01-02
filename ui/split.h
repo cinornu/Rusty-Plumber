@@ -85,21 +85,21 @@ class EmptyPane final : public QWidget {
 
         root->addStretch(1);
 
-        auto title = captions.bind(new QLabel(this), QT_TRANSLATE_NOOP("UiText", "Empty split pane"));
+        auto title = captions.bind(new QLabel(this), QT_TRANSLATE_NOOP("UiText", "Empty pane"));
         title->setObjectName("emptyPaneTitle");
         title->setAlignment(Qt::AlignCenter);
         root->addWidget(title);
 
         auto hint = captions.bind(
             new QLabel(this),
-            QT_TRANSLATE_NOOP("UiText", "Drag a tab from above and drop it here"));
+            QT_TRANSLATE_NOOP("UiText", "Drag a session tab here or start a new session."));
         hint->setObjectName("emptyPaneHint");
         hint->setWordWrap(true);
         hint->setAlignment(Qt::AlignCenter);
         root->addWidget(hint);
 
         auto connectBtn =
-            captions.bind(new QPushButton(this), QT_TRANSLATE_NOOP("UiText", "New SSH connection"));
+            captions.bind(new QPushButton(this), QT_TRANSLATE_NOOP("UiText", "New session"));
         connectBtn->setObjectName("connectEmptyPane");
         connectBtn->setFlat(true);
         connectBtn->setAutoDefault(false);

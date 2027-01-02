@@ -1633,8 +1633,10 @@ class Window final : public QMainWindow {
             tutorial->setFocus();
             return;
         }
+        QWidget *splitBtn = splitAction ? ui.tools->widgetForAction(splitAction) : nullptr;
         tutorial = new TutorialOverlay(this, securityMenuAction, settingsMenuAction, ui.files,
-                                       vaultStatus, status);
+                                       vaultStatus, status, splitBtn, ui.tabs, ui.tools,
+                                       splitAction);
         tutorial->closed = [this, markSeen] {
             tutorial.clear();
             if (markSeen && !desk.config["tutorial_seen"].toBool(false)) {
@@ -1783,7 +1785,7 @@ class Window final : public QMainWindow {
             new QLabel, QT_TRANSLATE_NOOP(
                             "UiText", "Select Connect or double-click an item in connection history."));
         auto home = captions.bind(
-            new QLabel, QT_TRANSLATE_NOOP("UiText", "Your home folder will appear after you connect."));
+            new QLabel, QT_TRANSLATE_NOOP("UiText", "File list will appear when SFTP is connected."));
         for (auto label : {hint, home}) {
             label->setObjectName("emptyHint");
             label->setWordWrap(true);
@@ -1820,7 +1822,20 @@ class Window final : public QMainWindow {
                                                 "recovery to reopen the layout without output."));
         });
         ui.pages->addWidget(lockedView);
-        ui.files->addWidget(home);
+        auto *emptyFiles = new QWidget;
+        emptyFiles->setObjectName("emptyFilesPane");
+        auto *emptyFilesCol = new QVBoxLayout(emptyFiles);
+        emptyFilesCol->setContentsMargins(0, 0, 0, 4);
+        emptyFilesCol->setSpacing(0);
+        auto *emptySftpTitle = captions.bind(
+            new QLabel, QT_TRANSLATE_NOOP("UiText", "SFTP · Waiting for connection"));
+        emptySftpTitle->setObjectName("location");
+        emptySftpTitle->setTextFormat(Qt::PlainText);
+        emptySftpTitle->setWordWrap(false);
+        emptySftpTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        emptyFilesCol->addWidget(emptySftpTitle);
+        emptyFilesCol->addWidget(home, 1);
+        ui.files->addWidget(emptyFiles);
         syncHomeTab();
         connect(ui.tabs, &QTabBar::currentChanged, this, [this] { selectPage(); });
         connect(ui.tabs, &QTabBar::tabBarDoubleClicked, this, [this](int index) {

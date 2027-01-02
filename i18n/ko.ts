@@ -572,8 +572,12 @@
         <translation>새 세션을 선택하거나 접속 기록을 더블클릭하세요.</translation>
     </message>
     <message>
-        <source>Your home folder will appear after you connect.</source>
-        <translation>접속하면 홈 디렉터리가 표시됩니다.</translation>
+        <source>File list will appear when SFTP is connected.</source>
+        <translation>SFTP 접속 시 파일 목록이 출력됩니다.</translation>
+    </message>
+    <message>
+        <source>SFTP · Waiting for connection</source>
+        <translation>SFTP 연결 대기</translation>
     </message>
     <message>
         <source>Unlock restored tabs</source>
@@ -2435,12 +2439,16 @@ Please review the content carefully before approving.</source>
         <translation>2×2 (4분할)</translation>
     </message>
     <message>
-        <source>Empty split pane</source>
-        <translation>빈 분할 영역</translation>
+        <source>Empty pane</source>
+        <translation>빈 패널</translation>
     </message>
     <message>
-        <source>Drag a tab from above and drop it here</source>
-        <translation>상단 탭을 여기로 끌어다 놓으세요</translation>
+        <source>Drag a session tab here or start a new session.</source>
+        <translation>세션 탭을 끌어넣거나, 새 세션을 접속해주세요.</translation>
+    </message>
+    <message>
+        <source>New session</source>
+        <translation>새 세션</translation>
     </message>
     <message>
         <source>Close empty pane</source>
@@ -2675,8 +2683,82 @@ Please review the content carefully before approving.</source>
         <translation>Rusty Plumber 사용 안내</translation>
     </message>
     <message>
-        <source>Press Esc or the button on the right to close</source>
-        <translation>ESC 혹은 우측 버튼으로 종료</translation>
+        <source>Use ←/→ to switch pages · Esc to close</source>
+        <translation>←/→ 페이지 이동 · ESC로 종료</translation>
+    </message>
+    <message>
+        <source>‹ Previous</source>
+        <translation>‹ 이전</translation>
+    </message>
+    <message>
+        <source>Next ›</source>
+        <translation>다음 ›</translation>
+    </message>
+    <message>
+        <source>Detach tab (floating window)</source>
+        <translation>탭 분리 (독립 창)</translation>
+    </message>
+    <message>
+        <source>Drag a session tab to detach it into a separate window.
+It runs as an independent window, and you can click Dock to merge it back.</source>
+        <translation>세션 탭을 드래그하여 별도의 창으로 분리가 가능합니다.
+독립된 윈도우로 작동하며, 원래 창으로 버튼을 눌러 다시 합칠 수도 있습니다.</translation>
+    </message>
+    <message>
+        <source>Split view · Choose layout</source>
+        <translation>창 분할 · 레이아웃 선택</translation>
+    </message>
+    <message>
+        <source>Click Split view to choose one of 6 layouts.
+Panes split into the chosen layout, and you can click Unsplit to restore.</source>
+        <translation>창 분할 버튼을 눌러 6가지 레이아웃 중 하나를 고릅니다.
+지정한 형태로 패널이 분리되며, 분할 해제로 원상 복귀가 가능합니다.</translation>
+    </message>
+    <message>
+        <source>Place tabs in split panes</source>
+        <translation>분할된 패널에 탭 배치</translation>
+    </message>
+    <message>
+        <source>Drag a session tab into a split pane, or click New session in an empty pane to start one.
+Keyboard input is sent only to the focused pane.</source>
+        <translation>분할된 패널에 세션 탭을 끌어넣거나, 빈 패널의 새 세션 버튼으로 새 세션을 시작할 수 있습니다.
+클릭하여 포커스가 지정된 패널에만 키 입력이 전달됩니다.</translation>
+    </message>
+    <message>
+        <source>2 col</source>
+        <translation>2열</translation>
+    </message>
+    <message>
+        <source>2 row</source>
+        <translation>2행</translation>
+    </message>
+    <message>
+        <source>3 col</source>
+        <translation>3열</translation>
+    </message>
+    <message>
+        <source>1L·2R</source>
+        <translation>좌1·우2</translation>
+    </message>
+    <message>
+        <source>1T·2B</source>
+        <translation>상1·하2</translation>
+    </message>
+    <message>
+        <source>2×2</source>
+        <translation>2×2</translation>
+    </message>
+    <message>
+        <source>Rusty Plumber — Floating window</source>
+        <translation>Rusty Plumber — 독립 창</translation>
+    </message>
+    <message>
+        <source>Session kept · Moves independently</source>
+        <translation>세션 유지 · 독립 이동 가능</translation>
+    </message>
+    <message>
+        <source>#1 db-main:22 · Connected</source>
+        <translation>#1 db-main:22 · 연결됨</translation>
     </message>
     <message>
         <source>Close guide</source>

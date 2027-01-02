@@ -223,3 +223,41 @@ QPushButton#tutorialCloseButton:hover {
 QPushButton#tutorialCloseButton:pressed {
     background: #c44d58;
 }
+QLabel#tutorialPageBadge {
+    color: #69dfbf;
+    background: #1d3642;
+    border: 1px solid #3d6d6e;
+    border-radius: 9px;
+    padding: 1px 8px;
+    font-size: 11px;
+    font-weight: bold;
+}
+QPushButton#tutorialPrevButton {
+    background: #233346;
+    color: #dceaf7;
+    border: 1px solid #405c72;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-weight: bold;
+}
+QPushButton#tutorialPrevButton:hover {
+    background: #2e435a;
+    border-color: #5b7f9a;
+}
+QPushButton#tutorialPrevButton:pressed {
+    background: #1b2837;
+}
+QPushButton#tutorialNextButton {
+    background: #69dfbf;
+    color: #0f1b26;
+    border: 1px solid #7fe7cb;
+    border-radius: 6px;
+    padding: 5px 12px;
+    font-weight: bold;
+}
+QPushButton#tutorialNextButton:hover {
+    background: #7ce8cb;
+}
+QPushButton#tutorialNextButton:pressed {
+    background: #52c9a9;
+}

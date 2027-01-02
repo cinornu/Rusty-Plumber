@@ -1003,6 +1003,14 @@ inline bool Window::check() {
         return uiCheckFailed(__LINE__);
     // Verify Help -> Quick guide overlay tutorial, Esc & soft-red close button, and tutorial_seen persistence.
     {
+        auto *emptyFilesPane = ui.files->widget(0);
+        auto *emptyFilesTitle =
+            emptyFilesPane ? emptyFilesPane->findChild<QLabel *>("location") : nullptr;
+        auto *emptyFilesHint =
+            emptyFilesPane ? emptyFilesPane->findChild<QLabel *>("emptyHint") : nullptr;
+        if (!emptyFilesTitle || emptyFilesTitle->text() != "SFTP 연결 대기" || !emptyFilesHint ||
+            emptyFilesHint->text() != "SFTP 접속 시 파일 목록이 출력됩니다.")
+            return uiCheckFailed(__LINE__);
         auto helpTut = findChild<QAction *>("helpTutorial");
         if (!helpTut || helpTut->text() != "사용 안내")
             return uiCheckFailed(__LINE__);
@@ -1011,10 +1019,16 @@ inline bool Window::check() {
         if (!tutorial || !tutorial->isVisible())
             return uiCheckFailed(__LINE__);
         auto *tTitle = tutorial->findChild<QLabel *>("tutorialHeaderTitle");
+        auto *tBadge = tutorial->findChild<QLabel *>("tutorialPageBadge");
         auto *tSub = tutorial->findChild<QLabel *>("tutorialHeaderSub");
+        auto *tPrev = tutorial->findChild<QPushButton *>("tutorialPrevButton");
+        auto *tNext = tutorial->findChild<QPushButton *>("tutorialNextButton");
         auto *tClose = tutorial->findChild<QPushButton *>("tutorialCloseButton");
-        if (!tTitle || !tSub || !tClose || tTitle->text() != "Rusty Plumber 사용 안내" ||
-            tSub->text() != "ESC 혹은 우측 버튼으로 종료" || tClose->text() != "종료하기")
+        if (!tTitle || !tBadge || !tSub || !tPrev || !tNext || !tClose ||
+            tTitle->text() != "Rusty Plumber 사용 안내" || tBadge->text() != "1 / 2" ||
+            tSub->text() != "←/→ 페이지 이동 · ESC로 종료" || tPrev->isVisible() ||
+            !tNext->isVisible() || tPrev->text() != "‹ 이전" || tNext->text() != "다음 ›" ||
+            tClose->text() != "종료하기" || tutorial->page() != 0)
             return uiCheckFailed(__LINE__);
         // Background mouse click must NOT close the overlay.
         QMouseEvent bgClick(QEvent::MouseButtonPress, QPointF(20, 20),
@@ -1046,18 +1060,91 @@ inline bool Window::check() {
             std::abs(anchors.sftp.top() - (expectedSftp.top() + 2.0)) > 2.0 ||
             !rect().contains(anchors.lockCenter.toPoint()))
             return uiCheckFailed(__LINE__);
+        // Page switching via Next/Prev buttons and keyboard (arrow + PageUp/PageDown) with focus retention.
+        if (tPrev->focusPolicy() != Qt::NoFocus || tNext->focusPolicy() != Qt::NoFocus)
+            return uiCheckFailed(__LINE__);
+        tNext->click();
+        qApp->processEvents();
+        if (tutorial->page() != 1 || tBadge->text() != "2 / 2" || !tPrev->isVisible() ||
+            tNext->isVisible())
+            return uiCheckFailed(__LINE__);
+        tutorial->grab();
+        QWidget *focusTarget = QApplication::focusWidget() ? QApplication::focusWidget() : tutorial.data();
+        QKeyEvent pageUpKey(QEvent::KeyPress, Qt::Key_PageUp, Qt::NoModifier);
+        QApplication::sendEvent(focusTarget, &pageUpKey);
+        qApp->processEvents();
+        if (tutorial->page() != 0 || tBadge->text() != "1 / 2" || tPrev->isVisible() ||
+            !tNext->isVisible())
+            return uiCheckFailed(__LINE__);
+        QKeyEvent pageDownKey(QEvent::KeyPress, Qt::Key_PageDown, Qt::NoModifier);
+        QApplication::sendEvent(focusTarget, &pageDownKey);
+        qApp->processEvents();
+        if (tutorial->page() != 1 || tBadge->text() != "2 / 2" || !tPrev->isVisible() ||
+            tNext->isVisible())
+            return uiCheckFailed(__LINE__);
+        QKeyEvent leftKey(QEvent::KeyPress, Qt::Key_Left, Qt::NoModifier);
+        QApplication::sendEvent(tutorial, &leftKey);
+        qApp->processEvents();
+        if (tutorial->page() != 0 || tBadge->text() != "1 / 2" || tPrev->isVisible() ||
+            !tNext->isVisible())
+            return uiCheckFailed(__LINE__);
+        QKeyEvent rightKey(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+        QApplication::sendEvent(tutorial, &rightKey);
+        qApp->processEvents();
+        if (tutorial->page() != 1 || tBadge->text() != "2 / 2" || !tPrev->isVisible() ||
+            tNext->isVisible())
+            return uiCheckFailed(__LINE__);
+        // Bottom-docked toolbar must not invert qBound or crash on Page 2.
+        addToolBar(Qt::BottomToolBarArea, ui.tools);
+        qApp->processEvents();
+        tutorial->grab();
+        addToolBar(Qt::TopToolBarArea, ui.tools);
+        qApp->processEvents();
+        tPrev->click();
+        qApp->processEvents();
+        if (tutorial->page() != 0 || tBadge->text() != "1 / 2")
+            return uiCheckFailed(__LINE__);
         move(savedPos);
         qApp->processEvents();
-        // Painting on a small window size must not assert or crash.
+        // Painting on a small window size must not assert/crash or clip Close button (both pages).
         const QSize savedWinSize = size();
         resize(360, 320);
         qApp->processEvents();
+        auto *smallClose = tutorial->findChild<QPushButton *>("tutorialCloseButton");
+        if (!smallClose)
+            return uiCheckFailed(__LINE__);
+        const QPoint closeRight = smallClose->mapTo(tutorial, QPoint(smallClose->width() - 1, 0));
+        if (closeRight.x() >= tutorial->width())
+            return uiCheckFailed(__LINE__);
         tutorial->grab();
+        tutorial->setPage(1);
+        qApp->processEvents();
+        tutorial->grab();
+        tutorial->setPage(0);
         resize(savedWinSize);
         qApp->processEvents();
+        // Language switch EN <-> KO retranslates empty SFTP header/hint and tutorial header.
+        desk.languages.select("en");
+        captions.refresh();
+        tutorial->retranslate();
+        qApp->processEvents();
+        auto *emptyFilesEn = ui.files->findChild<QWidget *>("emptyFilesPane");
+        auto *emptySftpLocEn = emptyFilesEn ? emptyFilesEn->findChild<QLabel *>("location") : nullptr;
+        auto *emptySftpHintEn = emptyFilesEn ? emptyFilesEn->findChild<QLabel *>("emptyHint") : nullptr;
+        if (!emptySftpLocEn || emptySftpLocEn->text() != "SFTP · Waiting for connection" ||
+            !emptySftpHintEn ||
+            emptySftpHintEn->text() != "File list will appear when SFTP is connected." ||
+            tNext->text() != "Next ›")
+            return uiCheckFailed(__LINE__);
+        desk.languages.select("ko");
+        captions.refresh();
+        tutorial->retranslate();
+        qApp->processEvents();
+        if (emptySftpLocEn->text() != "SFTP 연결 대기" || tNext->text() != "다음 ›")
+            return uiCheckFailed(__LINE__);
         // Esc closes the overlay.
         QKeyEvent esc(QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier);
-        QApplication::sendEvent(tutorial, &esc);
+        QApplication::sendEvent(focusTarget, &esc);
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         if (tutorial)
             return uiCheckFailed(__LINE__);
@@ -2331,6 +2418,16 @@ inline bool Window::check() {
     if (!group || group->orientation() != Qt::Horizontal || h2Empties.size() != 1 ||
         splitAction->text() != "분할 해제" || !ui.tabs->shouldDeferSwitch(tabIndexForPage(second)))
         return uiCheckFailed(__LINE__);
+    {
+        auto *ep = h2Empties.first();
+        auto *epTitle = ep->findChild<QLabel *>("emptyPaneTitle");
+        auto *epHint = ep->findChild<QLabel *>("emptyPaneHint");
+        auto *epBtn = ep->findChild<QPushButton *>("connectEmptyPane");
+        if (!epTitle || epTitle->text() != "빈 패널" || !epHint ||
+            epHint->text() != "세션 탭을 끌어넣거나, 새 세션을 접속해주세요." || !epBtn ||
+            epBtn->text() != "새 세션")
+            return uiCheckFailed(__LINE__);
+    }
     ui.tabs->moveTabToSlot(tabIndexForPage(second), h2Empties.first());
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     activateWindow();
